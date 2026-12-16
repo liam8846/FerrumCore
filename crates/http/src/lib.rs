@@ -33,4 +33,4 @@ pub use ferrum_config::ModuleConfig;
 pub use integration::RequestEvent;
 pub use policy::ClientInfo;
 pub use routes::{Application, ModuleBundle};
-pub use server::{run, run_until};
+pub use server::{run, run_on_ephemeral_port, run_until};
