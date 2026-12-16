@@ -1,0 +1,36 @@
+//! 以不可變的設定與路由快照提供本機 HTTP 服務。
+//!
+//! ```
+//! use ferrum_http::Application;
+//! let app = Application::default();
+//! assert_eq!(app.module_count(), 0);
+//! ```
+#![forbid(unsafe_code)]
+
+mod admission;
+mod auth;
+mod context;
+mod endpoint;
+mod error;
+#[cfg(test)]
+mod fixtures;
+mod integration;
+mod metrics_server;
+mod policy;
+mod problem;
+mod routes;
+mod server;
+mod service;
+mod source;
+
+pub use auth::{
+    AsyncAuthenticator, AuthHeaders, AuthRequirement, Authenticator, Principal, authenticator_fn,
+};
+pub use context::{PathParams, QueryParams, Reply, RequestContext, ResponseHeader, SuccessStatus};
+pub use endpoint::{Endpoint, HttpMethod};
+pub use error::{ApiError, ServerError};
+pub use ferrum_config::ModuleConfig;
+pub use integration::RequestEvent;
+pub use policy::ClientInfo;
+pub use routes::{Application, ModuleBundle};
+pub use server::{run, run_until};

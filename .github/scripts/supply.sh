@@ -1,0 +1,74 @@
+set -euo pipefail
+out=target/rc
+work=$(mktemp -d)
+suffix=''
+case "$(rustc -vV | sed -n 's/^host: //p')" in
+  x86_64-unknown-linux-gnu)
+    arch=linux_amd64
+    syft=ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
+    grype=f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538 ;;
+  aarch64-unknown-linux-gnu)
+    arch=linux_arm64
+    syft=8efe605309c98798e1ee0cffdcf8c05ca26819b4cd44c0b03650f1e963e9bdb6
+    grype=819e5be3d9516432fedb7b6b56df7306c3a16607606dfc05826eefbb00e471da ;;
+  x86_64-pc-windows-msvc)
+    arch=windows_amd64
+    suffix=.exe
+    syft=0a10e03ffd124c304fd7e7491262dba2e5f68eb12378b106d7525146675b2e3a ;;
+  *) exit 1 ;;
+esac
+
+fetch_tool() {
+  local name=$1 version=$2 hash=$3 format=tar.gz
+  if [[ -n "$suffix" ]]; then format=zip; fi
+  (
+    cd "$work"
+    curl --retry 3 -fsSL "https://github.com/anchore/$name/releases/download/v$version/${name}_${version}_$arch.$format" -o archive
+    echo "$hash  archive" | sha256sum -c -
+    if [[ -n "$suffix" ]]; then
+      pwsh -NoProfile -NonInteractive -Command '[IO.Compression.ZipFileExtensions]::ExtractToFile([IO.Compression.ZipFile]::OpenRead("archive").GetEntry("syft.exe"), "syft.exe")'
+    else
+      tar -xzf archive "$name"
+    fi
+  )
+}
+
+sha256sum -c <(grep -E '^[a-f0-9]{64} [ *]' "$out/evidence.txt")
+fetch_tool syft 1.57.2 "$syft"
+export SYFT_CHECK_FOR_APP_UPDATE=false GRYPE_CHECK_FOR_APP_UPDATE=false
+inventory() {
+  "$work/syft$suffix" scan "$1" -o "cyclonedx-json=$out/$2.cdx.json" -o "spdx-json=$out/$2.spdx.json"
+  node -e 'const fs=require("fs"), read=x=>JSON.parse(fs.readFileSync(process.argv[1]+x)); if(!read(".cdx.json").components?.length || !read(".spdx.json").packages?.length)process.exit(1)' "$out/$2"
+}
+mkdir "$work/deps"
+cp Cargo.lock "$work/deps/"
+deps="$work/deps"
+if [[ -n "$suffix" ]]; then deps=$(cygpath -m "$deps"); fi
+inventory "dir:$deps" workspace
+sha256sum "$out"/workspace.*.json >> "$out/evidence.txt"
+if [[ -n "$suffix" ]]; then exit 0; fi
+
+fetch_tool grype 0.122.1 "$grype"
+mkdir "$work/context"
+cp target/release/ferrumcore-server config/default.toml deploy/Dockerfile "$work/context/"
+docker build --iidfile "$work/id" "$work/context"
+image=$(cat "$work/id")
+docker image inspect --format '{{.Id}} {{.Architecture}} {{.Config.User}}' "$image" | tee "$out/image.txt"
+test "$(docker image inspect --format '{{.Config.User}}' "$image")" = '65532:65532'
+cid=$(docker run -d --read-only --network none --cap-drop ALL --security-opt no-new-privileges --mount "type=bind,source=$PWD/config,target=/app/config,readonly" "$image")
+trap 'docker rm -f "$cid" >/dev/null' EXIT
+pid=$(docker inspect --format '{{.State.Pid}}' "$cid")
+test "$pid" -gt 1
+sudo nsenter --target "$pid" --net curl -fsS --retry 5 --retry-connrefused --max-time 3 http://127.0.0.1:3000/health/ready
+docker stop --time 20 "$cid"
+test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
+docker cp "$cid:/app/server" "$work/installed"
+cmp target/release/ferrumcore-server "$work/installed"
+docker save "$image" -o "$work/image.tar"
+sha256sum "$work/image.tar" deploy/Dockerfile "$out/image.txt" >> "$out/evidence.txt"
+inventory "docker-archive:$work/image.tar" image
+sha256sum "$out"/image.*.json >> "$out/evidence.txt"
+status=0
+"$work/grype" "docker-archive:$work/image.tar" --fail-on high -o json > "$out/vulnerabilities.json" || status=$?
+sha256sum "$out/vulnerabilities.json" >> "$out/evidence.txt"
+exit "$status"

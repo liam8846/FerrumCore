@@ -1,0 +1,24 @@
+[package]
+name = "ferrumcore-openapi"
+description = "從啟用中的公開端點產生 OpenAPI 3.1 契約"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+include = ["/src/**/*.rs", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[lib]
+name = "ferrum_openapi"
+
+[lints]
+workspace = true
+
+[dependencies]
+ferrumcore-error.workspace = true
+ferrumcore-http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+utoipa.workspace = true
+utoipa-axum.workspace = true

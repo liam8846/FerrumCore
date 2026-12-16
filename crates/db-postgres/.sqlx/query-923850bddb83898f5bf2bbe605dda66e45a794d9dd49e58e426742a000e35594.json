@@ -1,0 +1,63 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT current_setting('server_version_num')::int4 AS \"version!\",\n       current_setting('max_connections')::int4 AS \"capacity!\",\n       current_setting('superuser_reserved_connections')::int4\n         + current_setting('reserved_connections')::int4 AS \"reserved!\",\n       current_user::text AS \"identity!\",\n       (NOT rolcanlogin OR rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication\n         OR EXISTS (SELECT 1 FROM pg_auth_members WHERE member = r.oid)) AS \"elevated!\",\n       (has_database_privilege(current_database(), 'CREATE')\n         OR EXISTS (SELECT 1 FROM pg_namespace n\n                    WHERE n.nspname !~ '^pg_(temp|toast)' AND has_schema_privilege(n.oid,'CREATE'))\n         OR EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace\n                    WHERE n.nspname = 'ferrum_meta' AND c.relname = 'migrations'\n                      AND (has_table_privilege(c.oid,'TRUNCATE,DELETE,TRIGGER,MAINTAIN')\n                        OR has_any_column_privilege(c.oid,'INSERT,UPDATE,REFERENCES')))) AS \"ddl!\",\n       (session_user = current_user AND NOT pg_is_in_recovery()\n         AND current_setting('search_path') = 'pg_catalog'\n         AND EXISTS (SELECT 1 FROM pg_stat_ssl WHERE pid = pg_backend_pid() AND ssl)) AS \"primary_tls!\"\nFROM pg_roles r\nWHERE rolname = session_user;\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "version!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "capacity!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "reserved!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "identity!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "elevated!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "ddl!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "primary_tls!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "923850bddb83898f5bf2bbe605dda66e45a794d9dd49e58e426742a000e35594"
+}

@@ -1,0 +1,215 @@
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use ferrum_health::Check;
+use tokio::sync::Mutex;
+use tokio::time::timeout;
+
+use crate::routes::HealthState;
+use crate::{Application, Endpoint, ServerError};
+
+#[cfg(test)]
+mod tests;
+
+/// 僅傳遞計量所需的固定欄位，不傳送請求物件、詳細路徑或識別碼。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestEvent {
+    /// 已進入接收層。
+    Started,
+    /// 包含錯誤與取消在內，每筆開始事件對應一次結束。
+    Finished {
+        /// 產生回應時的狀態碼，取消時為空。
+        status: Option<u16>,
+        /// 自接收到產生回應或取消的時間。
+        elapsed: Duration,
+    },
+}
+
+pub(crate) type Observer = Arc<dyn Fn(RequestEvent) + Send + Sync>;
+pub(crate) type Contract = Arc<dyn Fn(&[&Endpoint]) -> Result<String, ServerError> + Send + Sync>;
+pub(crate) type MetricsRenderer = Arc<dyn Fn() -> String + Send + Sync>;
+type Observation = Pin<Box<dyn Future<Output = bool> + Send>>;
+
+pub(crate) struct MetricsEndpoint {
+    pub(crate) bind: std::net::SocketAddr,
+    pub(crate) render: MetricsRenderer,
+}
+
+pub(crate) struct Timing<'a> {
+    observer: &'a Observer,
+    start: tokio::time::Instant,
+    status: Option<u16>,
+}
+
+impl<'a> Timing<'a> {
+    pub(crate) fn new(observer: &'a Observer, start: tokio::time::Instant) -> Self {
+        observer(RequestEvent::Started);
+        Self {
+            observer,
+            start,
+            status: None,
+        }
+    }
+    pub(crate) fn finish(mut self, status: u16) {
+        self.status = Some(status);
+    }
+}
+
+impl Drop for Timing<'_> {
+    fn drop(&mut self) {
+        (self.observer)(RequestEvent::Finished {
+            status: self.status,
+            elapsed: self.start.elapsed(),
+        });
+    }
+}
+
+pub(crate) struct Monitor {
+    pub(crate) check: Check,
+    state: HealthState,
+    observe: Box<dyn Fn() -> Observation + Send + Sync>,
+    serial: Mutex<()>,
+}
+
+impl Monitor {
+    pub(crate) async fn check(&self) -> Result<(), ServerError> {
+        let _guard = self.serial.lock().await;
+        let start = Instant::now();
+        let passed = timeout(self.check.timeout, (self.observe)())
+            .await
+            .unwrap_or(false);
+        let now = Instant::now();
+        let elapsed = now.duration_since(start);
+        self.state
+            .write()
+            .map_err(|_| ServerError::State)?
+            .record(&self.check.id, now, elapsed, passed)
+            .map_err(|_| ServerError::State)?;
+        if !passed || elapsed > self.check.timeout {
+            return Err(ServerError::Dependency);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn watch(self: Arc<Self>) -> Result<(), ServerError> {
+        let interval = self.check.ttl / 3;
+        let mut healthy = true;
+        loop {
+            tokio::time::sleep(interval).await;
+            let status = match self.check().await {
+                Ok(()) => true,
+                Err(ServerError::Dependency) => false,
+                Err(error) => return Err(error),
+            };
+            if status != healthy {
+                let code = (!status).then(|| ServerError::Dependency.code());
+                ferrum_observability::event("health.changed", code);
+                healthy = status;
+            }
+        }
+    }
+}
+
+impl Application {
+    /// 登錄本機模板的必要外部能力（最多 16 個不同 `Check.id`）。啟動與重載前預檢，之後定期更新快照。
+    /// 禁止重複登錄相同檢查識別碼。觀測期間不在請求路徑執行外部操作。
+    ///
+    /// ```
+    /// # fn main()->Result<(),ferrum_http::ServerError>{
+    /// use std::time::Duration;
+    /// let check=ferrum_health::Check{id:"db.ready".parse()?,owner:"db".parse()?,required:true,
+    ///     timeout:Duration::from_secs(1),ttl:Duration::from_secs(6)};
+    /// let app=ferrum_http::Application::default().require(check,||async{true})?;
+    /// # Ok(())}
+    /// ```
+    pub fn require<F, Fut>(mut self, check: Check, observe: F) -> Result<Self, ServerError>
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = bool> + Send + 'static,
+    {
+        if self.monitors.len() >= 16
+            || self
+                .monitors
+                .iter()
+                .any(|existing| existing.check.id == check.id)
+            || !check.required
+            || check.timeout > check.ttl / 3
+        {
+            return Err(ServerError::Dependency);
+        }
+        self.health
+            .write()
+            .map_err(|_| ServerError::State)?
+            .register(check.clone())
+            .map_err(|_| ServerError::Dependency)?;
+        self.monitors.push(Arc::new(Monitor {
+            check,
+            state: Arc::clone(&self.health),
+            observe: Box::new(move || Box::pin(observe())),
+            serial: Mutex::new(()),
+        }));
+        Ok(self)
+    }
+
+    /// 安裝一個行程內的非阻塞觀測入口，同一份記錄器沿用於所有路由世代。
+    ///
+    /// ```
+    /// assert!(ferrum_http::Application::default().observe(|_|{}).is_ok());
+    /// ```
+    pub fn observe(
+        mut self,
+        observer: impl Fn(RequestEvent) + Send + Sync + 'static,
+    ) -> Result<Self, ServerError> {
+        if self.observer.is_some() {
+            return Err(ServerError::InvalidRoute);
+        }
+        self.observer = Some(Arc::new(observer));
+        Ok(self)
+    }
+
+    /// 為啟用的公開路由建立契約，候選文件錯誤時拒絕整次變更。
+    ///
+    /// ```
+    /// let app=ferrum_http::Application::default().contract(|_|Err(ferrum_http::ServerError::InvalidRoute));
+    /// assert!(app.is_ok());
+    /// ```
+    pub fn contract(
+        mut self,
+        render: impl Fn(&[&Endpoint]) -> Result<String, ServerError> + Send + Sync + 'static,
+    ) -> Result<Self, ServerError> {
+        if self.contract.is_some() {
+            return Err(ServerError::InvalidRoute);
+        }
+        self.contract = Some(Arc::new(render));
+        Ok(self)
+    }
+
+    /// 安裝選配的內網 Prometheus `/metrics` 拉取端點，禁止綁定未指定位址（`0.0.0.0` 或 `::`）。
+    ///
+    /// ```
+    /// # fn main() -> Result<(), ferrum_http::ServerError> {
+    /// let bind: std::net::SocketAddr = "127.0.0.1:9090"
+    ///     .parse()
+    ///     .map_err(|_| ferrum_http::ServerError::Argument)?;
+    /// let app = ferrum_http::Application::default().metrics_endpoint(bind, String::new)?;
+    /// assert_eq!(app.module_count(), 0);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn metrics_endpoint(
+        mut self,
+        bind: std::net::SocketAddr,
+        render: impl Fn() -> String + Send + Sync + 'static,
+    ) -> Result<Self, ServerError> {
+        if self.metrics.is_some() || bind.ip().is_unspecified() {
+            return Err(ServerError::Argument);
+        }
+        self.metrics = Some(MetricsEndpoint {
+            bind,
+            render: Arc::new(render),
+        });
+        Ok(self)
+    }
+}

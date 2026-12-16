@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrum_meta.migrations SET outcome = $4, finished_at = clock_timestamp()\n         WHERE module = $1 AND version = $2 AND checksum = $3 AND outcome = 'running'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Bytea",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2528af950809898fa5964b05f80d32eca5236f5b4b48429a10de20f48bb325b0"
+}

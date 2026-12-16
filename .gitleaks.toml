@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "排除本機建置產物與 Git 物件"
+paths = ['''^(?:\.[/\\])?(?:target|\.git|templates[/\\][^/\\]+[/\\]target)[/\\]''']

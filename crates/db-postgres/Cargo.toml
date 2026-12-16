@@ -1,0 +1,27 @@
+[package]
+name = "ferrumcore-db-postgres"
+description = "需驗證憑證的 SQLx PostgreSQL 連線池、交易及獨立遷移"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+include = ["/src/**/*.rs", "/sql/*.sql", "/.sqlx/query-*.json", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[lib]
+name = "ferrum_db_postgres"
+
+[lints]
+workspace = true
+
+[dependencies]
+ferrumcore-db.workspace = true
+ferrumcore-error.workspace = true
+ferrumcore-migration.workspace = true
+secrecy.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "fs", "io-util"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }

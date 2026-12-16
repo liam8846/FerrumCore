@@ -1,0 +1,336 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use ferrum_error::{ErrorCategory, ErrorMetadata, FerrumError, Retry, error_code};
+use ferrum_http::{Application, AuthRequirement, Endpoint, HttpMethod, ServerError};
+use serde::{Serialize, de::DeserializeOwned};
+use utoipa::{
+    ToSchema,
+    openapi::{
+        Info, OpenApi, Paths, RefOr,
+        path::{HttpMethod as UtoipaMethod, Operation},
+        schema::Schema,
+    },
+};
+use utoipa_axum::router::OpenApiRouter;
+
+use crate::operation;
+
+#[cfg(test)]
+mod tests;
+
+/// 無法以已登錄的公開傳輸型別建立一致契約。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ContractError {
+    /// 同一操作、路徑或結構名稱的描述互相衝突。
+    #[error("契約重複或衝突")]
+    Conflict,
+    /// 操作未登錄、路徑不同或輸入輸出型別不一致。
+    #[error("路由與描述不符")]
+    Mismatch,
+    /// 存在未解析的參照、非法結構或無法編碼。
+    #[error("契約結構無效")]
+    Invalid,
+    /// 超出操作、結構或編碼預算。
+    #[error("契約超過上限")]
+    Capacity,
+}
+
+impl FerrumError for ContractError {
+    fn metadata(&self) -> ErrorMetadata {
+        let code = match self {
+            Self::Conflict => error_code!("openapi.conflict"),
+            Self::Mismatch => error_code!("openapi.mismatch"),
+            Self::Invalid => error_code!("openapi.invalid"),
+            Self::Capacity => error_code!("openapi.capacity"),
+        };
+        ErrorMetadata::new(code, ErrorCategory::Configuration, Retry::Never)
+    }
+}
+
+type Model = (String, RefOr<Schema>);
+
+struct Binding {
+    method: HttpMethod,
+    path: &'static str,
+    auth: AuthRequirement,
+    compatible: fn(&Endpoint) -> bool,
+    models: Vec<Model>,
+    operation: Operation,
+}
+
+/// 不執行處理器的靜態契約清單。只會匯出指定快照已啟用的公開業務路徑。
+pub struct Catalog {
+    title: &'static str,
+    version: &'static str,
+    bindings: BTreeMap<&'static str, Binding>,
+}
+
+impl Default for Catalog {
+    fn default() -> Self {
+        Self::with_info("FerrumCore 公開 API", env!("CARGO_PKG_VERSION"))
+    }
+}
+
+impl Catalog {
+    /// 以自訂公開 API 標題與版本建立靜態契約清單。
+    pub fn with_info(title: &'static str, version: &'static str) -> Self {
+        Self {
+            title,
+            version,
+            bindings: BTreeMap::new(),
+        }
+    }
+
+    /// 從具請求本文的 JSON 端點（`POST`/`PUT`/`PATCH`）及其 Rust 型別建立契約。
+    ///
+    /// ```
+    /// # fn main()->Result<(),Box<dyn std::error::Error>>{
+    /// let echo=ferrum_http::Endpoint::public_json("demo.echo","/api/v1/echo",|input:String|Ok(input))?;
+    /// let mut catalog=ferrum_openapi::Catalog::default();
+    /// catalog.describe::<String,String>(&echo)?;
+    /// assert!(catalog.render(&[&echo])?.contains("demo.echo"));
+    /// # Ok(())}
+    /// ```
+    pub fn describe<I, O>(&mut self, endpoint: &Endpoint) -> Result<(), ContractError>
+    where
+        I: ToSchema + DeserializeOwned + 'static,
+        O: ToSchema + Serialize + 'static,
+    {
+        if !matches!(
+            endpoint.method(),
+            HttpMethod::Post | HttpMethod::Put | HttpMethod::Patch
+        ) || !endpoint.matches::<I, O>()
+        {
+            return Err(ContractError::Mismatch);
+        }
+        self.check_insert_slot(endpoint)?;
+        let mut models = Vec::new();
+        let input = schema::<I>(&mut models);
+        let output = schema::<O>(&mut models);
+        if models.len() > 128 {
+            return Err(ContractError::Capacity);
+        }
+        let operation = operation::json_body(
+            endpoint.id(),
+            endpoint.path(),
+            &input,
+            &output,
+            endpoint.success_status(),
+            endpoint.auth(),
+        )?;
+        self.bindings.insert(
+            endpoint.id(),
+            Binding {
+                method: endpoint.method(),
+                path: endpoint.path(),
+                auth: endpoint.auth(),
+                compatible: Endpoint::matches::<I, O>,
+                models,
+                operation,
+            },
+        );
+        Ok(())
+    }
+
+    /// 從無請求本文的公開 `GET` 端點及其輸出型別建立契約。
+    pub fn describe_get<O>(&mut self, endpoint: &Endpoint) -> Result<(), ContractError>
+    where
+        O: ToSchema + Serialize + 'static,
+    {
+        if endpoint.method() != HttpMethod::Get || !endpoint.matches::<(), O>() {
+            return Err(ContractError::Mismatch);
+        }
+        self.describe_read_only::<O>(endpoint)
+    }
+
+    /// 從無請求本文的公開 `DELETE` 端點及其輸出型別建立契約。
+    pub fn describe_delete<O>(&mut self, endpoint: &Endpoint) -> Result<(), ContractError>
+    where
+        O: ToSchema + Serialize + 'static,
+    {
+        if endpoint.method() != HttpMethod::Delete || !endpoint.matches::<(), O>() {
+            return Err(ContractError::Mismatch);
+        }
+        self.describe_read_only::<O>(endpoint)
+    }
+
+    fn describe_read_only<O>(&mut self, endpoint: &Endpoint) -> Result<(), ContractError>
+    where
+        O: ToSchema + Serialize + 'static,
+    {
+        self.check_insert_slot(endpoint)?;
+        let mut models = Vec::new();
+        let output = schema::<O>(&mut models);
+        if models.len() > 128 {
+            return Err(ContractError::Capacity);
+        }
+        let operation = operation::read_only(
+            endpoint.id(),
+            endpoint.path(),
+            &output,
+            endpoint.success_status(),
+            endpoint.auth(),
+        )?;
+        self.bindings.insert(
+            endpoint.id(),
+            Binding {
+                method: endpoint.method(),
+                path: endpoint.path(),
+                auth: endpoint.auth(),
+                compatible: Endpoint::matches::<(), O>,
+                models,
+                operation,
+            },
+        );
+        Ok(())
+    }
+
+    fn check_insert_slot(&self, endpoint: &Endpoint) -> Result<(), ContractError> {
+        if self.bindings.len() >= 256 {
+            return Err(ContractError::Capacity);
+        }
+        if self.bindings.contains_key(endpoint.id())
+            || self.bindings.values().any(|binding| {
+                binding.path == endpoint.path() && binding.method == endpoint.method()
+            })
+        {
+            return Err(ContractError::Conflict);
+        }
+        Ok(())
+    }
+
+    /// 將契約驗證加入路由準備流程。發生錯誤時應用拒絕候選快照。
+    ///
+    /// ```
+    /// let app=ferrum_openapi::Catalog::default().attach(ferrum_http::Application::default());
+    /// assert!(app.is_ok());
+    /// ```
+    pub fn attach(self, application: Application) -> Result<Application, ServerError> {
+        application
+            .contract(move |routes| self.render(routes).map_err(|_| ServerError::InvalidRoute))
+    }
+
+    /// 同時以 Utoipa 與 Axum 驗證操作組合，輸出最多 2 MiB 的 OpenAPI 3.1 JSON。
+    ///
+    /// ```
+    /// # fn main()->Result<(),ferrum_openapi::ContractError>{
+    /// let json=ferrum_openapi::Catalog::default().render(&[])?;
+    /// assert!(!json.contains("/health"));
+    /// # Ok(())}
+    /// ```
+    pub fn render(&self, active: &[&Endpoint]) -> Result<String, ContractError> {
+        if active.len() > 256 {
+            return Err(ContractError::Capacity);
+        }
+        let info = Info::new(self.title, self.version);
+        let mut router = OpenApiRouter::<()>::with_openapi(OpenApi::new(info, Paths::new()));
+        let mut registered = BTreeSet::new();
+        let mut models = BTreeMap::new();
+        let mut grouped: BTreeMap<&'static str, Vec<(&Binding, &Endpoint)>> = BTreeMap::new();
+        let mut has_auth = false;
+        for endpoint in active {
+            let entry = self
+                .bindings
+                .get(endpoint.id())
+                .ok_or(ContractError::Mismatch)?;
+            if entry.method != endpoint.method()
+                || entry.path != endpoint.path()
+                || entry.auth != endpoint.auth()
+                || !(entry.compatible)(endpoint)
+            {
+                return Err(ContractError::Mismatch);
+            }
+            if entry.auth != AuthRequirement::Public {
+                has_auth = true;
+            }
+            if !registered.insert((entry.method, entry.path)) {
+                return Err(ContractError::Conflict);
+            }
+            grouped
+                .entry(entry.path)
+                .or_default()
+                .push((entry, *endpoint));
+        }
+        let path_count = grouped.len();
+        for (_, group) in grouped {
+            router = append_path_group(router, group, &mut models)?;
+        }
+        let document = router.into_openapi();
+        operation::encode(document, path_count, active.len(), has_auth)
+    }
+}
+
+fn append_path_group<'a>(
+    router: OpenApiRouter<()>,
+    group: Vec<(&'a Binding, &Endpoint)>,
+    models: &mut BTreeMap<&'a str, &'a RefOr<Schema>>,
+) -> Result<OpenApiRouter<()>, ContractError> {
+    let mut iter = group.into_iter();
+    let Some((first_entry, first_endpoint)) = iter.next() else {
+        return Ok(router);
+    };
+    let mut additions = collect(models, &first_entry.models)?;
+    let mut paths = Paths::new();
+    paths.add_path_operation(
+        first_entry.path,
+        vec![utoipa_method(first_entry.method)],
+        first_entry.operation.clone(),
+    );
+    let mut combined_router = first_endpoint.contract_router();
+    for (entry, endpoint) in iter {
+        additions.extend(collect(models, &entry.models)?);
+        paths.add_path_operation(
+            entry.path,
+            vec![utoipa_method(entry.method)],
+            entry.operation.clone(),
+        );
+        combined_router = combined_router.merge(endpoint.contract_router());
+    }
+    Ok(router.routes((additions, paths, combined_router)))
+}
+
+fn utoipa_method(method: HttpMethod) -> UtoipaMethod {
+    match method {
+        HttpMethod::Get => UtoipaMethod::Get,
+        HttpMethod::Post => UtoipaMethod::Post,
+        HttpMethod::Put => UtoipaMethod::Put,
+        HttpMethod::Patch => UtoipaMethod::Patch,
+        HttpMethod::Delete => UtoipaMethod::Delete,
+    }
+}
+
+fn schema<T: ToSchema>(models: &mut Vec<Model>) -> String {
+    let name = T::name().into_owned();
+    models.push((name.clone(), T::schema()));
+    T::schemas(models);
+    name
+}
+
+fn collect<'a>(
+    seen: &mut BTreeMap<&'a str, &'a RefOr<Schema>>,
+    models: &'a [Model],
+) -> Result<Vec<Model>, ContractError> {
+    let mut additions = Vec::new();
+    for (name, model) in models {
+        if name.is_empty()
+            || name.len() > 128
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        {
+            return Err(ContractError::Invalid);
+        }
+        if let Some(previous) = seen.insert(name, model) {
+            if previous != model {
+                return Err(ContractError::Conflict);
+            }
+        } else {
+            if seen.len() > 512 {
+                return Err(ContractError::Capacity);
+            }
+            additions.push((name.clone(), model.clone()));
+        }
+    }
+    Ok(additions)
+}

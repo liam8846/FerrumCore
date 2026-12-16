@@ -1,0 +1,25 @@
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "ISC", "BSD-3-Clause", "Unicode-3.0", "Zlib"]
+exceptions = [
+    { crate = "notify@8.2.2", allow = ["CC0-1.0"] },
+    { crate = "webpki-roots@1.0.12", allow = ["CDLA-Permissive-2.0"] },
+]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+skip = [
+    { crate = "base64@0.22.1", reason = "SQLx 0.9 與 Prometheus 0.19 需要不同次版本，更新兩者時重查" },
+    { crate = "getrandom@0.2.17", reason = "ring 0.17 的內部亂數依賴，更新 ring 時重查" },
+    { crate = "hashbrown@0.16.1", reason = "SQLx 與 hashlink 尚未使用 indexmap 依賴的版本" },
+    { crate = "syn@2.0.119", reason = "SQLx 與 Windows 程序巨集使用舊版語法樹，不跨公開介面" },
+    { crate = "windows-link@0.100.0", reason = "傳遞自 Windows 核心介面，更新平台綁定時重查" },
+    { crate = "windows-sys@0.52.0", reason = "僅限 ring 的 Windows 平台綁定，更新 ring 時重查" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

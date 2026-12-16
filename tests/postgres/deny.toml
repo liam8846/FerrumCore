@@ -1,0 +1,33 @@
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "ISC", "BSD-3-Clause", "Unicode-3.0", "Zlib"]
+exceptions = [
+    { crate = "webpki-roots@1.0.12", allow = ["CDLA-Permissive-2.0"] },
+    { crate = "webpki-root-certs@1.0.12", allow = ["CDLA-Permissive-2.0"] },
+    { crate = "winx@0.36.5", allow = ["Apache-2.0 WITH LLVM-exception"] },
+]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+skip = [
+    { crate = "base64@0.22.1", reason = "容器傳輸與 PostgreSQL 驅動使用不同次版本，更新時重查" },
+    { crate = "block-buffer@0.10.4", reason = "僅容器測試的 bollard-llb 使用 sha2 0.10，升級後移除" },
+    { crate = "cpufeatures@0.2.17", reason = "僅容器測試的 bollard-llb 使用 sha2 0.10，升級後移除" },
+    { crate = "crypto-common@0.1.6", reason = "僅容器測試的 bollard-llb 使用 sha2 0.10，升級後移除" },
+    { crate = "digest@0.10.7", reason = "僅容器測試的 bollard-llb 使用 sha2 0.10，升級後移除" },
+    { crate = "getrandom@0.2.17", reason = "ring 的平台綁定，更新 ring 時重查" },
+    { crate = "hashbrown@0.16.1", reason = "SQLx 與 hashlink 的版本尚未跟上 indexmap" },
+    { crate = "io-lifetimes@2.0.4", reason = "容器的 fs-set-times 與檔案能力介面未同步，更新 bollard 時重查" },
+    { crate = "sha2@0.10.9", reason = "僅容器測試的 bollard-llb 與 SQLx 使用不同次版本，更新時重查" },
+    { crate = "syn@2.0.119", reason = "程序巨集相依套件尚未全面採用新版語法樹" },
+    { crate = "windows-link@0.2.1", reason = "容器測試的 rustls-platform-verifier 使用舊綁定，更新時重查" },
+    { crate = "windows-sys@0.52.0", reason = "僅限 ring 的 Windows 平台綁定" },
+    { crate = "windows-sys@0.61.2", reason = "容器測試的檔案能力介面與 Tokio 尚未同版，更新時重查" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

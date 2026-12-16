@@ -1,0 +1,38 @@
+[package]
+name = "ferrumcore-http"
+description = "本機 HTTP 服務、請求保護、路由快照及問題詳情"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+include = ["/src/**/*.rs", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[lib]
+name = "ferrum_http"
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+notify.workspace = true
+ferrumcore-config.workspace = true
+ferrumcore-error.workspace = true
+ferrumcore-health.workspace = true
+ferrumcore-kernel.workspace = true
+ferrumcore-observability.workspace = true
+ferrumcore-runtime.workspace = true
+ferrumcore-validation.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "net", "signal", "fs", "io-util"] }
+tower.workspace = true
+tower-http.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tokio = { workspace = true, features = ["io-util", "test-util", "rt-multi-thread"] }

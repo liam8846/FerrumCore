@@ -1,0 +1,45 @@
+[package]
+name = "ferrumcore"
+description = "FerrumCore 的統一公開入口"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+include = ["/src/**/*.rs", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[lib]
+name = "ferrum"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+config = ["dep:ferrumcore-config"]
+runtime = ["dep:ferrumcore-runtime"]
+validation = ["dep:ferrumcore-validation"]
+http = ["dep:ferrumcore-http"]
+health = ["dep:ferrumcore-health"]
+observability = ["dep:ferrumcore-observability"]
+db = ["dep:ferrumcore-db"]
+postgres = ["db", "dep:ferrumcore-db-postgres"]
+migration = ["dep:ferrumcore-migration"]
+metrics = ["dep:ferrumcore-metrics"]
+prometheus = ["metrics", "ferrumcore-metrics/prometheus"]
+openapi = ["http", "dep:ferrumcore-openapi"]
+
+[dependencies]
+ferrumcore-error.workspace = true
+ferrumcore-kernel.workspace = true
+ferrumcore-config = { workspace = true, optional = true }
+ferrumcore-runtime = { workspace = true, optional = true }
+ferrumcore-validation = { workspace = true, optional = true }
+ferrumcore-http = { workspace = true, optional = true }
+ferrumcore-health = { workspace = true, optional = true }
+ferrumcore-observability = { workspace = true, optional = true }
+ferrumcore-db = { workspace = true, optional = true }
+ferrumcore-db-postgres = { workspace = true, optional = true }
+ferrumcore-migration = { workspace = true, optional = true }
+ferrumcore-metrics = { workspace = true, optional = true }
+ferrumcore-openapi = { workspace = true, optional = true }

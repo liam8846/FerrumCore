@@ -1,0 +1,59 @@
+{
+	admin off
+	log {
+		output stderr
+		format json {
+			time_format iso8601
+		}
+		level INFO
+	}
+}
+
+{$FERRUM_DOMAIN:localhost} {
+	encode zstd gzip
+
+	request_body {
+		max_size 16KB
+	}
+
+	header {
+		-Server
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
+	}
+
+	handle /health/* {
+		respond 404
+	}
+
+	handle /api/* {
+		reverse_proxy {$FERRUM_UPSTREAM:127.0.0.1:3000} {
+			header_up Host {host}
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+			header_down -Server
+
+			health_uri /health/ready
+			health_interval 10s
+			health_timeout 2s
+			health_headers {
+				Host {$FERRUM_HEALTH_HOST:localhost}
+			}
+
+			transport http {
+				dial_timeout 2s
+				response_header_timeout 10s
+				read_timeout 15s
+				write_timeout 15s
+			}
+		}
+	}
+
+	handle {
+		respond 404
+	}
+}

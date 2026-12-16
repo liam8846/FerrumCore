@@ -1,0 +1,219 @@
+name: FerrumCore
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 2 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            deny: x86_64-unknown-linux-musl
+            deny_sha: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+            leaks: linux_x64.tar.gz
+            leaks_sha: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          - os: ubuntu-24.04-arm
+            deny: aarch64-unknown-linux-musl
+            deny_sha: 7058ed596d0c395c793f8b9da2a5f9c1701bcf80988bead0e3774b30fc15b68d
+            leaks: linux_arm64.tar.gz
+            leaks_sha: e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
+          - os: windows-2025
+            deny: x86_64-pc-windows-msvc
+            deny_sha: 244ce1116e926a0c16dec32fffcaac92f6580c14768c8609c3be6861291d724c
+            leaks: windows_x64.zip
+            leaks_sha: d29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 準備固定版稽核工具
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir audit-bin
+          curl -fsSL --retry 3 "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-${{ matrix.deny }}.tar.gz" -o deny.tar.gz
+          curl -fsSL --retry 3 "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_${{ matrix.leaks }}" -o leaks
+          echo "${{ matrix.deny_sha }}  deny.tar.gz" | sha256sum -c -
+          echo "${{ matrix.leaks_sha }}  leaks" | sha256sum -c -
+          tar -xzf deny.tar.gz --strip-components=1 -C audit-bin
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            pwsh -NoProfile -NonInteractive -Command '[IO.Compression.ZipFileExtensions]::ExtractToFile([IO.Compression.ZipFile]::OpenRead("leaks").GetEntry("gitleaks.exe"), "audit-bin/gitleaks.exe")'
+          else
+            tar -xzf leaks -C audit-bin gitleaks
+          fi
+          echo "$RUNNER_TEMP/audit-bin" >> "$GITHUB_PATH"
+      - name: 安裝功能矩陣工具
+        run: cargo install cargo-hack --version '=0.6.48' --locked
+      - name: 驗證工作區
+        run: |
+          mkdir -p target
+          cargo xtask verify 2> >(tee target/verify.log >&2) | tee target/verify.jsonl
+      - name: 真實 TCP 連續請求與回應順序
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p target
+          cargo xtask pipeline 2> >(tee target/pipeline.log >&2) | tee target/pipeline.jsonl
+      - name: 彙整驗證摘要
+        if: always()
+        run: |
+          mkdir -p target
+          {
+            echo "## FerrumCore · $RUNNER_OS · $RUNNER_ARCH"
+            echo "$GITHUB_SHA"
+            echo
+            if [[ -s target/verify.jsonl ]]; then
+              echo '| 工作 | 結果 |'
+              echo '| --- | --- |'
+              sed -E 's/^\{"step":"([a-z-]+)","status":"([A-Z]+)"\}$/| \1 | \2 |/' target/verify.jsonl
+              if [[ -s target/pipeline.jsonl ]]; then
+                sed -E 's/^\{"step":"([a-z-]+)","status":"([A-Z]+)"\}$/| \1 | \2 |/' target/pipeline.jsonl
+              fi
+            else
+              echo '缺少驗證結果，請檢查前置步驟。'
+            fi
+          } | tee target/summary.md >> "$GITHUB_STEP_SUMMARY"
+          {
+            git rev-parse HEAD 'HEAD^{tree}'
+            rustc -Vv
+            sha256sum Cargo.lock target/summary.md
+            for file in target/verify.jsonl target/verify.log target/pipeline.jsonl target/pipeline.log target/contracts/*.json; do
+              if [[ -f "$file" ]]; then sha256sum "$file"; fi
+            done
+          } > target/evidence.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: verify-${{ matrix.os }}-${{ github.sha }}
+          path: |
+            target/verify.jsonl
+            target/verify.log
+            target/pipeline.log
+            target/pipeline.jsonl
+            target/summary.md
+            target/evidence.txt
+            target/contracts/*.json
+          if-no-files-found: error
+
+  rc:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 驗證候選執行檔與契約
+        shell: bash
+        run: bash .github/scripts/rc.sh "${{ matrix.target }}"
+      - name: 核對摘要、產生物料清單並驗證 Linux 容器
+        shell: bash
+        run: bash .github/scripts/supply.sh
+      - name: 保存未簽署的候選來源紀錄
+        if: always()
+        shell: bash
+        run: node .github/scripts/provenance.cjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: rc-${{ matrix.target }}-${{ github.sha }}
+          path: target/rc/
+          if-no-files-found: error
+
+  coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 量測工作區行覆蓋率
+        shell: bash
+        run: |
+          rustup component add llvm-tools-preview
+          cargo install cargo-llvm-cov --version '=0.9.4' --locked
+          mkdir -p target
+          cargo xtask coverage 2> >(tee target/coverage.log >&2) | tee target/coverage.jsonl
+          test -s target/coverage.lcov
+          sha256sum target/coverage.lcov > target/coverage.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: coverage-${{ github.sha }}
+          path: target/coverage.*
+          if-no-files-found: error
+
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 驗證 PostgreSQL 18 遷移、交易與離線中繼資料
+        shell: bash
+        run: |
+          mkdir -p target
+          cargo xtask postgres 2> >(tee target/postgres.log >&2) | tee target/postgres.jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: postgres-${{ github.sha }}
+          path: |
+            target/postgres.jsonl
+            target/postgres.log
+          if-no-files-found: error
+
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 保存量測基準與原始樣本
+        shell: bash
+        run: |
+          mkdir -p target
+          export FERRUM_BENCHMARK_TREE="$(git rev-parse 'HEAD^{tree}')"
+          cargo xtask benchmark 2> >(tee target/benchmark.log >&2) | tee target/benchmark.jsonl
+      - name: 單一程序持續負載與恢復
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          export FERRUM_BENCHMARK_TREE="$(git rev-parse 'HEAD^{tree}')"
+          cargo xtask soak 2> >(tee target/soak.log >&2) | tee target/soak.jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: benchmark-${{ github.sha }}
+          path: |
+            target/benchmark.jsonl
+            target/benchmark.log
+            target/soak.jsonl
+            target/soak.log
+            target/benchmarks/**/environment.json
+            target/benchmarks/**/summary.json
+            target/benchmarks/**/samples.csv
+            target/benchmarks/**/*.failure
+          if-no-files-found: error

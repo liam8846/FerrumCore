@@ -1,0 +1,25 @@
+[package]
+name = "ferrumcore-metrics"
+description = "有界指標契約與選配的 Prometheus 輸出"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+include = ["/src/**/*.rs", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[lib]
+name = "ferrum_metrics"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+prometheus = ["dep:metrics-exporter-prometheus"]
+
+[dependencies]
+ferrumcore-error.workspace = true
+metrics.workspace = true
+metrics-exporter-prometheus = { workspace = true, optional = true }
+thiserror.workspace = true

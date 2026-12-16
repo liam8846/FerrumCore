@@ -1,0 +1,17 @@
+version = 1
+
+[runtime]
+prepare_timeout = "5s"
+drain_timeout = "10s"
+request_timeout = "5s"
+max_in_flight = 256
+
+[http]
+bind = "127.0.0.1"
+port = 3000
+allowed_hosts = ["api.example.com"]
+trusted_proxies = ["127.0.0.1/32", "::1/128"]
+allowed_origins = []
+
+[modules.example]
+enabled = false

@@ -1,0 +1,178 @@
+use std::fmt;
+
+use axum::{
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+use ferrum_error::{ErrorCategory, ErrorCode, ErrorMetadata, FerrumError, Retry, error_code};
+use ferrum_validation::ValidationErrors;
+
+#[cfg(test)]
+mod tests;
+
+/// 可安全回傳至 HTTP 用戶端的結構化業務與驗證錯誤，不含內部診斷字串。
+#[derive(Clone, Debug)]
+pub struct ApiError {
+    status: StatusCode,
+    code: ErrorCode,
+    validation: Option<ValidationErrors>,
+}
+
+impl ApiError {
+    /// 建立固定 HTTP 狀態與穩定錯誤碼的公開錯誤。非 4xx/5xx 狀態會退回 500。
+    pub fn new(status: StatusCode, code: ErrorCode) -> Self {
+        let status = if status.is_client_error() || status.is_server_error() {
+            status
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
+        Self {
+            status,
+            code,
+            validation: None,
+        }
+    }
+
+    /// 依 [`FerrumError`] 的語意分類映射至對應 HTTP 狀態碼，只保留穩定錯誤碼。
+    pub fn from_error(error: &(impl FerrumError + ?Sized)) -> Self {
+        let meta = error.metadata();
+        let status = match meta.category() {
+            ErrorCategory::Validation => StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCategory::Unauthenticated => StatusCode::UNAUTHORIZED,
+            ErrorCategory::Forbidden => StatusCode::FORBIDDEN,
+            ErrorCategory::NotFound => StatusCode::NOT_FOUND,
+            ErrorCategory::Conflict => StatusCode::CONFLICT,
+            ErrorCategory::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+            ErrorCategory::Timeout => StatusCode::GATEWAY_TIMEOUT,
+            ErrorCategory::Unavailable | ErrorCategory::ResourceExhausted => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        Self {
+            status,
+            code: meta.code(),
+            validation: None,
+        }
+    }
+
+    /// 建立 `400 Bad Request` 公開業務錯誤（錯誤碼 `http.invalid_request`）。
+    pub fn bad_request() -> Self {
+        Self::new(StatusCode::BAD_REQUEST, error_code!("http.invalid_request"))
+    }
+
+    /// 建立 `401 Unauthorized` 公開業務錯誤（錯誤碼 `http.unauthorized`）。
+    pub fn unauthorized() -> Self {
+        Self::new(StatusCode::UNAUTHORIZED, error_code!("http.unauthorized"))
+    }
+
+    /// 建立 `403 Forbidden` 公開業務錯誤（錯誤碼 `http.forbidden`）。
+    pub fn forbidden() -> Self {
+        Self::new(StatusCode::FORBIDDEN, error_code!("http.forbidden"))
+    }
+
+    /// 建立 `404 Not Found` 公開業務錯誤（錯誤碼 `http.not_found`）。
+    pub fn not_found() -> Self {
+        Self::new(StatusCode::NOT_FOUND, error_code!("http.not_found"))
+    }
+
+    /// 建立 `409 Conflict` 公開業務錯誤（錯誤碼 `http.conflict`）。
+    pub fn conflict() -> Self {
+        Self::new(StatusCode::CONFLICT, error_code!("http.conflict"))
+    }
+
+    pub(crate) fn code(&self) -> ErrorCode {
+        self.code
+    }
+
+    pub(crate) fn into_response(self) -> Response {
+        let mut response = self.status.into_response();
+        if let Some(validation) = &self.validation {
+            response.extensions_mut().insert(validation.clone());
+        }
+        response.extensions_mut().insert(self);
+        response
+    }
+}
+
+impl From<ValidationErrors> for ApiError {
+    fn from(validation: ValidationErrors) -> Self {
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            code: error_code!("validation.failed"),
+            validation: Some(validation),
+        }
+    }
+}
+
+/// 服務啟動、重載與關閉錯誤。診斷輸出不展開底層 I/O、設定和執行期原因。
+#[derive(thiserror::Error)]
+#[non_exhaustive]
+pub enum ServerError {
+    /// 模組契約不合法。
+    #[error("模組描述無效")]
+    Kernel(#[from] ferrum_kernel::KernelError),
+    /// 設定候選無效。
+    #[error("設定未通過驗證")]
+    Config(#[from] ferrum_config::ConfigError),
+    /// 模組解析、準備或回收失敗。
+    #[error("執行期操作失敗")]
+    Runtime(#[from] ferrum_runtime::RuntimeError),
+    /// 無法建立或讀取本機服務所需的資源。
+    #[error("本機服務資源無法使用")]
+    Io(#[from] std::io::Error),
+    /// 靜態路由缺少必要資訊、衝突或超出上限。
+    #[error("路由登錄不符合契約")]
+    InvalidRoute,
+    /// 連接埠或併發容量已變更，不支援熱更新。
+    #[error("變更需要重新啟動服務")]
+    RestartRequired,
+    /// 設定來源在讀取期間不穩定。
+    #[error("設定來源不完整或版本尚未穩定")]
+    Unstable,
+    /// 命令列鍵或值無效。
+    #[error("檢查啟動參數或選配能力")]
+    Argument,
+    /// 必要能力未就緒、設定不合規或檢查逾時。
+    #[error("必要能力不可用")]
+    Dependency,
+    /// 服務狀態不可用。
+    #[error("無法確認服務狀態")]
+    State,
+    /// 在指定關閉期限內無法排空或完成交接。
+    #[error("服務關閉期限已到")]
+    Shutdown,
+}
+
+impl ServerError {
+    /// 只供內部日誌使用的穩定錯誤碼。
+    pub fn code(&self) -> ErrorCode {
+        self.metadata().code()
+    }
+}
+
+impl fmt::Debug for ServerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+impl FerrumError for ServerError {
+    fn metadata(&self) -> ErrorMetadata {
+        use ErrorCategory::*;
+        let (code, category) = match self {
+            Self::Kernel(e) => return e.metadata(),
+            Self::Config(e) => return e.metadata(),
+            Self::Runtime(e) => return e.metadata(),
+            Self::Io(_) => (error_code!("server.io"), Unavailable),
+            Self::InvalidRoute => (error_code!("server.invalid_route"), Configuration),
+            Self::RestartRequired => (error_code!("server.restart_required"), Configuration),
+            Self::Unstable => (error_code!("server.unstable_source"), Configuration),
+            Self::Argument => (error_code!("server.argument"), Validation),
+            Self::Dependency => (error_code!("server.dependency"), Unavailable),
+            Self::State => (error_code!("server.invalid_state"), Internal),
+            Self::Shutdown => (error_code!("server.shutdown_timeout"), Timeout),
+        };
+        ErrorMetadata::new(code, category, Retry::Never)
+    }
+}

@@ -1,0 +1,341 @@
+//! FerrumCore 本機與持續整合共用的工作區驗證工具。
+#![forbid(unsafe_code)]
+
+use std::env;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+
+mod architecture;
+mod artifacts;
+mod dev_db;
+mod graph;
+mod release;
+mod scaffold;
+mod template;
+
+#[cfg(test)]
+mod tests;
+
+type Step = (&'static str, &'static str);
+
+const DOCTOR: &[Step] = &[
+    ("rustc", "rustc --version --verbose"),
+    ("cargo", "cargo --version"),
+    ("rustfmt", "rustfmt --version"),
+    ("clippy", "cargo clippy --version"),
+];
+
+const CHECK: &[Step] = &[
+    ("format", "cargo fmt --all -- --check"),
+    (
+        "source-rules",
+        "cargo test --locked -p xtask --test standards",
+    ),
+    ("check", "cargo check --locked --workspace --all-targets"),
+    ("core-dependencies", "core-dependencies"),
+    ("dependency-graph", "dependency-graph"),
+    (
+        "features",
+        "cargo hack check --locked --workspace --feature-powerset --depth 2 --all-targets",
+    ),
+    (
+        "all-features",
+        "cargo check --locked --workspace --all-targets --all-features",
+    ),
+];
+const LINT: &[Step] = &[(
+    "lint",
+    "cargo clippy --locked --workspace --all-targets --all-features -- -D warnings",
+)];
+const TEST: &[Step] = &[
+    ("test", "cargo test --locked --workspace --all-targets"),
+    (
+        "test-features",
+        "cargo test --locked --workspace --all-targets --all-features",
+    ),
+    (
+        "doctest",
+        "cargo test --locked --workspace --doc --all-features",
+    ),
+];
+const DOCS: &[Step] = &[(
+    "docs",
+    "cargo doc --locked --workspace --no-deps --all-features",
+)];
+const CONTRACTS: &[Step] = &[("openapi", "openapi")];
+const BENCHMARK: &[Step] = &[("benchmark", "benchmark")];
+const COVERAGE: &[Step] = &[(
+    "coverage",
+    "cargo llvm-cov --locked --workspace --all-targets --all-features --lcov --output-path target/coverage.lcov",
+)];
+const PIPELINE: &[Step] = &[("pipeline", "pipeline")];
+const SOAK: &[Step] = &[("soak", "soak")];
+const AUDIT: &[Step] = &[
+    ("audit", "cargo deny --locked --all-features check"),
+    (
+        "postgres-audit",
+        "cargo deny --locked --manifest-path tests/postgres/Cargo.toml --config tests/postgres/deny.toml --workspace --all-features check",
+    ),
+    ("secrets", "gitleaks dir --redact --no-banner ."),
+];
+
+const TEMPLATES: &[Step] = &[
+    (
+        "minimal-format",
+        "cargo fmt --manifest-path templates/minimal/Cargo.toml --all -- --check",
+    ),
+    (
+        "minimal-lint",
+        "cargo clippy --locked --manifest-path templates/minimal/Cargo.toml --workspace --all-targets --all-features --target-dir target/templates/minimal -- -D warnings",
+    ),
+    (
+        "minimal-default",
+        "cargo test --locked --manifest-path templates/minimal/Cargo.toml --workspace --target-dir target/templates/minimal",
+    ),
+    (
+        "minimal-features",
+        "cargo test --locked --manifest-path templates/minimal/Cargo.toml --workspace --all-features --target-dir target/templates/minimal",
+    ),
+    (
+        "minimal-audit",
+        "cargo deny --manifest-path templates/minimal/Cargo.toml --workspace --all-features --locked check",
+    ),
+    (
+        "standard-format",
+        "cargo fmt --manifest-path templates/standard/Cargo.toml --all -- --check",
+    ),
+    (
+        "standard-lint",
+        "cargo clippy --locked --manifest-path templates/standard/Cargo.toml --workspace --all-targets --all-features --target-dir target/templates/standard -- -D warnings",
+    ),
+    (
+        "standard-combinations",
+        "cargo hack check --manifest-path templates/standard/Cargo.toml --locked --workspace --feature-powerset --all-targets --target-dir target/templates/standard",
+    ),
+    (
+        "standard-default",
+        "cargo test --locked --manifest-path templates/standard/Cargo.toml --workspace --target-dir target/templates/standard",
+    ),
+    (
+        "standard-features",
+        "cargo test --locked --manifest-path templates/standard/Cargo.toml --workspace --all-features --target-dir target/templates/standard",
+    ),
+    (
+        "standard-audit",
+        "cargo deny --manifest-path templates/standard/Cargo.toml --workspace --all-features --locked check",
+    ),
+];
+
+const POSTGRES_BUILD: &[Step] = &[
+    (
+        "postgres-format",
+        "cargo fmt --manifest-path tests/postgres/Cargo.toml -p ferrumcore-postgres-tests -- --check",
+    ),
+    (
+        "postgres-lint",
+        "cargo clippy --locked --manifest-path tests/postgres/Cargo.toml --all-targets --all-features --target-dir target/pg-suite -- -D warnings",
+    ),
+    (
+        "postgres-local-lint",
+        "cargo clippy --locked --manifest-path tests/postgres/Cargo.toml --all-targets --no-default-features --target-dir target/pg-suite -- -D warnings",
+    ),
+    (
+        "postgres-build",
+        "cargo test --locked --manifest-path tests/postgres/Cargo.toml --all-features --target-dir target/pg-suite --no-run",
+    ),
+];
+const POSTGRES: &[Step] = &[
+    ("postgres-fetch", "cargo fetch --locked"),
+    (
+        "postgres-containers",
+        "cargo test --locked --manifest-path tests/postgres/Cargo.toml --all-features --target-dir target/pg-suite -- --nocapture",
+    ),
+];
+const POSTGRES_LOCAL: &[Step] = &[(
+    "postgres-local",
+    "cargo test --locked --manifest-path tests/postgres/Cargo.toml --no-default-features --target-dir target/pg-suite -- --nocapture",
+)];
+
+fn plan(task: &str) -> Option<Vec<Step>> {
+    match task {
+        "doctor" => Some(DOCTOR.to_vec()),
+        "check" => Some(CHECK.to_vec()),
+        "lint" => Some(LINT.to_vec()),
+        "test" => Some(TEST.to_vec()),
+        "docs" => Some(DOCS.to_vec()),
+        "contracts" => Some(CONTRACTS.to_vec()),
+        "benchmark" => Some(BENCHMARK.to_vec()),
+        "soak" => Some(SOAK.to_vec()),
+        "pipeline" => Some(PIPELINE.to_vec()),
+        "coverage" => Some(COVERAGE.to_vec()),
+        "audit" => Some(AUDIT.to_vec()),
+        "templates" => Some(TEMPLATES.to_vec()),
+        "postgres" => Some(POSTGRES.to_vec()),
+        "postgres-local" => Some(POSTGRES_LOCAL.to_vec()),
+        "postgres-build" => Some(POSTGRES_BUILD.to_vec()),
+        "fmt" => Some(vec![("format-write", "cargo fmt --all")]),
+        "verify" => Some(
+            [
+                DOCTOR,
+                CHECK,
+                LINT,
+                TEST,
+                DOCS,
+                CONTRACTS,
+                TEMPLATES,
+                POSTGRES_BUILD,
+                AUDIT,
+            ]
+            .concat(),
+        ),
+        _ => None,
+    }
+}
+
+fn workspace_root(start: &Path) -> io::Result<PathBuf> {
+    start
+        .ancestors()
+        .find(|dir| dir.join("xtask/Cargo.toml").is_file() && dir.join("Cargo.toml").is_file())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "目前路徑不在 FerrumCore 工作區"))
+}
+
+fn execute(command: &str) -> io::Result<bool> {
+    let root = workspace_root(&env::current_dir()?)?;
+    if command == "core-dependencies" {
+        return architecture::check(&root);
+    }
+    if command == "dependency-graph" {
+        return graph::check(&root);
+    }
+    if command == "openapi" {
+        return artifacts::contracts(&root);
+    }
+    if matches!(command, "benchmark" | "soak" | "pipeline") {
+        return artifacts::benchmark(&root, command);
+    }
+    let mut words = command.split_ascii_whitespace();
+    let program = words.next().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut child = Command::new(program)
+        .args(words)
+        .current_dir(root)
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let forwarded = child
+        .stdout
+        .take()
+        .ok_or(io::ErrorKind::BrokenPipe)
+        .map_err(io::Error::from)
+        .and_then(|mut pipe| io::copy(&mut pipe, &mut io::stderr()));
+    let status = child.wait()?;
+    forwarded?;
+    Ok(status.success())
+}
+
+fn verify(
+    steps: &[Step],
+    mut run: impl FnMut(&str) -> io::Result<bool>,
+    mut report: impl Write,
+) -> io::Result<bool> {
+    let mut passed = true;
+    for (name, command) in steps {
+        let status = match run(command) {
+            Ok(true) => "PASS",
+            Ok(false) => "FAIL",
+            Err(error) => {
+                writeln!(io::stderr(), "{name} 無法執行，{error}")?;
+                "ERROR"
+            }
+        };
+        passed &= status == "PASS";
+        writeln!(report, "{{\"step\":\"{name}\",\"status\":\"{status}\"}}")?;
+    }
+    Ok(passed)
+}
+
+/// 執行單一工作區指令，參數錯誤時回傳退出碼 2。
+///
+/// # 錯誤
+/// 無法寫入驗證報告時回傳輸出錯誤。
+///
+/// # 範例
+/// ```
+/// # fn main() -> std::io::Result<()> {
+/// let status = xtask::run(["unknown".into()])?;
+/// assert_eq!(status, std::process::ExitCode::from(2));
+/// # Ok(())
+/// # }
+/// ```
+pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> io::Result<ExitCode> {
+    let mut args = args.into_iter();
+    let task = args.next();
+    if task.as_deref() == Some(std::ffi::OsStr::new("template")) {
+        let name = args.next();
+        let destination = args.next();
+        if let (Some(name), Some(path), None) = (
+            name.as_ref().and_then(|s| s.to_str()),
+            destination,
+            args.next(),
+        ) {
+            template::export(
+                &workspace_root(&env::current_dir()?)?,
+                name,
+                Path::new(&path),
+            )?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        writeln!(
+            io::stderr(),
+            "用法 cargo xtask template <minimal|standard> <全新目錄>"
+        )?;
+        return Ok(ExitCode::from(2));
+    }
+    if task.as_deref() == Some(std::ffi::OsStr::new("release-plan")) {
+        if args.next().is_some() {
+            writeln!(io::stderr(), "用法 cargo xtask release-plan")?;
+            return Ok(ExitCode::from(2));
+        }
+        let root = workspace_root(&env::current_dir()?)?;
+        let report = release::report(&root)?;
+        writeln!(io::stdout().lock(), "{report:#}")?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if task.as_deref() == Some(std::ffi::OsStr::new("new-module")) {
+        let name = args.next();
+        if let (Some(name), None) = (name.as_ref().and_then(|s| s.to_str()), args.next()) {
+            let root = workspace_root(&env::current_dir()?)?;
+            scaffold::create(&root, name)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        writeln!(io::stderr(), "用法 cargo xtask new-module <模組名稱>")?;
+        return Ok(ExitCode::from(2));
+    }
+    if task.as_deref() == Some(std::ffi::OsStr::new("dev-db")) {
+        let action = args.next();
+        if args.next().is_some() {
+            writeln!(io::stderr(), "用法 cargo xtask dev-db <up|down|env|status>")?;
+            return Ok(ExitCode::from(2));
+        }
+        let root = workspace_root(&env::current_dir()?)?;
+        return dev_db::run(&root, action.as_deref().and_then(|s| s.to_str()));
+    }
+    let Some(steps) = task
+        .as_deref()
+        .and_then(|s| s.to_str())
+        .and_then(plan)
+        .filter(|_| args.next().is_none())
+    else {
+        writeln!(
+            io::stderr(),
+            "用法 cargo xtask <doctor|check|fmt|lint|test|docs|contracts|audit|templates|template|new-module|dev-db|benchmark|pipeline|soak|coverage|postgres-build|postgres|postgres-local|release-plan|verify>"
+        )?;
+        return Ok(ExitCode::from(2));
+    };
+    let passed = verify(&steps, execute, io::stdout().lock())?;
+    Ok(if passed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}

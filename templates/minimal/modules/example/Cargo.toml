@@ -1,0 +1,21 @@
+[package]
+name = "ferrumcore-module-example"
+description = "不依賴外部服務的問候示範模組"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "ferrum_module_example"
+
+[lints]
+workspace = true
+
+[dependencies]
+ferrumcore-error.workspace = true
+ferrumcore-kernel.workspace = true
+ferrumcore-validation.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

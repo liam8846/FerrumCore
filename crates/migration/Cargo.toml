@@ -1,0 +1,24 @@
+[package]
+name = "ferrumcore-migration"
+description = "模組 SQL 遷移依賴圖、校驗碼與歷史驗證"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+include = ["/src/**/*.rs", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[lib]
+name = "ferrum_migration"
+
+[lints]
+workspace = true
+
+[dependencies]
+ferrumcore-error.workspace = true
+ferrumcore-kernel.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

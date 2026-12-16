@@ -1,0 +1,208 @@
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use ferrum_db::{Engine, Failure, PoolBudget};
+use sqlx::{
+    Executor, PgConnection, PgPool, Postgres, pool::PoolConnection, postgres::PgPoolOptions,
+};
+use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::time::{Instant, timeout, timeout_at};
+
+use crate::{ConnectionSettings, PostgresError, Role};
+
+#[cfg(test)]
+mod tests;
+
+const RESET_SESSION: &str = "CLOSE ALL; RESET ALL; UNLISTEN *; SELECT pg_advisory_unlock_all(); DISCARD SEQUENCES; DISCARD TEMP";
+
+/// 同一角色與用途共用的池。未取得許可前不向 SQLx 排隊。
+pub struct Database {
+    pub(crate) role: Role,
+    pub(crate) budget: PoolBudget,
+    instances: u32,
+    pool: PgPool,
+    admissions: Semaphore,
+    connect_error: Arc<Mutex<Option<PostgresError>>>,
+}
+
+pub(crate) struct Lease<'a> {
+    pub(crate) connection: PoolConnection<Postgres>,
+    _permit: SemaphorePermit<'a>,
+    reusable: bool,
+}
+
+impl Lease<'_> {
+    pub(crate) fn recycle(mut self) {
+        self.reusable = true;
+    }
+}
+
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        if !self.reusable {
+            self.connection.close_on_drop();
+        }
+    }
+}
+
+impl Database {
+    /// 驗證主庫、角色、TLS 與節點容量後才交付可用連線池。不會修改結構。
+    ///
+    /// ```no_run
+    /// # async fn example()->Result<(),ferrum_db_postgres::PostgresError>{
+    /// use ferrum_db_postgres::{ConnectionSettings,Database,Role};
+    /// let database=Database::connect(ConnectionSettings::from_env(Role::Service).await?).await?;
+    /// database.close().await?;
+    /// # Ok(())}
+    /// ```
+    pub async fn connect(settings: ConnectionSettings) -> Result<Self, PostgresError> {
+        let budget = settings.budget;
+        let role = settings.role;
+        let instances = settings.instances;
+        let reset = if settings.statement_cache == 0 {
+            "DISCARD ALL"
+        } else {
+            RESET_SESSION
+        };
+        let connect_error = Arc::new(Mutex::new(None));
+        let recorded = Arc::clone(&connect_error);
+        let pool = PgPoolOptions::new()
+            .min_connections(0)
+            .max_connections(u32::from(budget.maximum()))
+            .acquire_timeout(budget.acquire())
+            .idle_timeout(Duration::from_secs(60))
+            .max_lifetime(Duration::from_secs(900))
+            .after_connect(move |connection, _| {
+                let recorded = Arc::clone(&recorded);
+                Box::pin(async move {
+                    match timeout(
+                        budget.acquire(),
+                        verify_connection(connection, role, budget, instances),
+                    )
+                    .await
+                    {
+                        Ok(Ok(())) => Ok(()),
+                        Ok(Err(error)) => {
+                            if let Ok(mut slot) = recorded.lock() {
+                                *slot = Some(error);
+                            }
+                            Err(sqlx::Error::Configuration("session verification".into()))
+                        }
+                        Err(_) => {
+                            if let Ok(mut slot) = recorded.lock() {
+                                *slot = Some(Failure::Timeout.into());
+                            }
+                            Err(sqlx::Error::PoolTimedOut)
+                        }
+                    }
+                })
+            })
+            .after_release(move |connection, _| {
+                Box::pin(async move {
+                    let cleaned = timeout(budget.acquire(), connection.execute(reset)).await;
+                    Ok(matches!(cleaned, Ok(Ok(_))))
+                })
+            })
+            .connect_lazy_with(settings.options()?);
+        let database = Self {
+            role,
+            budget,
+            instances,
+            pool,
+            admissions: Semaphore::new(budget.admissions()),
+            connect_error,
+        };
+        database.checkout(database.deadline()).await?.recycle();
+        Ok(database)
+    }
+
+    /// 取得以連線池單次操作預算計算的預設絕對截止時間。
+    pub fn operation_deadline(&self) -> Instant {
+        self.deadline()
+    }
+
+    pub(crate) fn deadline(&self) -> Instant {
+        Instant::now() + self.budget.operation()
+    }
+
+    pub(crate) async fn checkout(&self, deadline: Instant) -> Result<Lease<'_>, PostgresError> {
+        let until = deadline.min(Instant::now() + self.budget.acquire());
+        if until <= Instant::now() {
+            return Err(Failure::Timeout.into());
+        }
+        let permit = self
+            .admissions
+            .try_acquire()
+            .map_err(|_| Failure::Saturated)?;
+        let connection = match timeout_at(until, self.pool.acquire()).await {
+            Ok(Ok(conn)) => conn,
+            Ok(Err(error)) => {
+                if let Ok(mut slot) = self.connect_error.lock()
+                    && let Some(recorded) = slot.take()
+                {
+                    return Err(recorded);
+                }
+                return Err(error.into());
+            }
+            Err(_) => return Err(Failure::Timeout.into()),
+        };
+        Ok(Lease {
+            connection,
+            _permit: permit,
+            reusable: false,
+        })
+    }
+
+    pub(crate) async fn checkout_verified(
+        &self,
+        deadline: Instant,
+    ) -> Result<Lease<'_>, PostgresError> {
+        let until = deadline.min(Instant::now() + self.budget.acquire());
+        let mut lease = self.checkout(deadline).await?;
+        timeout_at(
+            until,
+            verify_connection(
+                &mut lease.connection,
+                self.role,
+                self.budget,
+                self.instances,
+            ),
+        )
+        .await
+        .map_err(|_| Failure::Timeout)??;
+        Ok(lease)
+    }
+
+    /// 停止接收新工作，等候池中借出的連線歸還。逾時會明確回報。
+    pub async fn close(&self) -> Result<(), PostgresError> {
+        self.admissions.close();
+        timeout(self.budget.operation(), self.pool.close())
+            .await
+            .map_err(|_| Failure::Timeout)?;
+        Ok(())
+    }
+}
+
+async fn verify_connection(
+    connection: &mut PgConnection,
+    role: Role,
+    budget: PoolBudget,
+    instances: u32,
+) -> Result<(), PostgresError> {
+    let row = sqlx::query_file!("sql/session.sql")
+        .fetch_one(connection)
+        .await?;
+    if !Engine::Postgres.accepts(row.version) || !row.primary_tls {
+        return Err(Failure::Incompatible.into());
+    }
+    if row.identity != role.name() || row.elevated || row.ddl != (role == Role::Migrator) {
+        return Err(Failure::Denied.into());
+    }
+    let total = u32::try_from(row.capacity).map_err(|_| Failure::Budget)?;
+    let reserved = u32::try_from(row.reserved).map_err(|_| Failure::Budget)?;
+    let extra = match role {
+        Role::Service => 2,
+        Role::Migrator => 9,
+    };
+    Ok(budget.check_node(total, instances, 2, reserved.saturating_add(extra))?)
+}

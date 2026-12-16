@@ -1,0 +1,43 @@
+[package]
+name = "ferrumcore-postgres-tests"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[workspace]
+resolver = "3"
+
+[features]
+default = ["containers"]
+containers = ["dep:testcontainers"]
+
+[dependencies]
+ferrumcore-db = { path = "../../crates/db", version = "0.1.0" }
+ferrumcore-db-postgres = { path = "../../crates/db-postgres", version = "0.1.0" }
+ferrumcore-migration = { path = "../../crates/migration", version = "0.1.0" }
+ferrumcore-module-example = { path = "../../modules/example", version = "0.1.0", features = ["migration"] }
+secrecy = { version = "0.10.3", default-features = false }
+sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-webpki"] }
+testcontainers = { version = "=0.29.2", default-features = false, optional = true }
+tokio = { version = "1.54.2", default-features = false, features = ["rt-multi-thread", "macros", "time", "sync"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+unused_must_use = "deny"
+warnings = { level = "deny", priority = -1 }
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+indexing_slicing = "deny"
+dbg_macro = "deny"
+await_holding_lock = "deny"
+redundant_clone = "deny"
+too_many_lines = "deny"
+cognitive_complexity = "deny"

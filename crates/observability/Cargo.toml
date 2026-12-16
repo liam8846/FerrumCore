@@ -1,0 +1,27 @@
+[package]
+name = "ferrumcore-observability"
+description = "結構化事件、請求識別與有界輸出"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+include = ["/src/**/*.rs", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[lib]
+name = "ferrum_observability"
+
+[lints]
+workspace = true
+
+[dependencies]
+ferrumcore-error.workspace = true
+getrandom.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+serde_json.workspace = true

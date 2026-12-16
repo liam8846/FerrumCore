@@ -1,0 +1,17 @@
+[package]
+name = "ferrumcore-migrator"
+description = "獨立 PostgreSQL 遷移計畫及執行入口"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+ferrumcore-db-postgres.workspace = true
+ferrumcore-error.workspace = true
+ferrumcore-migration.workspace = true
+ferrumcore-module-example = { workspace = true, features = ["migration"] }
+tokio = { workspace = true, features = ["macros", "rt"] }

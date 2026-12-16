@@ -1,0 +1,224 @@
+# FerrumCore
+
+**安全優先的 Rust 模組化後端模板**
+
+從本機 JSON API 起步，按需加入 PostgreSQL、OpenAPI、Prometheus 與 Caddy。預設只監聽本機，啟動與開發第一個端點都不需要外部服務。
+
+[架構](#系統架構與技術棧) · [目錄](#目錄結構) · [前置需求](#前置需求) · [環境變數](#環境變數設定) · [資料庫初始化](#啟動相依服務與資料庫初始化) · [啟動](#啟動應用程式) · [API 與測試](#api-文件與測試) · [遷移](#資料庫變更規範) · [部署](#部署與維運)
+
+## 系統架構與技術棧
+
+```mermaid
+flowchart LR
+    Client["API 用戶端"] -->|HTTPS| Caddy["Caddy · 選配"]
+    Caddy -->|"內網 HTTP/1.1"| Server["FerrumCore Server"]
+    Local["本機開發"] -->|"127.0.0.1:3000"| Server
+    Server --> Modules["業務模組"]
+    Server -->|"SQLx · 選配"| Postgres[("PostgreSQL")]
+    Migrator["獨立遷移程序"] -->|"遷移角色"| Postgres
+    Prometheus["Prometheus"] -->|"內網 /metrics · 選配"| Server
+```
+
+| 層級 | 技術與職責 |
+| --- | --- |
+| 核心契約 | Rust 2024、`ferrumcore-kernel` 與 `ferrumcore-error` 定義模組與錯誤契約。統一入口套件為 `ferrumcore`，匯入名稱為 `ferrum`。 |
+| HTTP 與執行環境 | Tokio、Axum、Hyper、Tower 處理 HTTP/1.1、請求資源限制、RFC 9457 錯誤回應與服務生命週期。 |
+| 業務模組 | `modules/` 下的獨立 crate 封裝業務邏輯。Cargo Feature 決定是否編入，`[modules.<name>]` 決定是否啟用。 |
+| 資料與維運 | 選配 SQLx／PostgreSQL 16–18、Utoipa／OpenAPI 3.1、Prometheus、Caddy。結構化日誌採用 `tracing`。 |
+
+| 使用方式 | 適用情境 |
+| --- | --- |
+| **直接使用本倉庫** | 使用 `apps/server` 開發，並取得完整的 `cargo xtask` 工具，包括 `new-module` 與 `dev-db`。 |
+| **匯出 Minimal** | 輕量 JSON API、純記憶體服務。詳見 [Minimal 模板](templates/minimal/README.md)。 |
+| **匯出 Standard** | 需要 PostgreSQL、遷移、OpenAPI、Prometheus 或 Caddy 的獨立服務。詳見 [Standard 模板](templates/standard/README.md)。 |
+
+## 目錄結構
+
+```text
+FerrumCore/
+├── apps/
+│   ├── server/          HTTP 服務入口與功能組裝
+│   └── migrator/        PostgreSQL 遷移命令
+├── crates/              核心契約、HTTP、設定、執行環境與選配基礎設施
+├── modules/
+│   └── example/         問候範例、領域驗證與遷移檔
+├── config/              預設設定與 Caddy 搭配範例
+├── deploy/              Caddyfile 與容器映像建置定義
+├── templates/           Minimal 與 Standard 匯出來源
+├── tests/postgres/      隔離 PostgreSQL TLS 整合測試
+├── xtask/               開發、驗證、匯出與發布預演指令
+└── .github/workflows/   持續整合流程
+```
+
+## 前置需求
+
+| 使用情境 | 需要安裝 |
+| --- | --- |
+| 本機開發 | Git、Rustup，以及平台的原生連結工具。Windows MSVC 工具鏈需備 MSVC 建置工具。 |
+| 固定 Rust 工具鏈 | Rust Stable **1.100.1**、Rustfmt、Clippy，由 [rust-toolchain.toml](rust-toolchain.toml) 指定。 |
+| 本機 PostgreSQL 與容器整合測試 | 可用的 Docker 引擎，以及可從 `PATH` 呼叫的 OpenSSL。若要以命令列執行資料庫授權 SQL，可使用 `psql`。 |
+| 完整工作區驗證 | 另備 `cargo-hack`、`cargo-deny` 與 Gitleaks。 |
+| 反向代理與監控 | 使用對應功能時準備 Caddy 與 Prometheus。 |
+
+在倉庫根目錄執行 `cargo xtask doctor`，確認 Rust、Cargo、Rustfmt 和 Clippy。
+
+## 環境變數設定
+
+應用程式由目前工作目錄讀取 [config/default.toml](config/default.toml)。設定優先順序由低至高為內建預設、TOML、環境變數、命令列（例如 `--port`）。`FERRUM__` 開頭的變數以雙底線表示巢狀欄位。PostgreSQL 與指標模式使用各自的 `FERRUM_*` 變數。
+
+| 變數 | 用途與預設 |
+| --- | --- |
+| `FERRUM__HTTP__BIND`、`FERRUM__HTTP__PORT` | 後端監聽位址與連接埠。預設為 `127.0.0.1:3000`。 |
+| `FERRUM__MODULES__EXAMPLE__ENABLED` | 設為 `true` 啟用問候範例，須同時編入 `example` feature。預設停用。 |
+| `FERRUM_POSTGRES` | 設為 `required` 時使用 PostgreSQL，須編入 `postgres` feature。預設為 `off`。 |
+| `FERRUM_DB_HOST`、`FERRUM_DB_PORT`、`FERRUM_DB_NAME` | PostgreSQL 主機、連接埠與資料庫。主機預設為 `127.0.0.1`，其餘由部署環境提供。 |
+| `FERRUM_DB_CA_FILE` | 驗證 PostgreSQL TLS 憑證的 CA 檔案路徑。資料庫主機名稱或 IP 須符合伺服器憑證的 SAN。 |
+| `FERRUM_DB_SERVICE_PASSWORD_FILE`、`FERRUM_DB_MIGRATOR_PASSWORD_FILE` | 分別供應用程式與遷移程序使用的單行密碼檔路徑。正式環境分開提供，密碼檔置於版本庫外。 |
+| `FERRUM_DB_MAX_CONNECTIONS`、`FERRUM_DB_MAX_WAITERS`、`FERRUM_DB_INSTANCES` | 每個副本的連線池與等待上限，以及計算資料庫總連線預算所用的副本數。 |
+| `FERRUM_DB_ACQUIRE_TIMEOUT_MS`、`FERRUM_DB_OPERATION_TIMEOUT_MS`、`FERRUM_DB_STATEMENT_CACHE` | 取用連線與操作期限（毫秒），以及陳述式快取容量。 |
+| `FERRUM_METRICS`、`FERRUM_METRICS_BIND` | 模式為 `off`（預設）、`http` 或 `stdout`。啟用時需編入 `metrics`，HTTP 模式預設監聽 `127.0.0.1:9090`。 |
+
+反向代理使用的 `allowed_hosts`、`trusted_proxies` 與 CORS 來源白名單可在 TOML 設定。設定範例見 [config/caddy.toml.example](config/caddy.toml.example)。
+
+## 啟動相依服務與資料庫初始化
+
+預設只需啟動應用程式。要讓問候範例寫入 PostgreSQL，請從倉庫根目錄建立本機開發資料庫。
+
+```text
+cargo xtask dev-db up
+cargo xtask dev-db status
+cargo xtask dev-db env
+```
+
+`dev-db up` 建立 PostgreSQL 18 TLS 容器，綁定 `127.0.0.1:54329`，初始化 `ferrum_dev` 與 `ferrum_migrator`、`ferrum_service` 兩個角色。請將 `dev-db env` 輸出中對應 PowerShell 或 POSIX shell 的設定帶入目前終端機，再依序執行。
+
+```text
+cargo run --locked -p ferrumcore-migrator -- --plan
+cargo run --locked -p ferrumcore-migrator -- --apply
+cargo run --locked -p ferrumcore-migrator -- --check
+```
+
+範例遷移建立 schema 與資料表。若要以服務角色寫入問候資料，請以 `ferrum_migrator` 連上 `ferrum_dev`，套用下列物件權限。資料庫連線須使用 TLS `verify-full` 與開發環境產生的 CA。
+
+```sql
+GRANT USAGE ON SCHEMA ferrum_example TO ferrum_service;
+GRANT INSERT ON ferrum_example.greetings TO ferrum_service;
+```
+
+> `dev-db up` 會重建同名開發容器。`cargo xtask dev-db down` 會移除容器及本機產生的開發憑證與密碼檔。此環境適用於可重建的本機資料。
+
+## 啟動應用程式
+
+**預設服務**
+
+```text
+cargo run --locked -p ferrumcore-server -- --check
+cargo run --locked -p ferrumcore-server
+```
+
+服務預設監聽 `127.0.0.1:3000`。開啟另一個終端機檢查就緒狀態。
+
+```text
+curl -fsS http://127.0.0.1:3000/health/ready
+```
+
+**啟用問候端點（PowerShell）**
+
+```powershell
+$env:FERRUM__MODULES__EXAMPLE__ENABLED = 'true'
+cargo run --locked -p ferrumcore-server --features example
+```
+
+POSIX shell 使用 `export FERRUM__MODULES__EXAMPLE__ENABLED=true`。若已依上一節完成 PostgreSQL 初始化，保留 `dev-db env` 提供的設定，在設定檢查和啟動時都編入 `example,postgres`。
+
+```text
+cargo run --locked -p ferrumcore-server --features example,postgres -- --check
+cargo run --locked -p ferrumcore-server --features example,postgres
+```
+
+**匯出獨立專案**
+
+```text
+cargo xtask template minimal ../my-minimal-service
+cargo xtask template standard ../my-standard-service
+```
+
+請擇一執行並使用全新目標目錄。匯出後進入該目錄執行 `cargo run --locked -- --check` 與 `cargo run --locked`。兩種模板都帶有 `framework/` 原始碼快照。
+
+## API 文件與測試
+
+| 端點 | 用途 |
+| --- | --- |
+| `GET /health/startup` | 確認服務完成啟動。 |
+| `GET /health/live` | 確認執行中的程序仍然存活。 |
+| `GET /health/ready` | 確認可以接收流量。啟用 PostgreSQL 時，此探針也檢查遷移歷史相容性。 |
+| `POST /api/v1/greet` | 啟用 `example` 後接收 JSON `{"name":"小明"}`，回傳 `{"message":"你好，小明！"}`。 |
+
+服務啟動後，可從第二個 PowerShell 終端機送出請求。
+
+```powershell
+Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:3000/api/v1/greet' `
+  -ContentType 'application/json; charset=utf-8' `
+  -Body '{"name":"小明"}'
+```
+
+在設定中啟用 `example` 之後執行下列命令，把目前啟用的路由匯出為 OpenAPI 3.1 JSON。匯出可離線執行，不需啟動 HTTP 監聽或連線至資料庫。
+
+```text
+cargo run --locked -p ferrumcore-server --features example,openapi -- --openapi
+```
+
+| 指令 | 驗證範圍 |
+| --- | --- |
+| `cargo xtask contracts` | 驗證啟用與停用範例模組時的 OpenAPI 契約，輸出至 `target/contracts/`。 |
+| `cargo xtask test` | 執行工作區預設與全功能測試，以及全功能 doctest。 |
+| `cargo xtask postgres` | 啟動隔離的 TLS 容器，驗證 PostgreSQL、交易、權限與遷移。 |
+| `cargo xtask templates` | 驗證兩種模板的格式、Lint、功能組合、測試與依賴稽核。 |
+| `cargo xtask verify` | 執行共用的工作區驗證集合。 |
+
+## 資料庫變更規範
+
+資料庫結構由獨立的 `ferrumcore-migrator` 管理。應用程式以 `ferrum_service` 存取資料，遷移程序以 `ferrum_migrator` 套用結構變更。連線使用 SQLx `PgSslMode::VerifyFull` 與 SCRAM-SHA-256。
+
+1. 將 SQL 放在所屬模組的 `migrations/`，沿用遞增版本，例如 [`001_schema.sql`](modules/example/migrations/001_schema.sql) 與 [`002_greetings.sql`](modules/example/migrations/002_greetings.sql)。
+2. 在模組的 `migrations()` 註冊版本、SQL 和相依版本。加入新模組時，把其計畫同時納入遷移入口與服務端的相容性檢查。
+3. 依 [開發規範](AGENTS.md) 使用單一、白名單允許的 DDL 敘述，並使用明確的 schema 名稱。禁止串接多條敘述、提權、直接操作 `ferrum_meta` 或使用規範禁止的 `CONCURRENTLY`。
+4. 保留已套用的遷移版本與檔案內容。修正結構時新增版本，避免已部署資料庫的歷史校驗碼失配。
+5. 上線前先用 `--plan` 審查順序與 SHA-256 校驗碼，並透過 `cargo xtask postgres` 驗證。部署時由遷移程序執行 `--apply`，再以 `--check` 確認歷史相容。
+
+## 部署與維運
+
+### 建置與反向代理
+
+在部署目標相容的環境，以明確的 Cargo Feature 建置 release 產物。以下命令建置問候範例服務及其遷移程序，並編入 PostgreSQL、Prometheus 與 OpenAPI。
+
+```text
+cargo build --locked --release -p ferrumcore-server --features example,postgres,metrics,openapi
+cargo build --locked --release -p ferrumcore-migrator
+```
+
+部署自有模組時，請以實際需要的 Feature 建置，並同步調整遷移程序與服務端的遷移計畫。容器部署可參考 [deploy/Dockerfile](deploy/Dockerfile) 與 [CI 建置腳本](.github/scripts/supply.sh)。Dockerfile 預期建置內容包含 Linux 版 `ferrumcore-server` 和 `default.toml`，並以非 root 身分執行。
+
+使用 [deploy/Caddyfile](deploy/Caddyfile) 終止公開 HTTPS。Caddy 將 `/api/*` 轉送至內網後端，於邊緣層封鎖 `/health/*` 與其他未匹配路由，並處理壓縮、本文大小限制及反代逾時。
+
+| Caddy 變數 | 設定方式 |
+| --- | --- |
+| `FERRUM_DOMAIN` | 對外服務網域，須列於後端的 `http.allowed_hosts`。 |
+| `FERRUM_UPSTREAM` | Caddy 能連到的後端位址，預設為 `127.0.0.1:3000`。 |
+| `FERRUM_HEALTH_HOST` | Caddy 內部檢查 `/health/ready` 時使用的 Host，須列於後端的 `http.allowed_hosts`。 |
+
+設定 `http.trusted_proxies` 時，只納入實際 Caddy 對端的 IP 網段。正式環境開始接流量前，先執行設定檢查與內網就緒探針。
+
+### 監控與生命週期
+
+| 項目 | 操作 |
+| --- | --- |
+| 指標 | 編入 `metrics` 並設 `FERRUM_METRICS=http`，由 Prometheus 拉取獨立的內網 `/metrics`。設為 `stdout` 時，正常停機會輸出指標快照。 |
+| 日誌 | 收集結構化日誌，使用錯誤碼與 `trace_id` 關聯請求。保持敏感欄位的遮罩設定。 |
+| 熱重載 | 修改受支援的 TOML 欄位時，服務先驗證新設定，再切換並排空舊快照。無效設定會被拒絕，現有快照繼續服務。變更環境變數或監聽位址時，請安排重啟。 |
+| 優雅停機 | 傳送 `SIGTERM`（Unix）或在本機按 Ctrl+C。服務停止接收新流量並依設定期限排空。 |
+| 連線容量 | 調整連線池大小時，以副本數乘上每副本的連線上限估算服務總額，另外保留 PostgreSQL 管理與遷移所需的連線。 |
+
+---
+
+依 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 授權。完整工程規範見 [AGENTS.md](AGENTS.md)。

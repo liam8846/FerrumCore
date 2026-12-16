@@ -1,0 +1,9 @@
+/target
+/tests/postgres/target/
+/templates/*/target/
+/templates/*/config/local.toml
+.idea
+.env
+.env.*
+!.env.example
+/config/local.toml

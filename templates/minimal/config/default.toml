@@ -1,0 +1,13 @@
+version = 1
+
+[runtime]
+prepare_timeout = "5s"
+drain_timeout = "10s"
+request_timeout = "5s"
+max_in_flight = 256
+
+[http]
+port = 3000
+
+[modules.example]
+enabled = false

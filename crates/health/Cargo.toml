@@ -1,0 +1,20 @@
+[package]
+name = "ferrumcore-health"
+description = "不依賴傳輸協定的健康狀態與限時快照"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+include = ["/src/**/*.rs", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[lib]
+name = "ferrum_health"
+
+[lints]
+workspace = true
+
+[dependencies]
+ferrumcore-error.workspace = true
+ferrumcore-kernel.workspace = true
+thiserror.workspace = true

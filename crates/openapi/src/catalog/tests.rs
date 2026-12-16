@@ -1,0 +1,236 @@
+use super::*;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct Message {
+    text: String,
+}
+
+fn route(id: &'static str, path: &'static str) -> Endpoint {
+    Endpoint::public_json(id, path, |message: Message| Ok(message)).expect("靜態操作")
+}
+
+#[test]
+fn only_active_operations_and_models_are_exposed() -> Result<(), Box<dyn std::error::Error>> {
+    let first = route("demo.one", "/api/v1/one");
+    let second = route("demo.two", "/api/v1/two");
+    let mut catalog = Catalog::default();
+    catalog.describe::<Message, Message>(&first)?;
+    catalog.describe::<Message, Message>(&second)?;
+    let empty = catalog.render(&[])?;
+    assert!(!empty.contains("Message"));
+    assert!(!empty.contains("demo."));
+    assert!(!empty.contains("health"));
+    let active = catalog.render(&[&first])?;
+    assert!(!active.contains("demo.two"));
+    let document: Value = serde_json::from_str(&active)?;
+    let op = document
+        .pointer("/paths/~1api~1v1~1one/post")
+        .expect("啟用操作");
+    assert_eq!(op.get("operationId"), Some(&json!("demo.one")));
+    assert_eq!(op.get("security"), Some(&json!([])));
+    let model = json!({"$ref":"#/components/schemas/Message"});
+    assert_eq!(
+        op.pointer("/requestBody/content/application~1json/schema"),
+        Some(&model)
+    );
+    assert_eq!(
+        op.pointer("/responses/200/content/application~1json/schema"),
+        Some(&model)
+    );
+    assert_eq!(
+        document.pointer("/components/schemas/Message/properties/text/type"),
+        Some(&json!("string"))
+    );
+    assert_eq!(
+        document.pointer("/components/schemas/Message/additionalProperties"),
+        Some(&Value::Bool(false))
+    );
+    let validation = op
+        .pointer("/responses/422/content/application~1problem+json/schema")
+        .expect("欄位問題");
+    assert_eq!(
+        validation.get("required"),
+        Some(&json!([
+            "type", "title", "status", "code", "trace_id", "errors"
+        ]))
+    );
+    assert_eq!(
+        validation.pointer("/properties/errors/maxItems"),
+        Some(&json!(16))
+    );
+    assert_eq!(
+        validation.pointer("/properties/status/enum"),
+        Some(&json!([422]))
+    );
+    assert_eq!(
+        catalog.render(&[&first, &second])?,
+        catalog.render(&[&second, &first])?
+    );
+    Ok(())
+}
+
+#[test]
+fn different_types_paths_and_duplicate_names_fail_closed() -> Result<(), Box<dyn std::error::Error>>
+{
+    let route_a = route("demo.one", "/api/v1/one");
+    let alias = route("demo.one", "/api/v1/two");
+    let collision = route("demo.two", "/api/v1/one");
+    let mismatch = Endpoint::public_json("demo.one", "/api/v1/one", |value: u32| Ok(value))?;
+    let mut catalog = Catalog::default();
+    assert_eq!(catalog.render(&[&route_a]), Err(ContractError::Mismatch));
+    assert_eq!(
+        catalog.describe::<String, Message>(&route_a),
+        Err(ContractError::Mismatch)
+    );
+    catalog.describe::<Message, Message>(&route_a)?;
+    for item in [&alias, &collision, &route_a] {
+        assert_eq!(
+            catalog.describe::<Message, Message>(item),
+            Err(ContractError::Conflict)
+        );
+    }
+    for item in [&alias, &mismatch] {
+        assert_eq!(catalog.render(&[item]), Err(ContractError::Mismatch));
+    }
+    assert_eq!(
+        catalog.render(&[&route_a, &route_a]),
+        Err(ContractError::Conflict)
+    );
+    assert_eq!(
+        catalog.render(&[&route_a; 257]),
+        Err(ContractError::Capacity)
+    );
+    for error in [
+        ContractError::Conflict,
+        ContractError::Mismatch,
+        ContractError::Capacity,
+        ContractError::Invalid,
+    ] {
+        assert_eq!(error.metadata().retry(), Retry::Never);
+    }
+    Ok(())
+}
+
+#[test]
+fn incompatible_schema_names_cannot_silently_override_each_other() {
+    use utoipa::PartialSchema;
+    let same = vec![
+        ("Shared".into(), Message::schema()),
+        ("Shared".into(), String::schema()),
+    ];
+    assert!(matches!(
+        collect(&mut BTreeMap::new(), &same),
+        Err(ContractError::Conflict)
+    ));
+    let invalid = vec![("../external".into(), String::schema())];
+    assert!(matches!(
+        collect(&mut BTreeMap::new(), &invalid),
+        Err(ContractError::Invalid)
+    ));
+}
+
+#[test]
+fn get_and_post_can_share_a_path_with_custom_info_and_params()
+-> Result<(), Box<dyn std::error::Error>> {
+    let get_op = Endpoint::public_get("demo.get", "/api/v1/items/{id}", |_| async {
+        Ok(Message { text: "ok".into() })
+    })?;
+    let post_op = Endpoint::public_async_json(
+        HttpMethod::Post,
+        "demo.create",
+        "/api/v1/items/{id}",
+        |msg: Message| async move { Ok(msg) },
+    )?;
+    let mut catalog = Catalog::with_info("自訂服務", "2.1.0");
+    catalog.describe_get::<Message>(&get_op)?;
+    catalog.describe::<Message, Message>(&post_op)?;
+    let rendered = catalog.render(&[&get_op, &post_op])?;
+    let doc: Value = serde_json::from_str(&rendered)?;
+    assert_eq!(doc.pointer("/info/title"), Some(&json!("自訂服務")));
+    assert_eq!(doc.pointer("/info/version"), Some(&json!("2.1.0")));
+    assert_eq!(
+        doc.pointer("/paths/~1api~1v1~1items~1{id}/get/operationId"),
+        Some(&json!("demo.get"))
+    );
+    assert_eq!(
+        doc.pointer("/paths/~1api~1v1~1items~1{id}/post/operationId"),
+        Some(&json!("demo.create"))
+    );
+    assert_eq!(
+        doc.pointer("/paths/~1api~1v1~1items~1{id}/get/parameters/0/name"),
+        Some(&json!("id"))
+    );
+    Ok(())
+}
+
+#[test]
+fn custom_success_statuses_render_matching_openapi_responses()
+-> Result<(), Box<dyn std::error::Error>> {
+    use ferrum_http::{Reply, RequestContext, SuccessStatus};
+    let create_op = Endpoint::public_json_with_context(
+        HttpMethod::Post,
+        "demo.create",
+        "/api/v2/items",
+        |_ctx: RequestContext, msg: Message| async move { Ok(Reply::created(msg)) },
+    )?
+    .with_success_status(SuccessStatus::Created);
+    let delete_op = Endpoint::public_query(
+        HttpMethod::Delete,
+        "demo.delete",
+        "/api/v2/items/{id}",
+        |_ctx: RequestContext| async move { Ok(Reply::no_content()) },
+    )?
+    .with_success_status(SuccessStatus::NoContent);
+    let mut catalog = Catalog::default();
+    catalog.describe::<Message, Message>(&create_op)?;
+    catalog.describe_delete::<()>(&delete_op)?;
+    let rendered = catalog.render(&[&create_op, &delete_op])?;
+    let doc: Value = serde_json::from_str(&rendered)?;
+    assert!(
+        doc.pointer("/paths/~1api~1v2~1items/post/responses/201/content/application~1json/schema")
+            .is_some()
+    );
+    assert!(
+        doc.pointer("/paths/~1api~1v2~1items/post/responses/200")
+            .is_none()
+    );
+    let no_content = doc
+        .pointer("/paths/~1api~1v2~1items~1{id}/delete/responses/204")
+        .expect("204 回應");
+    assert!(no_content.get("content").is_none());
+    assert!(doc.pointer("/components/securitySchemes").is_none());
+    Ok(())
+}
+
+#[test]
+fn protected_endpoints_emit_bearer_security_scheme_and_401_response()
+-> Result<(), Box<dyn std::error::Error>> {
+    use ferrum_http::{Reply, RequestContext};
+    let protected = Endpoint::public_query(
+        HttpMethod::Get,
+        "demo.secret",
+        "/api/v1/secret",
+        |_ctx: RequestContext| async move { Ok(Reply::ok(Message { text: "ok".into() })) },
+    )?
+    .require_scope("secret.read")?;
+    let mut catalog = Catalog::default();
+    catalog.describe_get::<Message>(&protected)?;
+    let rendered = catalog.render(&[&protected])?;
+    let doc: Value = serde_json::from_str(&rendered)?;
+    assert_eq!(
+        doc.pointer("/components/securitySchemes/bearerAuth/scheme"),
+        Some(&json!("bearer"))
+    );
+    assert_eq!(
+        doc.pointer("/paths/~1api~1v1~1secret/get/security"),
+        Some(&json!([{"bearerAuth": []}]))
+    );
+    assert!(
+        doc.pointer("/paths/~1api~1v1~1secret/get/responses/401/content/application~1problem+json")
+            .is_some()
+    );
+    Ok(())
+}

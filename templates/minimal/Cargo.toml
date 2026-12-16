@@ -1,0 +1,67 @@
+[workspace]
+members = ["modules/example"]
+exclude = ["framework"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+proptest = { version = "1.12.0", default-features = false, features = ["alloc", "no_std"] }
+ferrumcore-error = { path = "../../crates/error", version = "0.1.0" }
+ferrumcore-kernel = { path = "../../crates/kernel", version = "0.1.0" }
+ferrumcore-validation = { path = "../../crates/validation", version = "0.1.0" }
+ferrumcore-http = { path = "../../crates/http", version = "0.1.0" }
+ferrumcore-observability = { path = "../../crates/observability", version = "0.1.0" }
+ferrumcore-module-example = { path = "modules/example", version = "0.1.0" }
+serde = { version = "1.0.230", features = ["derive"] }
+tokio = { version = "1.54.2", default-features = false }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+warnings = { level = "deny", priority = -1 }
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
+
+[workspace.lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "deny", priority = -1 }
+complexity = { level = "deny", priority = -1 }
+perf = { level = "deny", priority = -1 }
+style = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+indexing_slicing = "deny"
+dbg_macro = "deny"
+await_holding_lock = "deny"
+redundant_clone = "deny"
+
+[package]
+name = "ferrumcore-minimal"
+description = "FerrumCore 精簡服務模板"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+default = []
+example = ["dep:ferrumcore-module-example", "dep:serde"]
+
+[dependencies]
+ferrumcore-http.workspace = true
+ferrumcore-module-example = { workspace = true, optional = true }
+ferrumcore-observability.workspace = true
+serde = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
