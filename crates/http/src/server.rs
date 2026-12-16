@@ -1,5 +1,6 @@
 use std::io::{self, Write};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -82,10 +83,47 @@ pub async fn run(application: Application) -> Result<(), ServerError> {
 /// # }
 /// ```
 pub async fn run_until(
-    mut application: Application,
+    application: Application,
     shutdown: impl Future<Output = io::Result<()>>,
 ) -> Result<(), ServerError> {
     let options = Options::parse(std::env::args_os().skip(1))?;
+    run_with_options(application, options, None, shutdown).await
+}
+
+/// 由作業系統指派 IPv4 回送連接埠，並持續持有同一接聽 socket 直到停止接收請求。
+/// 完成啟動後以 `ready` 通知實際連接埠。繫結、設定驗證或通知失敗時回傳錯誤。
+/// 採用目前目錄的本機服務設定，要求接聽位址為 `127.0.0.1`，並略過命令列參數。
+///
+/// ```
+/// # async fn example() -> Result<(), ferrum_http::ServerError> {
+/// let app = ferrum_http::Application::default();
+/// ferrum_http::run_on_ephemeral_port(app, |_| Ok(()), async { Ok(()) }).await
+/// # }
+/// ```
+pub async fn run_on_ephemeral_port(
+    application: Application,
+    ready: impl FnOnce(NonZeroU16) -> io::Result<()>,
+    shutdown: impl Future<Output = io::Result<()>>,
+) -> Result<(), ServerError> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let port = NonZeroU16::new(listener.local_addr()?.port()).ok_or(ServerError::State)?;
+    let options = Options {
+        port: Some(port.get()),
+        ..Options::default()
+    };
+    run_with_options(application, options, Some(listener), async move {
+        ready(port)?;
+        shutdown.await
+    })
+    .await
+}
+
+async fn run_with_options(
+    mut application: Application,
+    options: Options,
+    listener: Option<TcpListener>,
+    shutdown: impl Future<Output = io::Result<()>>,
+) -> Result<(), ServerError> {
     if options.schema {
         writeln!(io::stdout().lock(), "{}", ferrum_config::schema())?;
         return Ok(());
@@ -118,8 +156,16 @@ pub async fn run_until(
     let metrics = application.metrics.take();
     let bind_ip = settings.bind();
     let address = SocketAddr::new(bind_ip, settings.port().get());
+    if let Some(listener) = &listener
+        && listener.local_addr()? != address
+    {
+        return Err(ServerError::Argument);
+    }
     let mut service = Service::start(application, settings).await?;
-    let listener = TcpListener::bind(address).await?;
+    let listener = match listener {
+        Some(listener) => listener,
+        None => TcpListener::bind(address).await?,
+    };
     let metrics_listener = match metrics {
         Some(endpoint) => Some((
             crate::metrics_server::bind(endpoint.bind).await?,

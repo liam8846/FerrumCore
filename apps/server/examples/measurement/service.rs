@@ -2,6 +2,7 @@ use ferrum_http::{Application, RequestEvent};
 use ferrum_metrics::{Prometheus, Registry};
 use serde_json::json;
 use std::io::{self, Read, Write};
+use std::num::NonZeroU16;
 use std::sync::Arc;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::{Layer, layer::SubscriberExt};
@@ -39,7 +40,7 @@ pub(super) async fn start(mode: &str) -> Result {
         app = app.observe(move |event| observe(event, &observer, detailed))?;
         report = Some(metrics);
     }
-    ferrum_http::run_until(app, stop()).await?;
+    ferrum_http::run_on_ephemeral_port(app, announce_ready, stop()).await?;
     let dropped = logs.as_ref().map(|guard| guard.dropped());
     if let Some(logs) = logs {
         logs.flush()?;
@@ -74,12 +75,14 @@ fn observe(event: RequestEvent, metrics: &Prometheus, detailed: bool) {
     }
 }
 
+fn announce_ready(port: NonZeroU16) -> io::Result<()> {
+    let [high, low] = port.get().to_be_bytes();
+    let mut output = io::stdout().lock();
+    output.write_all(&[b'R', high, low])?;
+    output.flush()
+}
+
 async fn stop() -> io::Result<()> {
-    {
-        let mut ready = io::stdout().lock();
-        ready.write_all(b"R")?;
-        ready.flush()?;
-    }
     tokio::task::spawn_blocking(|| io::stdin().lock().read_exact(&mut [0u8; 1]))
         .await
         .map_err(io::Error::other)?

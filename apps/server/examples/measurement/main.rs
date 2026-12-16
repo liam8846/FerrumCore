@@ -73,7 +73,7 @@ fn pipeline() -> Result {
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let path = Path::new("target/pipeline").join(format!("run-{stamp}"));
     fs::create_dir_all(&path)?;
-    let mut server = process::Server::launch("standard", &path)?;
+    let server = process::Server::launch("standard", &path)?;
     drop(server.ready()?);
     let result = wire::Client::open(server.address())?.pipeline();
     let summary = server.finish(3)?;
@@ -83,7 +83,7 @@ fn pipeline() -> Result {
 }
 
 fn endurance(directory: &Path) -> Result {
-    let mut server = process::Server::launch("standard", directory)?;
+    let server = process::Server::launch("standard", directory)?;
     let mut probe = server.ready()?;
     for _ in 0..20 {
         probe.greet()?.expect_ok()?;
@@ -119,7 +119,7 @@ fn measure(directory: &Path, mode: &str, round: usize) -> Result {
     let path = directory.join(format!("{mode}-{round}"));
     fs::create_dir(&path)?;
     let start = Instant::now();
-    let mut server = process::Server::launch(mode, &path)?;
+    let server = process::Server::launch(mode, &path)?;
     let mut probe = server.ready()?;
     let cold = start.elapsed();
     for _ in 0..20 {

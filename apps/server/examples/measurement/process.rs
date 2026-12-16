@@ -1,6 +1,6 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -17,8 +17,6 @@ pub(super) struct Server {
 
 impl Server {
     pub(super) fn launch(mode: &str, path: &Path) -> Result<Self> {
-        let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        let address = socket.local_addr()?;
         let mut command = Command::new(std::env::current_exe()?);
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
@@ -34,12 +32,17 @@ impl Server {
         command
             .env("FERRUM_MEASUREMENT_CHILD", mode)
             .env("FERRUM__MODULES__EXAMPLE__ENABLED", "true")
-            .args(["--port", &address.port().to_string()])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(File::create_new(path.join("events.jsonl"))?);
-        drop(socket);
-        let child = command.spawn()?;
+        let mut child = command.spawn()?;
+        let address = match read_ready(&mut child) {
+            Ok(address) => address,
+            Err(error) => {
+                stop_child(&mut child);
+                return Err(error);
+            }
+        };
         Ok(Self {
             child,
             address,
@@ -55,22 +58,7 @@ impl Server {
         self.address
     }
 
-    pub(super) fn ready(&mut self) -> Result<Client> {
-        let mut pipe = self.child.stdout.take().ok_or("缺少啟動通道")?;
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        let task = std::thread::Builder::new().spawn(move || {
-            let mut marker = [0u8];
-            let result = pipe.read_exact(&mut marker).map(|_| (marker, pipe));
-            let _ = tx.send(result);
-        })?;
-        let (marker, pipe) = rx
-            .recv_timeout(Duration::from_secs(5))
-            .map_err(|_| "接聽通知逾時")??;
-        task.join().map_err(|_| "啟動通道失敗")?;
-        if marker != *b"R" {
-            return Err(io::Error::from(io::ErrorKind::InvalidData).into());
-        }
-        self.child.stdout = Some(pipe);
+    pub(super) fn ready(&self) -> Result<Client> {
         let mut socket = Client::open(self.address).map_err(|e| format!("啟動連線 {e}"))?;
         socket
             .ready()
@@ -115,9 +103,33 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        if !matches!(self.child.try_wait(), Ok(Some(_))) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
+        stop_child(&mut self.child);
+    }
+}
+
+fn read_ready(child: &mut Child) -> Result<SocketAddr> {
+    let mut pipe = child.stdout.take().ok_or("缺少啟動通道")?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let task = std::thread::Builder::new().spawn(move || {
+        let mut frame = [0u8; 3];
+        let result = pipe.read_exact(&mut frame).map(|_| (frame, pipe));
+        let _ = tx.send(result);
+    })?;
+    let ([marker, high, low], pipe) = rx
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|_| "接聽通知逾時")??;
+    task.join().map_err(|_| "啟動通道失敗")?;
+    let port = u16::from_be_bytes([high, low]);
+    if marker != b'R' || port == 0 {
+        return Err(io::Error::from(io::ErrorKind::InvalidData).into());
+    }
+    child.stdout = Some(pipe);
+    Ok(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+}
+
+fn stop_child(child: &mut Child) {
+    if !matches!(child.try_wait(), Ok(Some(_))) {
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
