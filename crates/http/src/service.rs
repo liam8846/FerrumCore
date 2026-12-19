@@ -10,11 +10,11 @@ use ferrum_runtime::{Budget, Lifecycle, Preparation, Runtime, Selection};
 
 use crate::ServerError;
 use crate::admission::Gate;
-use crate::auth::Authenticator;
 use crate::endpoint::Endpoint;
 use crate::integration::{Contract, Monitor};
+use crate::routes::Authenticators;
 use crate::routes::{
-    Application, ConfigValidator, HealthState, Routes, check_auth_coverage,
+    Application, ConfigValidator, HealthState, Routes, check_auth_coverage, check_cookie_coverage,
     validate_enabled_modules,
 };
 
@@ -54,7 +54,15 @@ fn budget(settings: &Settings) -> Result<Budget, ServerError> {
 pub(crate) fn check(application: &Application, settings: &Settings) -> Result<(), ServerError> {
     application.registry.plan(&selection(settings)?)?;
     budget(settings)?;
-    check_auth_coverage(&application.endpoints, application.authenticator.is_some())?;
+    check_auth_coverage(
+        &application.endpoints,
+        application.authenticators.headers.is_some(),
+    )?;
+    check_cookie_coverage(
+        &application.endpoints,
+        settings,
+        &application.authenticators,
+    )?;
     validate_enabled_modules(settings, &application.validators)?;
     Ok(())
 }
@@ -66,7 +74,7 @@ pub(crate) struct Service {
     health: HealthState,
     pub(crate) monitors: Vec<Arc<Monitor>>,
     contract: Option<Contract>,
-    authenticator: Option<Arc<dyn Authenticator>>,
+    authenticators: Authenticators,
     pub(crate) gate: Arc<Gate>,
     version: NonZeroU64,
     pub(crate) drain_timeout: Duration,
@@ -95,7 +103,7 @@ impl Service {
             health: application.health,
             monitors: application.monitors,
             contract: application.contract,
-            authenticator: application.authenticator,
+            authenticators: application.authenticators,
             version: NonZeroU64::MIN,
             drain_timeout: settings.drain_timeout(),
             connection_limit: capacity + 32,
@@ -129,19 +137,20 @@ impl Service {
         let selection = selection(&settings)?;
         let budget = budget(&settings)?;
         let drain_timeout = settings.drain_timeout();
-        for monitor in &self.monitors {
-            tokio::time::timeout(settings.prepare_timeout(), monitor.check())
-                .await
-                .map_err(|_| ServerError::Dependency)??;
-        }
+        let prepare_timeout = settings.prepare_timeout();
         let routes = Routes::build(
             settings,
             &self.health,
             &self.endpoints,
             &self.validators,
             self.contract.as_ref(),
-            self.authenticator.as_ref(),
+            &self.authenticators,
         )?;
+        for monitor in &self.monitors {
+            tokio::time::timeout(prepare_timeout, monitor.check())
+                .await
+                .map_err(|_| ServerError::Dependency)??;
+        }
         let outcome = self
             .runtime
             .apply(self.version, &selection, routes, budget)

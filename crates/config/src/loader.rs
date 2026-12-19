@@ -245,6 +245,20 @@ fn set_environment(raw: &mut Raw, key: &str, value: &str) -> Result<(), ConfigEr
         "http.allowed_hosts" => raw.http.allowed_hosts = Some(parse_env_list(key, value)?),
         "http.trusted_proxies" => raw.http.trusted_proxies = Some(parse_env_list(key, value)?),
         "http.allowed_origins" => raw.http.allowed_origins = Some(parse_env_list(key, value)?),
+        "http.cookies_enabled" => {
+            raw.http.cookies_enabled = Some(value.parse().map_err(|_| invalid())?)
+        }
+        "http.allow_credentials" => {
+            raw.http.allow_credentials = Some(value.parse().map_err(|_| invalid())?)
+        }
+        "http.cookie_same_site" => {
+            raw.http.cookie_same_site = Some(match value {
+                "strict" => crate::SameSite::Strict,
+                "lax" => crate::SameSite::Lax,
+                "none" => crate::SameSite::None,
+                _ => return Err(invalid()),
+            })
+        }
         "http.max_request_bytes" => raw.http.max_request_bytes = Some(count()?),
         "http.max_response_bytes" => raw.http.max_response_bytes = Some(count()?),
         "http.rate_limit_per_sec" => raw.http.rate_limit_per_sec = Some(count()?),

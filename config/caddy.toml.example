@@ -12,6 +12,9 @@ port = 3000
 allowed_hosts = ["api.example.com"]
 trusted_proxies = ["127.0.0.1/32", "::1/128"]
 allowed_origins = []
+cookies_enabled = false
+cookie_same_site = "strict"
+allow_credentials = false
 
 [modules.example]
 enabled = false

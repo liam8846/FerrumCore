@@ -7,12 +7,16 @@ use axum::{
 use ferrum_error::{ErrorCategory, ErrorCode, ErrorMetadata, FerrumError, Retry, error_code};
 use ferrum_validation::ValidationErrors;
 
+use crate::CookieName;
+use crate::cookie::{CookieChanges, invalid_cookie_output};
+
 #[cfg(test)]
 mod tests;
 
 /// 可安全回傳至 HTTP 用戶端的結構化業務與驗證錯誤，不含內部診斷字串。
 #[derive(Clone, Debug)]
 pub struct ApiError {
+    pub(crate) cookies: CookieChanges,
     status: StatusCode,
     code: ErrorCode,
     validation: Option<ValidationErrors>,
@@ -27,6 +31,7 @@ impl ApiError {
             StatusCode::INTERNAL_SERVER_ERROR
         };
         Self {
+            cookies: CookieChanges::default(),
             status,
             code,
             validation: None,
@@ -50,6 +55,7 @@ impl ApiError {
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         Self {
+            cookies: CookieChanges::default(),
             status,
             code: meta.code(),
             validation: None,
@@ -81,6 +87,24 @@ impl ApiError {
         Self::new(StatusCode::CONFLICT, error_code!("http.conflict"))
     }
 
+    /// 為應用的 4xx 錯誤附加 Cookie 清除操作。送出時須通過 CSRF 並有寫入權限。
+    ///
+    /// ```
+    /// # fn main() -> Result<(), ferrum_http::ApiError> {
+    /// use ferrum_http::{ApiError, CookieName};
+    /// let error = ApiError::unauthorized().clear_cookie(CookieName::new("__Host-session")?)?;
+    /// let _ = error;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn clear_cookie(mut self, name: CookieName) -> Result<Self, ApiError> {
+        if !self.status.is_client_error() {
+            return Err(invalid_cookie_output());
+        }
+        self.cookies.clear(name)?;
+        Ok(self)
+    }
+
     pub(crate) fn code(&self) -> ErrorCode {
         self.code
     }
@@ -98,6 +122,7 @@ impl ApiError {
 impl From<ValidationErrors> for ApiError {
     fn from(validation: ValidationErrors) -> Self {
         Self {
+            cookies: CookieChanges::default(),
             status: StatusCode::UNPROCESSABLE_ENTITY,
             code: error_code!("validation.failed"),
             validation: Some(validation),

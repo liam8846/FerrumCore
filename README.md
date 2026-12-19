@@ -80,6 +80,14 @@ FerrumCore/
 
 反向代理使用的 `allowed_hosts`、`trusted_proxies` 與 CORS 來源白名單可在 TOML 設定。設定範例見 [config/caddy.toml.example](config/caddy.toml.example)。
 
+## Cookie Session 與混合模式
+
+Cookie 預設停用。要加入 Cookie 路由，先請應用註冊 `Application::cookie_authenticator`，再透過 `Endpoint::with_cookie_policy` 宣告端點的 `CookieName`、驗證來源與讀寫權限。公開登入端點可只宣告寫入。純 Cookie Session 讓日常 API 驗證 Session Cookie。混合模式讓日常 API 沿用短期 Bearer，並只在登入、更新與登出端點處理 Refresh Cookie。Session 儲存、輪替、撤銷和登入仍由應用管理。
+
+啟用時設定 `http.cookies_enabled = true`，讓 `http.allowed_hosts` 包含外部主機名稱，並讓 `http.trusted_proxies` 只包含實際的反代對端。由同一個 HTTPS 來源提供前端與 `/api/*`。本機也使用 HTTPS 反代及受信任的開發 CA，例如讓本機 Caddy 提供 `https://localhost` 並保留原始 Host（包含非預設連接埠）。跨來源時明確設定 HTTPS `http.allowed_origins` 和 `http.allow_credentials = true`，前端使用 `credentials: "include"`。跨站部署另需 `http.cookie_same_site = "none"`，憑證能否傳送仍取決於瀏覽器的第三方 Cookie 政策。
+
+Cookie 路由的非安全方法須帶有 `X-CSRF-Protection: 1` 和來自瀏覽器的核准 `Origin`。簽發及清除操作共用 `Secure`、`HttpOnly`、`Path=/`、`__Host-` 與 `SameSite`，每筆獨立送出。Cookie 回應強制 `Cache-Control: no-store`，反代應原樣轉送。設定範例中的安全預設可直接由 `--check` 驗證。
+
 ## 啟動相依服務與資料庫初始化
 
 預設只需啟動應用程式。要讓問候範例寫入 PostgreSQL，請從倉庫根目錄建立本機開發資料庫。

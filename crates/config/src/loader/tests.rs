@@ -409,3 +409,53 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn cookie_settings_fail_closed_and_support_atomic_cors_updates() -> Result<(), ConfigError> {
+    for raw in [
+        "http.cookies_enabled = true",
+        "[http]\ncookies_enabled=true\ntrusted_proxies=['0.0.0.0/0']",
+        "[http]\ncookies_enabled=true\ntrusted_proxies=['::/0']",
+        "http.cookie_same_site = 'none'",
+        "http.cookie_same_site = 'off'",
+        "http.allow_credentials = true",
+        "http.allowed_origins = ['null']",
+        "http.allowed_origins = ['*']",
+        "[http]\ncookies_enabled=true\ntrusted_proxies=['127.0.0.1/32']\nallow_credentials=true",
+        "[http]\ncookies_enabled=true\ntrusted_proxies=['127.0.0.1/32']\nallow_credentials=true\nallowed_origins=['http://localhost']",
+    ] {
+        assert!(
+            Loader::default()
+                .toml(Source::DefaultFile, raw)
+                .and_then(Loader::load)
+                .is_err(),
+            "{raw}"
+        );
+    }
+    let base = Loader::default().toml(
+        Source::DefaultFile,
+        "[http]\ncookies_enabled=true\ntrusted_proxies=['127.0.0.1/32']",
+    )?;
+    let old = Loader::default().load()?;
+    let same_origin = base.load()?;
+    assert_eq!(old.changes(&same_origin).restart, ["http.cookies_enabled"]);
+    assert_eq!(same_origin.cookie_same_site(), crate::SameSite::Strict);
+    let next = Loader::default()
+        .environment(
+            "APP",
+            [
+                ("APP__HTTP__COOKIES_ENABLED", "true"),
+                ("APP__HTTP__TRUSTED_PROXIES", "127.0.0.1/32"),
+                ("APP__HTTP__ALLOWED_ORIGINS", "https://ui.example.com:443"),
+                ("APP__HTTP__ALLOW_CREDENTIALS", "true"),
+            ],
+        )?
+        .load()?;
+    assert_eq!(next.allowed_origins(), ["https://ui.example.com"]);
+    assert_eq!(
+        same_origin.changes(&next).dynamic,
+        ["http.allowed_origins", "http.allow_credentials"]
+    );
+    assert!(next.allow_credentials());
+    Ok(())
+}

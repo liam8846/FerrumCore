@@ -159,9 +159,12 @@ fn preserved_headers(headers: &HeaderMap) -> Vec<(header::HeaderName, HeaderValu
         header::ACCESS_CONTROL_ALLOW_ORIGIN,
         header::VARY,
     ] {
-        if let Some(value) = headers.get(&name) {
-            kept.push((name, value.clone()));
-        }
+        kept.extend(
+            headers
+                .get_all(&name)
+                .iter()
+                .map(|value| (name.clone(), value.clone())),
+        );
     }
     kept
 }
@@ -173,6 +176,9 @@ pub(crate) fn finalize(
     namespace: &str,
     https: bool,
 ) -> Response {
+    let cookies = response
+        .extensions_mut()
+        .remove::<crate::cookie::CookieHeaders>();
     let status = response.status();
     if status.is_client_error() || status.is_server_error() {
         let kept = preserved_headers(response.headers());
@@ -205,10 +211,17 @@ pub(crate) fn finalize(
         headers.insert(header::CONTENT_LANGUAGE, HeaderValue::from_static(locale));
         headers.insert(header::VARY, HeaderValue::from_static("Accept-Language"));
         for (name, value) in kept {
-            headers.insert(name, value);
+            headers.append(name, value);
         }
     }
-    apply_security_headers(response.headers_mut(), ids, https);
+    let headers = response.headers_mut();
+    headers.remove(header::SET_COOKIE);
+    if let Some(cookies) = cookies {
+        for value in cookies.0 {
+            headers.append(header::SET_COOKIE, value);
+        }
+    }
+    apply_security_headers(headers, ids, https);
     response
 }
 

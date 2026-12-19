@@ -8,6 +8,9 @@ max_in_flight = 256
 
 [http]
 port = 3000
+cookies_enabled = false
+cookie_same_site = "strict"
+allow_credentials = false
 
 [modules.example]
 enabled = false

@@ -15,7 +15,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::auth::{AuthRequirement, valid_scope};
 use crate::context::{PathParams, Reply, RequestContext, RequestMeta, SuccessStatus};
-use crate::{ApiError, ServerError};
+use crate::{ApiError, CookiePolicy, ServerError};
 
 #[cfg(test)]
 pub(crate) const BODY_LIMIT: usize = 16 * 1024;
@@ -75,7 +75,7 @@ fn encode_value<O: Serialize>(value: O, status: SuccessStatus, limit: usize) -> 
 }
 
 fn encode_reply<O: Serialize>(reply: Reply<O>, limit: usize) -> Response {
-    let (status, body, headers) = reply.into_parts();
+    let (status, body, headers, cookies) = reply.into_parts();
     let mut response = if status == SuccessStatus::NoContent {
         StatusCode::NO_CONTENT.into_response()
     } else if let Some(value) = body {
@@ -84,6 +84,9 @@ fn encode_reply<O: Serialize>(reply: Reply<O>, limit: usize) -> Response {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     if response.status().is_success() {
+        if !cookies.is_empty() {
+            response.extensions_mut().insert(cookies);
+        }
         for (name, value) in headers {
             if let Ok(header_value) = axum::http::HeaderValue::from_str(&value) {
                 response
@@ -135,6 +138,7 @@ pub struct Endpoint {
     max_response_bytes: Option<usize>,
     success_status: SuccessStatus,
     auth: AuthRequirement,
+    cookies: Option<CookiePolicy>,
 }
 
 impl Endpoint {
@@ -428,6 +432,7 @@ impl Endpoint {
             max_response_bytes: None,
             success_status: SuccessStatus::Ok,
             auth: AuthRequirement::Public,
+            cookies: None,
         }
     }
 
@@ -449,6 +454,35 @@ impl Endpoint {
     /// 此端點要求的存取驗證層級。
     pub fn auth(&self) -> AuthRequirement {
         self.auth
+    }
+
+    /// 宣告端點的 Cookie 政策。空政策、重複宣告或在 GET 宣告寫入會回傳錯誤。
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use ferrum_http::{CookieName, CookiePolicy, Endpoint};
+    /// let endpoint = Endpoint::public_json("demo.login", "/api/v1/login", |value: u8| Ok(value))?
+    ///     .with_cookie_policy(CookiePolicy::default().write(
+    ///         CookieName::new("__Host-session").map_err(|_| "Cookie 名稱無效")?,
+    ///     ))?;
+    /// assert!(endpoint.cookie_policy().is_some());
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn with_cookie_policy(mut self, policy: CookiePolicy) -> Result<Self, ServerError> {
+        if self.cookies.is_some()
+            || policy.is_empty()
+            || (self.method == HttpMethod::Get && policy.can_write())
+        {
+            return Err(ServerError::InvalidRoute);
+        }
+        self.cookies = Some(policy);
+        Ok(self)
+    }
+
+    /// 取得端點宣告的 Cookie 政策。
+    pub fn cookie_policy(&self) -> Option<&CookiePolicy> {
+        self.cookies.as_ref()
     }
 
     /// 覆寫此端點的請求本文位元組上限（須介於 1 KiB 至 1 MiB）。

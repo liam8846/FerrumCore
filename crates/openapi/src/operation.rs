@@ -1,9 +1,11 @@
-use ferrum_http::{AuthRequirement, SuccessStatus};
+use std::collections::BTreeSet;
+
+use ferrum_http::{AuthRequirement, CookieName, Endpoint, HttpMethod, SuccessStatus};
 use serde_json::{Map, Value, json};
 use utoipa::openapi::{
     Components, OpenApi,
     path::Operation,
-    security::{HttpAuthScheme, HttpBuilder, SecurityScheme},
+    security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme},
 };
 
 use crate::ContractError;
@@ -126,18 +128,98 @@ fn problem(status: u16) -> Value {
     })
 }
 
+pub(super) fn for_endpoint(
+    operation: &Operation,
+    endpoint: &Endpoint,
+) -> Result<Operation, ContractError> {
+    let Some(policy) = endpoint.cookie_policy() else {
+        return Ok(operation.clone());
+    };
+    let mut operation = serde_json::to_value(operation).map_err(|_| ContractError::Invalid)?;
+    let operation_fields = operation.as_object_mut().ok_or(ContractError::Invalid)?;
+    if let Some(name) = policy.credential() {
+        let mut security = Map::new();
+        security.insert(cookie_scheme(name), json!([]));
+        operation_fields.insert("security".into(), json!([security]));
+    }
+    if endpoint.method() != HttpMethod::Get {
+        let parameters = operation_fields
+            .entry("parameters")
+            .or_insert_with(|| json!([]));
+        let parameters = parameters.as_array_mut().ok_or(ContractError::Invalid)?;
+        parameters.push(json!({
+            "name": "X-CSRF-Protection",
+            "in": "header",
+            "description": "非安全方法須同時提供核准的 Origin 與此標頭。",
+            "required": true,
+            "schema": {"type": "string", "enum": ["1"]}
+        }));
+    }
+    if policy.credential().is_some() || policy.can_write() {
+        let responses = operation_fields
+            .get_mut("responses")
+            .and_then(Value::as_object_mut)
+            .ok_or(ContractError::Invalid)?;
+        for (status, response) in responses {
+            let fields = response.as_object_mut().ok_or(ContractError::Invalid)?;
+            fields.insert(
+                "headers".into(),
+                cookie_response_headers(status, policy.can_write()),
+            );
+        }
+    }
+    serde_json::from_value(operation).map_err(|_| ContractError::Invalid)
+}
+
+fn cookie_response_headers(status: &str, writable: bool) -> Value {
+    let mut headers = Map::new();
+    headers.insert(
+        "Cache-Control".into(),
+        json!({
+            "description": "禁止儲存此回應。",
+            "schema": {"type": "string", "enum": ["no-store"]}
+        }),
+    );
+    if writable && (status.starts_with('2') || status.starts_with('4')) {
+        let description = if status.starts_with('2') {
+            "每個簽發或清除操作各送出一筆欄位，可同時送出多筆。"
+        } else {
+            "應用的 4xx 回應可清除 Cookie，每個清除操作各送出一筆欄位。"
+        };
+        headers.insert(
+            "Set-Cookie".into(),
+            json!({"description": description, "schema": {"type": "string"}}),
+        );
+    }
+    Value::Object(headers)
+}
+
+fn cookie_scheme(name: &CookieName) -> String {
+    format!("cookieAuth_{}", name.as_str())
+}
+
 pub(super) fn encode(
     mut document: OpenApi,
     expected_paths: usize,
     expected_operations: usize,
-    has_auth: bool,
+    has_bearer: bool,
+    cookies: BTreeSet<&CookieName>,
 ) -> Result<String, ContractError> {
-    if has_auth {
+    if has_bearer {
         let components = document.components.get_or_insert_with(Components::new);
         components.add_security_scheme(
             "bearerAuth",
             SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
         );
+    }
+    for name in cookies {
+        document
+            .components
+            .get_or_insert_with(Components::new)
+            .add_security_scheme(
+                cookie_scheme(name),
+                SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(name.as_str()))),
+            );
     }
     let ops: usize = document
         .paths

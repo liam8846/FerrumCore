@@ -62,6 +62,9 @@ pub(super) fn export(root: &Path, template: &str, destination: &Path) -> io::Res
     for name in components {
         let path = Path::new("crates").join(name);
         copy_file(root, &framework, path.join("Cargo.toml"))?;
+        if name == "http" {
+            copy_file(root, &framework, path.join("README.md"))?;
+        }
         copy_sources(
             &root.join(&path).join("src"),
             &framework.join(&path).join("src"),

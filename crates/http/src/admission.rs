@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use axum::{
     body::Body,
-    http::{Method, Request, StatusCode, header},
+    http::{HeaderMap, Method, Request, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use ferrum_observability::Identifiers;
@@ -18,9 +18,12 @@ use tower::{ServiceExt, limit::ConcurrencyLimit, timeout::Timeout};
 
 use crate::ClientInfo;
 use crate::context::QueryParams;
+use crate::cookie::CSRF_HEADER;
 use crate::endpoint::{BodyConsumed, MAX_REQUEST_LIMIT};
 use crate::integration::{Observer, Timing};
-use crate::policy::{OriginPolicy, apply_cors_headers, check_origin, resolve_client, valid_host};
+use crate::policy::{
+    OriginPolicy, apply_cors_headers, check_origin, resolve_client, valid_host, vary,
+};
 use crate::problem::{Language, finalize};
 use crate::routes::Routes;
 
@@ -55,14 +58,20 @@ struct DispatchContext {
     ids: Identifiers,
     client: ClientInfo,
     query: QueryParams,
-    cors_origin: Option<String>,
+    origin: OriginPolicy,
+    allow_credentials: bool,
 }
 
 struct DispatchOutcome {
     name: &'static str,
     response: Response,
     https: bool,
-    cors_origin: Option<String>,
+    cors: Option<CorsResponse>,
+}
+
+struct CorsResponse {
+    origin: String,
+    credentials: bool,
 }
 
 pub(crate) struct Gate {
@@ -108,18 +117,25 @@ impl Gate {
             .map(|observer| Timing::new(observer, start));
         let language = Language::preferred(request.headers());
         let mut body_pending = !request.body().is_end_stream();
-        let (outcome, https, cors_origin) = match self
+        let preflight = request.method() == Method::OPTIONS;
+        let (outcome, https, cors) = match self
             .dispatch(request, ids, start, peer_ip, &mut body_pending)
             .await
         {
-            Ok(out) => ((out.name, out.response), out.https, out.cors_origin),
+            Ok(out) => ((out.name, out.response), out.https, out.cors),
             Err((status, https)) => (("http.rejected", status.into_response()), https, None),
         };
         let (name, response) = outcome;
         let close = body_pending && response.extensions().get::<BodyConsumed>().is_none();
         let mut response = finalize(response, ids, language, self.namespace, https);
-        if let Some(origin) = cors_origin {
-            let _ = apply_cors_headers(response.headers_mut(), &origin, None);
+        let headers = response.headers_mut();
+        vary(headers, "Origin");
+        if preflight {
+            vary(headers, "Access-Control-Request-Method");
+            vary(headers, "Access-Control-Request-Headers");
+        }
+        if let Some(cors) = cors {
+            let _ = apply_cors_headers(headers, &cors.origin, None, cors.credentials);
         }
         if close {
             response.headers_mut().insert(
@@ -181,55 +197,46 @@ impl Gate {
             .reader
             .acquire()
             .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, false))?;
-        let (client, origin_policy) = {
-            let routes = lease.data();
-            let client = resolve_client(
-                peer_ip,
-                request.headers(),
-                routes.settings.trusted_proxies(),
-            );
-            let https = client.is_https();
-            let host = valid_host(&request, routes.settings.allowed_hosts())
-                .ok_or((StatusCode::BAD_REQUEST, https))?;
-            let is_options = request.method() == Method::OPTIONS;
-            let policy = check_origin(
-                request.headers(),
-                &host,
-                &client,
-                routes.settings.allowed_origins(),
-                is_options,
-            )
-            .map_err(|status| (status, https))?;
-            (client, policy)
-        };
+        let (client, origin_policy) = request_origin(&request, peer_ip, &lease.data().settings)?;
         let https = client.is_https();
-        let query = QueryParams::parse(request.uri().query()).map_err(|status| (status, https))?;
-        let cors_origin = match &origin_policy {
-            OriginPolicy::AllowCors(origin) => Some(origin.clone()),
-            _ => None,
-        };
+        let allow_credentials = https && lease.data().settings.allow_credentials();
         if let OriginPolicy::Preflight(origin) = origin_policy {
-            let response = preflight_response(&origin, &lease.data().router, request).await;
+            let response =
+                preflight_response(&origin, &lease.data().router, request, allow_credentials).await;
             return Ok(DispatchOutcome {
                 name: "http.preflight",
                 response,
                 https,
-                cors_origin: None,
+                cors: None,
             });
         }
-        self.dispatch_route(
-            request,
-            start,
-            body_pending,
-            &mut lease,
-            DispatchContext {
-                ids,
-                client,
-                query,
-                cors_origin,
-            },
-        )
-        .await
+        let cors = match &origin_policy {
+            OriginPolicy::AllowCors(origin) => Some(CorsResponse {
+                origin: origin.clone(),
+                credentials: allow_credentials,
+            }),
+            _ => None,
+        };
+        let response = match QueryParams::parse(request.uri().query()) {
+            Ok(query) => self
+                .dispatch_route(
+                    request,
+                    start,
+                    body_pending,
+                    &mut lease,
+                    DispatchContext {
+                        ids,
+                        client,
+                        query,
+                        origin: origin_policy,
+                        allow_credentials,
+                    },
+                )
+                .await
+                .unwrap_or_else(IntoResponse::into_response),
+            Err(status) => status.into_response(),
+        };
+        Ok(dispatch_outcome(response, cors, https))
     }
 
     async fn dispatch_route(
@@ -239,12 +246,11 @@ impl Gate {
         body_pending: &mut bool,
         lease: &mut ferrum_runtime::Lease<Routes>,
         ctx: DispatchContext,
-    ) -> Result<DispatchOutcome, (StatusCode, bool)> {
-        let https = ctx.client.is_https();
+    ) -> Result<Response, StatusCode> {
         let routes = lease.data();
         if let Err(status) = self.check_admission(routes, &request) {
             drain_on_reject(request, start, body_pending).await;
-            return Err((status, https));
+            return Err(status);
         }
         let deadline = start + routes.settings.request_timeout();
         request.extensions_mut().insert(Admission {
@@ -253,6 +259,8 @@ impl Gate {
             query: ctx.query,
             start,
             deadline,
+            origin: ctx.origin,
+            allow_credentials: ctx.allow_credentials,
         });
         let queue_deadline = deadline.min(start + Duration::from_millis(100));
         let service =
@@ -260,10 +268,8 @@ impl Gate {
         let work = execute_service(service, request, queue_deadline, deadline);
         tokio::select! {
             biased;
-            ()=lease.cancelled()=>Err((StatusCode::SERVICE_UNAVAILABLE, https)),
-            result=work=>result
-                .map(|response| dispatch_outcome(response, ctx.cors_origin, https))
-                .map_err(|status| (status, https)),
+            ()=lease.cancelled()=>Err(StatusCode::SERVICE_UNAVAILABLE),
+            result=work=>result,
         }
     }
 
@@ -290,28 +296,48 @@ impl Gate {
     }
 }
 
+fn request_origin(
+    request: &Request<Body>,
+    peer_ip: IpAddr,
+    settings: &ferrum_config::Settings,
+) -> Result<(ClientInfo, OriginPolicy), (StatusCode, bool)> {
+    let headers = request.headers();
+    let client = resolve_client(peer_ip, headers, settings.trusted_proxies());
+    let https = client.is_https();
+    let host =
+        valid_host(request, settings.allowed_hosts()).ok_or((StatusCode::BAD_REQUEST, https))?;
+    let preflight = request.method() == Method::OPTIONS
+        && headers.contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
+    let origin = check_origin(
+        headers,
+        &host,
+        &client,
+        settings.allowed_origins(),
+        preflight,
+    )
+    .map_err(|status| (status, https))?;
+    Ok((client, origin))
+}
+
 fn dispatch_outcome(
     mut response: Response,
-    cors_origin: Option<String>,
+    cors: Option<CorsResponse>,
     https: bool,
 ) -> DispatchOutcome {
     let name = response
         .extensions()
         .get::<RouteName>()
         .map_or("http.rejected", |name| name.0);
-    let cors_origin = if response
+    if response
         .extensions()
         .get::<route::BodyLimitRejected>()
         .is_some()
     {
         response.headers_mut().remove(header::ALLOW);
-        None
-    } else {
-        cors_origin
-    };
+    }
     DispatchOutcome {
         name,
-        cors_origin,
+        cors,
         response,
         https,
     }
@@ -355,7 +381,11 @@ async fn preflight_response(
     origin: &str,
     router: &axum::Router,
     request: Request<Body>,
+    credentials: bool,
 ) -> Response {
+    let Some(method) = preflight_method(request.headers(), credentials) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
     let Ok(routed) = router.clone().oneshot(request).await;
     let Some(allowed) = routed
         .headers()
@@ -367,13 +397,53 @@ async fn preflight_response(
     let methods: Vec<_> = allowed
         .split(',')
         .map(str::trim)
-        .filter(|method| *method != "HEAD")
+        .filter(|allowed| *allowed != "HEAD" || method == Method::HEAD)
         .collect();
+    if !methods.contains(&method.as_str()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let mut response = StatusCode::NO_CONTENT.into_response();
-    if !apply_cors_headers(response.headers_mut(), origin, Some(&methods.join(", "))) {
+    if !apply_cors_headers(
+        response.headers_mut(),
+        origin,
+        Some(&methods.join(", ")),
+        credentials,
+    ) {
         return StatusCode::FORBIDDEN.into_response();
     }
     response
+}
+
+fn preflight_method(headers: &HeaderMap, credentials: bool) -> Option<Method> {
+    let mut methods = headers
+        .get_all(header::ACCESS_CONTROL_REQUEST_METHOD)
+        .iter();
+    let method = Method::from_bytes(methods.next()?.as_bytes()).ok()?;
+    if methods.next().is_some() {
+        return None;
+    }
+    let mut requested = headers
+        .get_all(header::ACCESS_CONTROL_REQUEST_HEADERS)
+        .iter();
+    if let Some(field) = requested.next() {
+        let field = field.to_str().ok()?;
+        if requested.next().is_some()
+            || field.len() > 512
+            || !field
+                .split(',')
+                .all(|name| allowed_cors_header(name.trim(), credentials))
+        {
+            return None;
+        }
+    }
+    Some(method)
+}
+
+fn allowed_cors_header(name: &str, credentials: bool) -> bool {
+    ["content-type", "accept-language", "authorization"]
+        .iter()
+        .any(|allowed| name.eq_ignore_ascii_case(allowed))
+        || (credentials && name.eq_ignore_ascii_case(CSRF_HEADER))
 }
 
 async fn drain_on_reject(request: Request<Body>, start: Instant, body_pending: &mut bool) {

@@ -444,6 +444,7 @@ dependencies = [
  "hyper-util",
  "notify",
  "proptest",
+ "secrecy",
  "serde",
  "serde_json",
  "thiserror",

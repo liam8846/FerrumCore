@@ -5,17 +5,20 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::middleware::{Next, from_fn};
 use axum::response::{IntoResponse, Response};
 use axum::routing::MethodRouter;
-use ferrum_config::ModuleConfig;
+use ferrum_config::{ModuleConfig, SameSite};
 use ferrum_observability::Identifiers;
 use hyper::body::Body as _;
 use tokio::time::{Instant, timeout_at};
 use tower_http::limit::RequestBodyLimitLayer;
 
 use super::{content_length, drain_limited};
-use crate::auth::{AuthHeaders, AuthRequirement, Authenticator, Principal};
+use crate::auth::{AuthHeaders, AuthRequirement, Principal};
 use crate::context::{QueryParams, RequestMeta, SuccessStatus};
+use crate::cookie::{CSRF_HEADER, CookieChanges, RequestCookies, invalid_cookie_output};
 use crate::endpoint::BodyConsumed;
-use crate::{ApiError, ClientInfo};
+use crate::policy::OriginPolicy;
+use crate::routes::Authenticators;
+use crate::{ApiError, ClientInfo, CookiePolicy};
 
 #[derive(Clone)]
 pub(crate) struct Admission {
@@ -24,6 +27,8 @@ pub(crate) struct Admission {
     pub(crate) query: QueryParams,
     pub(crate) start: Instant,
     pub(crate) deadline: Instant,
+    pub(crate) origin: OriginPolicy,
+    pub(crate) allow_credentials: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -36,6 +41,8 @@ pub(super) struct BodyLimitRejected;
 pub(crate) struct RoutePolicy {
     pub(crate) name: &'static str,
     pub(crate) auth: AuthRequirement,
+    pub(crate) cookies: Option<Arc<CookiePolicy>>,
+    pub(crate) same_site: SameSite,
     pub(crate) request_limit: usize,
     pub(crate) response_limit: usize,
     pub(crate) default_status: SuccessStatus,
@@ -46,18 +53,14 @@ impl RoutePolicy {
     pub(crate) fn bind(
         self,
         handler: MethodRouter,
-        authenticator: Option<Arc<dyn Authenticator>>,
+        authenticators: Authenticators,
     ) -> MethodRouter {
         handler
             .route_layer(RequestBodyLimitLayer::new(self.request_limit))
             .route_layer(from_fn(move |request: Request<Body>, next: Next| {
                 let policy = self.clone();
-                let authenticator = authenticator.clone();
-                async move {
-                    policy
-                        .dispatch(request, next, authenticator.as_deref())
-                        .await
-                }
+                let authenticators = authenticators.clone();
+                async move { policy.dispatch(request, next, &authenticators).await }
             }))
     }
 
@@ -65,7 +68,7 @@ impl RoutePolicy {
         &self,
         mut request: Request<Body>,
         next: Next,
-        authenticator: Option<&dyn Authenticator>,
+        authenticators: &Authenticators,
     ) -> Response {
         let Some(admission) = request.extensions_mut().remove::<Admission>() else {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -73,10 +76,26 @@ impl RoutePolicy {
         if exceeds_limit(request.headers(), self.request_limit) {
             return reject_length(request, admission.start).await;
         }
-        let principal = authorize(self.auth, authenticator, request.headers(), &admission).await;
+        let unsafe_method = !matches!(
+            *request.method(),
+            axum::http::Method::GET | axum::http::Method::HEAD
+        );
+        let cookies = match self.request_cookies(request.headers(), &admission, unsafe_method) {
+            Ok(cookies) => cookies,
+            Err(error) => {
+                return drain_rejected(request, admission.start, error.into_response()).await;
+            }
+        };
+        let principal = self
+            .authorize(authenticators, request.headers(), &admission, &cookies)
+            .await;
         let mut response = match principal {
             Ok(principal) => {
                 request.extensions_mut().insert(RequestMeta {
+                    cookies: self
+                        .cookies
+                        .as_ref()
+                        .map_or_else(RequestCookies::new, |policy| policy.for_handler(cookies)),
                     ids: admission.ids,
                     client: admission.client,
                     query: admission.query,
@@ -87,45 +106,118 @@ impl RoutePolicy {
                 });
                 next.run(request).await
             }
-            Err(response) => drain_rejected(request, admission.start, response).await,
+            Err(error) => drain_rejected(request, admission.start, error.into_response()).await,
         };
+        self.commit_cookies(&mut response, unsafe_method);
         response.extensions_mut().insert(RouteName(self.name));
         response
     }
+
+    fn request_cookies(
+        &self,
+        headers: &HeaderMap,
+        admission: &Admission,
+        unsafe_method: bool,
+    ) -> Result<RequestCookies, ApiError> {
+        let Some(policy) = &self.cookies else {
+            return Ok(RequestCookies::new());
+        };
+        let cross_origin = matches!(admission.origin, OriginPolicy::AllowCors(_));
+        if !admission.client.is_https() || (cross_origin && !admission.allow_credentials) {
+            return Err(ApiError::forbidden());
+        }
+        let cookies = policy.parse(headers)?;
+        if unsafe_method && (admission.origin == OriginPolicy::None || !valid_csrf(headers)) {
+            return Err(ApiError::forbidden());
+        }
+        Ok(cookies)
+    }
+
+    async fn authorize(
+        &self,
+        authenticators: &Authenticators,
+        headers: &HeaderMap,
+        admission: &Admission,
+        cookies: &RequestCookies,
+    ) -> Result<Option<Principal>, ApiError> {
+        if self.auth == AuthRequirement::Public {
+            return Ok(None);
+        }
+        let auth_headers;
+        let task = if let Some(name) = self.cookies.as_deref().and_then(CookiePolicy::credential) {
+            let authenticator = authenticators
+                .cookie
+                .as_ref()
+                .ok_or_else(invalid_cookie_output)?;
+            let value = cookies
+                .get(name.as_str())
+                .ok_or_else(ApiError::unauthorized)?;
+            if value.expose_secret().is_empty() {
+                return Err(ApiError::unauthorized());
+            }
+            authenticator.authenticate(value, admission.client)
+        } else {
+            let authenticator = authenticators
+                .headers
+                .as_ref()
+                .ok_or_else(invalid_cookie_output)?;
+            auth_headers = AuthHeaders::from_header_map(headers);
+            authenticator.authenticate(&auth_headers, admission.client)
+        };
+        let principal = timeout_at(admission.deadline, task).await.map_err(|_| {
+            ApiError::new(
+                StatusCode::GATEWAY_TIMEOUT,
+                ferrum_error::error_code!("http.timeout"),
+            )
+        })??;
+        if let AuthRequirement::Scope(required) = self.auth
+            && !principal.has_scope(required)
+        {
+            return Err(ApiError::forbidden());
+        }
+        Ok(Some(principal))
+    }
+
+    fn commit_cookies(&self, response: &mut Response, unsafe_method: bool) {
+        let success = response.extensions_mut().remove::<CookieChanges>();
+        let error = response
+            .extensions()
+            .get::<ApiError>()
+            .map(|error| &error.cookies);
+        let changes = if response.status().is_success() {
+            success.as_ref()
+        } else if response.status().is_client_error() {
+            error
+        } else {
+            None
+        };
+        let Some(changes) = changes.filter(|changes| !changes.is_empty()) else {
+            return;
+        };
+        let headers = self
+            .cookies
+            .as_ref()
+            .filter(|policy| unsafe_method && policy.can_write())
+            .ok_or_else(invalid_cookie_output)
+            .and_then(|policy| changes.serialize(policy, self.same_site));
+        match headers {
+            Ok(headers) => {
+                response.extensions_mut().insert(headers);
+            }
+            Err(error) => {
+                let consumed = response.extensions().get::<BodyConsumed>().is_some();
+                *response = error.into_response();
+                if consumed {
+                    response.extensions_mut().insert(BodyConsumed);
+                }
+            }
+        }
+    }
 }
 
-async fn authorize(
-    requirement: AuthRequirement,
-    authenticator: Option<&dyn Authenticator>,
-    headers: &HeaderMap,
-    admission: &Admission,
-) -> Result<Option<Principal>, Response> {
-    if requirement == AuthRequirement::Public {
-        return Ok(None);
-    }
-    let Some(authenticator) = authenticator else {
-        return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
-    };
-    let headers = AuthHeaders::from_header_map(headers);
-    let principal = timeout_at(
-        admission.deadline,
-        authenticator.authenticate(&headers, admission.client),
-    )
-    .await
-    .map_err(|_| {
-        ApiError::new(
-            StatusCode::GATEWAY_TIMEOUT,
-            ferrum_error::error_code!("http.timeout"),
-        )
-        .into_response()
-    })?
-    .map_err(ApiError::into_response)?;
-    if let AuthRequirement::Scope(required) = requirement
-        && !principal.has_scope(required)
-    {
-        return Err(ApiError::forbidden().into_response());
-    }
-    Ok(Some(principal))
+fn valid_csrf(headers: &HeaderMap) -> bool {
+    let mut values = headers.get_all(CSRF_HEADER).iter();
+    values.next().is_some_and(|value| value == "1") && values.next().is_none()
 }
 
 pub(crate) async fn fallback(request: Request<Body>, limit: usize, status: StatusCode) -> Response {

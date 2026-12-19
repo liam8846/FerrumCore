@@ -9,7 +9,9 @@ use ferrum_observability::Identifiers;
 use serde::de::DeserializeOwned;
 
 use crate::auth::Principal;
+use crate::cookie::{CookieChanges, RequestCookies};
 use crate::{ApiError, ClientInfo};
+use crate::{CookieName, CookieValue};
 
 mod query_de;
 #[cfg(test)]
@@ -208,15 +210,19 @@ impl ResponseHeader {
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Reply<O> {
+    cookies: CookieChanges,
     status: SuccessStatus,
     body: Option<O>,
     headers: Vec<(ResponseHeader, String)>,
 }
 
+type ReplyHeaders = Vec<(ResponseHeader, String)>;
+
 impl<O> Reply<O> {
     /// 回傳 `200 OK` 與 JSON 本文。
     pub fn ok(body: O) -> Self {
         Self {
+            cookies: CookieChanges::default(),
             status: SuccessStatus::Ok,
             body: Some(body),
             headers: Vec::new(),
@@ -226,6 +232,7 @@ impl<O> Reply<O> {
     /// 回傳 `201 Created` 與 JSON 本文。
     pub fn created(body: O) -> Self {
         Self {
+            cookies: CookieChanges::default(),
             status: SuccessStatus::Created,
             body: Some(body),
             headers: Vec::new(),
@@ -235,6 +242,7 @@ impl<O> Reply<O> {
     /// 回傳 `202 Accepted` 與 JSON 本文。
     pub fn accepted(body: O) -> Self {
         Self {
+            cookies: CookieChanges::default(),
             status: SuccessStatus::Accepted,
             body: Some(body),
             headers: Vec::new(),
@@ -263,6 +271,36 @@ impl<O> Reply<O> {
         Ok(self)
     }
 
+    /// 附加簽發操作。名稱須在端點可寫清單內，效期須為 1 秒至 30 天的整數秒。
+    ///
+    /// ```
+    /// # fn main() -> Result<(), ferrum_http::ApiError> {
+    /// use ferrum_http::{CookieName, CookieValue, Reply};
+    /// let reply = Reply::ok(42).with_cookie(
+    ///     CookieName::new("__Host-session")?,
+    ///     CookieValue::new("test-value")?,
+    ///     std::time::Duration::from_secs(600),
+    /// )?;
+    /// assert_eq!(reply.body(), Some(&42));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn with_cookie(
+        mut self,
+        name: CookieName,
+        value: CookieValue,
+        age: std::time::Duration,
+    ) -> Result<Self, ApiError> {
+        self.cookies.issue(name, value, age)?;
+        Ok(self)
+    }
+
+    /// 附加清除操作。拒絕重複名稱或超過批次上限。
+    pub fn clear_cookie(mut self, name: CookieName) -> Result<Self, ApiError> {
+        self.cookies.clear(name)?;
+        Ok(self)
+    }
+
     /// 取得設定的成功狀態碼。
     pub fn status(&self) -> SuccessStatus {
         self.status
@@ -278,8 +316,8 @@ impl<O> Reply<O> {
         &self.headers
     }
 
-    pub(crate) fn into_parts(self) -> (SuccessStatus, Option<O>, Vec<(ResponseHeader, String)>) {
-        (self.status, self.body, self.headers)
+    pub(crate) fn into_parts(self) -> (SuccessStatus, Option<O>, ReplyHeaders, CookieChanges) {
+        (self.status, self.body, self.headers, self.cookies)
     }
 }
 
@@ -287,6 +325,7 @@ impl Reply<()> {
     /// 回傳無內容的 `204 No Content` 回應。
     pub fn no_content() -> Self {
         Self {
+            cookies: CookieChanges::default(),
             status: SuccessStatus::NoContent,
             body: None,
             headers: Vec::new(),
@@ -297,6 +336,7 @@ impl Reply<()> {
 /// 傳遞至端點處理器的唯讀請求上下文，包含關聯識別碼、可信來源、路徑與查詢參數、驗證主體及模組設定。
 #[derive(Clone, Debug)]
 pub struct RequestContext {
+    cookies: RequestCookies,
     ids: Identifiers,
     client: ClientInfo,
     params: PathParams,
@@ -306,6 +346,11 @@ pub struct RequestContext {
 }
 
 impl RequestContext {
+    /// 取得端點明確宣告可讀的受管理 Cookie 值。
+    pub fn cookie(&self, name: &CookieName) -> Option<&CookieValue> {
+        self.cookies.get(name.as_str())
+    }
+
     /// 取得本次請求的內部識別與公開追蹤識別組合。
     pub fn ids(&self) -> Identifiers {
         self.ids
@@ -377,6 +422,7 @@ impl RequestContext {
 
 #[derive(Clone)]
 pub(crate) struct RequestMeta {
+    pub(crate) cookies: RequestCookies,
     pub(crate) ids: Identifiers,
     pub(crate) client: ClientInfo,
     pub(crate) query: QueryParams,
@@ -389,6 +435,7 @@ pub(crate) struct RequestMeta {
 impl RequestMeta {
     pub(crate) fn into_context(self, params: PathParams) -> RequestContext {
         RequestContext {
+            cookies: self.cookies,
             ids: self.ids,
             client: self.client,
             params,

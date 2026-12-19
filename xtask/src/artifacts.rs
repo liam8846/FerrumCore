@@ -75,7 +75,9 @@ pub(super) fn benchmark(root: &Path, mode: &str) -> io::Result<bool> {
 }
 
 pub(super) fn contracts(root: &Path) -> io::Result<bool> {
-    if !build(root, "target", &["--features", "example,openapi"])? {
+    if !verify_cookie_contracts(root)?
+        || !build(root, "target", &["--features", "example,openapi"])?
+    {
         return Ok(false);
     }
     let folder = root.join("target/contracts");
@@ -100,6 +102,25 @@ pub(super) fn contracts(root: &Path) -> io::Result<bool> {
         fs::write(path, &output.stdout)?;
     }
     Ok(true)
+}
+
+fn verify_cookie_contracts(root: &Path) -> io::Result<bool> {
+    let mut command = Command::new("cargo");
+    isolated(&mut command);
+    let status = command
+        .current_dir(root)
+        .args([
+            "test",
+            "--locked",
+            "-p",
+            "ferrumcore-openapi",
+            "--lib",
+            "catalog::tests::cookie_session_contract_matches_active_operation_policies",
+            "--",
+            "--exact",
+        ])
+        .status()?;
+    Ok(status.success())
 }
 
 fn matches_contract(doc: &str, enabled: bool) -> bool {
