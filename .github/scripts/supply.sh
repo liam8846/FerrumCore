@@ -2,7 +2,8 @@ set -euo pipefail
 out=target/rc
 work=$(mktemp -d)
 suffix=''
-case "$(rustc -vV | sed -n 's/^host: //p')" in
+host=$(rustc -vV | sed -n 's/^host: //p')
+case "$host" in
   x86_64-unknown-linux-gnu)
     arch=linux_amd64
     syft=ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
@@ -49,13 +50,27 @@ sha256sum "$out"/workspace.*.json >> "$out/evidence.txt"
 if [[ -n "$suffix" ]]; then exit 0; fi
 
 fetch_tool grype 0.122.1 "$grype"
+container_target=${host%-gnu}-musl
+container_key=${container_target//-/_}
+rustup target add "$container_target"
+env "CARGO_TARGET_${container_key^^}_RUSTFLAGS=-C target-feature=+crt-static" "CC_${container_key}=musl-gcc" \
+  cargo build --locked --release --all-features --target "$container_target" -p ferrumcore-server --bin ferrumcore-server
+container_server="$out/ferrumcore-server-$container_target"
+cp "${CARGO_TARGET_DIR:-target}/$container_target/release/ferrumcore-server" "$container_server"
+readelf -lW -dW "$container_server" > "$out/container-linkage.txt"
+if grep -Eq '^[[:space:]]+INTERP[[:space:]]|\(NEEDED\)' "$out/container-linkage.txt"; then
+  echo '容器執行檔須靜態連結' >&2
+  exit 1
+fi
+sha256sum "$container_server" "$out/container-linkage.txt" >> "$out/evidence.txt"
 mkdir "$work/context"
-cp target/release/ferrumcore-server config/default.toml deploy/Dockerfile "$work/context/"
+cp "$container_server" "$work/context/ferrumcore-server"
+cp config/default.toml deploy/Dockerfile "$work/context/"
 docker build --iidfile "$work/id" "$work/context"
 image=$(cat "$work/id")
 docker image inspect --format '{{.Id}} {{.Architecture}} {{.Config.User}}' "$image" | tee "$out/image.txt"
 test "$(docker image inspect --format '{{.Config.User}}' "$image")" = '65532:65532'
-cid=$(docker run -d --read-only --network none --cap-drop ALL --security-opt no-new-privileges --mount "type=bind,source=$PWD/config,target=/app/config,readonly" "$image")
+cid=$(docker run -d --read-only --network none --cap-drop ALL --security-opt no-new-privileges "$image")
 trap 'docker rm -f "$cid" >/dev/null' EXIT
 pid=$(docker inspect --format '{{.State.Pid}}' "$cid")
 test "$pid" -gt 1
@@ -63,11 +78,19 @@ sudo nsenter --target "$pid" --net curl -fsS --retry 5 --retry-connrefused --max
 docker stop --time 20 "$cid"
 test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
 docker cp "$cid:/app/server" "$work/installed"
-cmp target/release/ferrumcore-server "$work/installed"
+cmp "$container_server" "$work/installed"
 docker save "$image" -o "$work/image.tar"
 sha256sum "$work/image.tar" deploy/Dockerfile "$out/image.txt" >> "$out/evidence.txt"
 inventory "docker-archive:$work/image.tar" image
 sha256sum "$out"/image.*.json >> "$out/evidence.txt"
+node - "$out/image.cdx.json" <<'JS'
+const fs = require('node:fs')
+const components = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')).components
+if (components.some(({name}) => /^glibc(?:-|$)/.test(name))) {
+  console.error('容器物料清單包含 glibc')
+  process.exitCode = 1
+}
+JS
 status=0
 "$work/grype" "docker-archive:$work/image.tar" --fail-on high -o json > "$out/vulnerabilities.json" || status=$?
 sha256sum "$out/vulnerabilities.json" >> "$out/evidence.txt"

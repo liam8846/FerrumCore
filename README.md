@@ -205,7 +205,9 @@ cargo build --locked --release -p ferrumcore-server --features example,postgres,
 cargo build --locked --release -p ferrumcore-migrator
 ```
 
-部署自有模組時，請以實際需要的 Feature 建置，並同步調整遷移程序與服務端的遷移計畫。容器部署可參考 [deploy/Dockerfile](deploy/Dockerfile) 與 [CI 建置腳本](.github/scripts/supply.sh)。Dockerfile 預期建置內容包含 Linux 版 `ferrumcore-server` 和 `default.toml`，並以非 root 身分執行。
+部署自有模組時，請以實際需要的 Feature 建置，並同步調整遷移程序與服務端的遷移計畫。[容器 Dockerfile](deploy/Dockerfile) 接收以 `x86_64-unknown-linux-musl` 或 `aarch64-unknown-linux-musl` 建置的靜態 `ferrumcore-server` 與 `default.toml`，並以非 root 身分執行。[CI 建置腳本](.github/scripts/supply.sh) 分別驗證原生候選執行檔與容器執行檔，檢查容器的 ELF 連結資訊及物料清單，並用 Grype 阻擋高風險或重大漏洞。
+
+基底映像以摘要固定。排程 CI 會重掃候選映像，讓未變更程式碼時新收錄的漏洞也能被發現。更新摘要時，請透過 PR 驗證 Linux x86_64 與 ARM64 的容器啟動、物料清單和弱點掃描，再更新部署使用的映像。
 
 使用 [deploy/Caddyfile](deploy/Caddyfile) 終止公開 HTTPS。Caddy 將 `/api/*` 轉送至內網後端，於邊緣層封鎖 `/health/*` 與其他未匹配路由，並處理壓縮、本文大小限制及反代逾時。
 

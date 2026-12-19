@@ -126,6 +126,12 @@ jobs:
       - name: 驗證候選執行檔與契約
         shell: bash
         run: bash .github/scripts/rc.sh "${{ matrix.target }}"
+      - name: 安裝 Linux 容器靜態連結工具鏈
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-tools
       - name: 核對摘要、產生物料清單並驗證 Linux 容器
         shell: bash
         run: bash .github/scripts/supply.sh
