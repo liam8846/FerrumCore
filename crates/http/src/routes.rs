@@ -11,6 +11,7 @@ use ferrum_health::Health;
 use ferrum_kernel::{ModuleDescriptor, ModuleId};
 use ferrum_runtime::Registry;
 
+use crate::CookieAuthenticator;
 use crate::ServerError;
 use crate::admission::route::{RoutePolicy, fallback};
 use crate::auth::{AuthRequirement, Authenticator};
@@ -74,7 +75,7 @@ pub struct Application {
     pub(crate) observer: Option<Observer>,
     pub(crate) monitors: Vec<Arc<Monitor>>,
     pub(crate) contract: Option<Contract>,
-    pub(crate) authenticator: Option<Arc<dyn Authenticator>>,
+    pub(crate) authenticators: Authenticators,
     pub(crate) metrics: Option<crate::integration::MetricsEndpoint>,
 }
 
@@ -91,7 +92,7 @@ impl Default for Application {
             observer: None,
             monitors: Vec::new(),
             contract: None,
-            authenticator: None,
+            authenticators: Authenticators::default(),
             metrics: None,
         }
     }
@@ -119,12 +120,35 @@ impl Application {
         Ok(self)
     }
 
-    /// 安裝請求身分驗證器。禁止重複安裝；凡登錄受保護端點時皆必須具備此元件。
-    pub fn authenticator(mut self, auth: impl Authenticator) -> Result<Self, ServerError> {
-        if self.authenticator.is_some() {
+    /// 註冊受管理 Cookie 的驗證器。每個應用只允許一個。
+    ///
+    /// ```
+    /// # fn main() -> Result<(), ferrum_http::ServerError> {
+    /// use ferrum_http::{Application, ClientInfo, CookieValue, Principal};
+    /// let app = Application::default().cookie_authenticator(|_value: CookieValue, _client: ClientInfo| async {
+    ///     Principal::new("example-user", [])
+    /// })?;
+    /// assert_eq!(app.module_count(), 0);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn cookie_authenticator(
+        mut self,
+        auth: impl CookieAuthenticator,
+    ) -> Result<Self, ServerError> {
+        if self.authenticators.cookie.is_some() {
             return Err(ServerError::InvalidRoute);
         }
-        self.authenticator = Some(Arc::new(auth));
+        self.authenticators.cookie = Some(Arc::new(auth));
+        Ok(self)
+    }
+
+    /// 安裝請求身分驗證器。禁止重複安裝；凡登錄受保護端點時皆必須具備此元件。
+    pub fn authenticator(mut self, auth: impl Authenticator) -> Result<Self, ServerError> {
+        if self.authenticators.headers.is_some() {
+            return Err(ServerError::InvalidRoute);
+        }
+        self.authenticators.headers = Some(Arc::new(auth));
         Ok(self)
     }
 
@@ -181,6 +205,12 @@ impl Application {
     }
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct Authenticators {
+    pub(crate) headers: Option<Arc<dyn Authenticator>>,
+    pub(crate) cookie: Option<Arc<dyn CookieAuthenticator>>,
+}
+
 pub(crate) struct Routes {
     pub(crate) settings: Settings,
     pub(crate) router: Router,
@@ -201,9 +231,9 @@ impl Routes {
         endpoints: &BTreeMap<ModuleId, Vec<Endpoint>>,
         validators: &BTreeMap<ModuleId, ConfigValidator>,
         contract: Option<&Contract>,
-        authenticator: Option<&Arc<dyn Authenticator>>,
+        authenticators: &Authenticators,
     ) -> Result<Self, ServerError> {
-        check_auth_coverage(endpoints, authenticator.is_some())?;
+        check_auth_coverage(endpoints, authenticators.headers.is_some())?;
         validate_enabled_modules(&settings, validators)?;
         let active: Vec<_> = settings
             .enabled()
@@ -214,6 +244,7 @@ impl Routes {
             })
             .flatten()
             .collect();
+        check_cookie_coverage(endpoints, &settings, authenticators)?;
         let active_refs: Vec<_> = active.iter().map(|(_, ep)| *ep).collect();
         let document = contract.map(|render| render(&active_refs)).transpose()?;
         if document
@@ -226,7 +257,7 @@ impl Routes {
             health_routes(health, &settings),
             &active,
             &settings,
-            authenticator,
+            authenticators,
         );
         let limit = settings.max_request_bytes();
         let router = router
@@ -248,12 +279,37 @@ pub(crate) fn check_auth_coverage(
     has_authenticator: bool,
 ) -> Result<(), ServerError> {
     if !has_authenticator
-        && endpoints
-            .values()
-            .flatten()
-            .any(|ep| ep.auth() != AuthRequirement::Public)
+        && endpoints.values().flatten().any(|ep| {
+            ep.auth() != AuthRequirement::Public
+                && ep
+                    .cookie_policy()
+                    .and_then(crate::CookiePolicy::credential)
+                    .is_none()
+        })
     {
         return Err(ServerError::InvalidRoute);
+    }
+    Ok(())
+}
+
+pub(crate) fn check_cookie_coverage(
+    endpoints: &BTreeMap<ModuleId, Vec<Endpoint>>,
+    settings: &Settings,
+    authenticators: &Authenticators,
+) -> Result<(), ServerError> {
+    for endpoint in settings
+        .enabled()
+        .filter_map(|id| endpoints.get(id))
+        .flatten()
+    {
+        if let Some(policy) = endpoint.cookie_policy()
+            && (!settings.cookies_enabled()
+                || (policy.credential().is_some()
+                    && (endpoint.auth() == AuthRequirement::Public
+                        || authenticators.cookie.is_none())))
+        {
+            return Err(ServerError::InvalidRoute);
+        }
     }
     Ok(())
 }
@@ -285,7 +341,7 @@ fn mount_active_routes(
     mut router: Router,
     active: &[(ModuleId, &Endpoint)],
     settings: &Settings,
-    authenticator: Option<&Arc<dyn Authenticator>>,
+    authenticators: &Authenticators,
 ) -> Router {
     let module_configs = collect_module_configs(settings);
     let default_req = settings.max_request_bytes();
@@ -297,12 +353,14 @@ fn mount_active_routes(
         let policy = RoutePolicy {
             name: endpoint.id(),
             auth: endpoint.auth(),
+            cookies: endpoint.cookie_policy().cloned().map(Arc::new),
+            same_site: settings.cookie_same_site(),
             request_limit: req_limit,
             response_limit: resp_limit,
             default_status: endpoint.success_status(),
             module_config: module_configs.get(module_id).cloned(),
         };
-        let bound = policy.bind(endpoint.contract_router(), authenticator.cloned());
+        let bound = policy.bind(endpoint.contract_router(), authenticators.clone());
         let method_router = grouped
             .remove(endpoint.path())
             .map_or(bound.clone(), |existing| existing.merge(bound));
@@ -325,13 +383,15 @@ fn health_routes(health: &HealthState, settings: &Settings) -> Router {
         let policy = RoutePolicy {
             name,
             auth: AuthRequirement::Public,
+            cookies: None,
+            same_site: settings.cookie_same_site(),
             request_limit: settings.max_request_bytes(),
             response_limit: settings.max_response_bytes(),
             default_status: SuccessStatus::Ok,
             module_config: None,
         };
         let handler = get(move || async move { probe(&state, name) });
-        router = router.route(path, policy.bind(handler, None));
+        router = router.route(path, policy.bind(handler, Authenticators::default()));
     }
     router
 }

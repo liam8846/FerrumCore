@@ -140,7 +140,7 @@ async fn run_with_options(
             &application.endpoints,
             &application.validators,
             application.contract.as_ref(),
-            application.authenticator.as_ref(),
+            &application.authenticators,
         )?;
         if options.openapi {
             let document = routes.contract.ok_or(ServerError::Argument)?;

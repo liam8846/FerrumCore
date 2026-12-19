@@ -234,3 +234,96 @@ fn protected_endpoints_emit_bearer_security_scheme_and_401_response()
     );
     Ok(())
 }
+
+#[test]
+fn cookie_session_contract_matches_active_operation_policies()
+-> Result<(), Box<dyn std::error::Error>> {
+    use ferrum_http::{CookieName, CookiePolicy};
+    let session = CookieName::new("__Host-session").map_err(|_| "Session 名稱無效")?;
+    let refresh = CookieName::new("__Host-refresh").map_err(|_| "Refresh 名稱無效")?;
+    let account = Endpoint::public_get("demo.account", "/api/v1/account", |_| async { Ok(1_u8) })?
+        .require_auth()
+        .with_cookie_policy(CookiePolicy::default().authenticate_with(session.clone()))?;
+    let renew = Endpoint::public_json("demo.refresh", "/api/v1/refresh", |value: u8| Ok(value))?
+        .require_auth()
+        .with_cookie_policy(
+            CookiePolicy::default()
+                .authenticate_with(refresh.clone())
+                .write(refresh),
+        )?;
+    let login = Endpoint::public_json("demo.login", "/api/v1/login", |value: u8| Ok(value))?
+        .with_cookie_policy(CookiePolicy::default().write(session))?;
+    let bearer = Endpoint::public_get("demo.bearer", "/api/v1/bearer", |_| async { Ok(1_u8) })?
+        .require_auth();
+    let mut catalog = Catalog::default();
+    catalog.describe_get::<u8>(&account)?;
+    catalog.describe_get::<u8>(&bearer)?;
+    catalog.describe::<u8, u8>(&renew)?;
+    catalog.describe::<u8, u8>(&login)?;
+    let doc: Value = serde_json::from_str(&catalog.render(&[&account, &renew, &login, &bearer])?)?;
+    assert_eq!(
+        doc.pointer("/components/securitySchemes/cookieAuth___Host-session"),
+        Some(&json!({"type": "apiKey", "in": "cookie", "name": "__Host-session"}))
+    );
+    assert_eq!(
+        doc.pointer("/components/securitySchemes/cookieAuth___Host-refresh/name"),
+        Some(&json!("__Host-refresh"))
+    );
+    assert_eq!(
+        doc.pointer("/paths/~1api~1v1~1account/get/security"),
+        Some(&json!([{"cookieAuth___Host-session": []}]))
+    );
+    assert_eq!(
+        doc.pointer("/paths/~1api~1v1~1refresh/post/security"),
+        Some(&json!([{"cookieAuth___Host-refresh": []}]))
+    );
+    assert_eq!(
+        doc.pointer("/paths/~1api~1v1~1login/post/security"),
+        Some(&json!([]))
+    );
+    assert_eq!(
+        doc.pointer("/paths/~1api~1v1~1bearer/get/security"),
+        Some(&json!([{"bearerAuth": []}]))
+    );
+    assert!(
+        doc.pointer("/paths/~1api~1v1~1account/get/parameters")
+            .is_none()
+    );
+    assert_cookie_write_contract(&doc);
+    let bare: Value = serde_json::from_str(&catalog.render(&[&bearer])?)?;
+    assert!(
+        bare.pointer("/components/securitySchemes/cookieAuth___Host-session")
+            .is_none()
+    );
+    Ok(())
+}
+
+fn assert_cookie_write_contract(doc: &Value) {
+    for path in ["login", "refresh"] {
+        let base = format!("/paths/~1api~1v1~1{path}/post");
+        assert_eq!(
+            doc.pointer(&format!("{base}/parameters/0/name")),
+            Some(&json!("X-CSRF-Protection"))
+        );
+        assert_eq!(
+            doc.pointer(&format!("{base}/parameters/0/required")),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            doc.pointer(&format!("{base}/parameters/0/schema/enum")),
+            Some(&json!(["1"]))
+        );
+        for status in [200, 400, 403] {
+            let headers = format!("{base}/responses/{status}/headers");
+            assert!(doc.pointer(&format!("{headers}/Set-Cookie")).is_some());
+            assert_eq!(
+                doc.pointer(&format!("{headers}/Cache-Control/schema/enum")),
+                Some(&json!(["no-store"]))
+            );
+        }
+        assert!(
+            doc.pointer(&format!("{base}/responses/500/headers/Set-Cookie"))
+                .is_none()
+        );
+    }
+}

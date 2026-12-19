@@ -26,6 +26,7 @@ ferrumcore-kernel.workspace = true
 ferrumcore-observability.workspace = true
 ferrumcore-runtime.workspace = true
 ferrumcore-validation.workspace = true
+secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

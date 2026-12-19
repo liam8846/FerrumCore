@@ -228,7 +228,8 @@ impl Catalog {
         let mut registered = BTreeSet::new();
         let mut models = BTreeMap::new();
         let mut grouped: BTreeMap<&'static str, Vec<(&Binding, &Endpoint)>> = BTreeMap::new();
-        let mut has_auth = false;
+        let mut has_bearer = false;
+        let mut cookies = BTreeSet::new();
         for endpoint in active {
             let entry = self
                 .bindings
@@ -241,8 +242,13 @@ impl Catalog {
             {
                 return Err(ContractError::Mismatch);
             }
-            if entry.auth != AuthRequirement::Public {
-                has_auth = true;
+            if let Some(name) = endpoint
+                .cookie_policy()
+                .and_then(ferrum_http::CookiePolicy::credential)
+            {
+                cookies.insert(name);
+            } else if entry.auth != AuthRequirement::Public {
+                has_bearer = true;
             }
             if !registered.insert((entry.method, entry.path)) {
                 return Err(ContractError::Conflict);
@@ -257,7 +263,7 @@ impl Catalog {
             router = append_path_group(router, group, &mut models)?;
         }
         let document = router.into_openapi();
-        operation::encode(document, path_count, active.len(), has_auth)
+        operation::encode(document, path_count, active.len(), has_bearer, cookies)
     }
 }
 
@@ -275,7 +281,7 @@ fn append_path_group<'a>(
     paths.add_path_operation(
         first_entry.path,
         vec![utoipa_method(first_entry.method)],
-        first_entry.operation.clone(),
+        operation::for_endpoint(&first_entry.operation, first_endpoint)?,
     );
     let mut combined_router = first_endpoint.contract_router();
     for (entry, endpoint) in iter {
@@ -283,7 +289,7 @@ fn append_path_group<'a>(
         paths.add_path_operation(
             entry.path,
             vec![utoipa_method(entry.method)],
-            entry.operation.clone(),
+            operation::for_endpoint(&entry.operation, endpoint)?,
         );
         combined_router = combined_router.merge(endpoint.contract_router());
     }

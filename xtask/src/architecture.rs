@@ -34,6 +34,7 @@ const HTTP_DEPS: &[&str] = &[
     "hyper",
     "hyper-util",
     "notify",
+    "secrecy",
     "serde",
     "serde_json",
     "thiserror",

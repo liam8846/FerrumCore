@@ -21,6 +21,7 @@ fn preview_contains_only_portable_inputs_and_refuses_to_replace_files() -> io::R
     assert!(output.join("config/default.toml").is_file());
     assert!(output.join("modules/example/README.md").is_file());
     assert!(output.join("Cargo.lock").is_file());
+    assert_cookie_defaults(&output)?;
     assert!(!output.join("target").exists());
     assert!(!output.join("config/local.toml").exists());
     let duplicate = export(&root, "minimal", &output).expect_err("不可覆寫");
@@ -74,6 +75,7 @@ fn standard_contains_only_the_necessary_migration_and_offline_inputs() -> io::Re
     ] {
         assert!(output.join(name).is_file(), "{name}");
     }
+    assert_cookie_defaults(&output)?;
     let cache = "crates/db-postgres/.sqlx";
     assert_eq!(
         fs::read_dir(output.join("framework").join(cache))?.count(),
@@ -114,5 +116,19 @@ fn existing_destinations_and_source_directories_are_protected() -> io::Result<()
     assert!(export(&root, "invalid", &root).is_err());
     assert!(export(&root, "minimal", &root).is_err());
     assert!(new_directory(&root, &root.join("templates/minimal/output")).is_err());
+    Ok(())
+}
+
+fn assert_cookie_defaults(output: &Path) -> io::Result<()> {
+    let defaults = fs::read_to_string(output.join("config/default.toml"))?;
+    for value in [
+        "cookies_enabled = false",
+        "cookie_same_site = \"strict\"",
+        "allow_credentials = false",
+    ] {
+        assert!(defaults.lines().any(|line| line == value), "{value}");
+    }
+    assert!(output.join("framework/crates/http/README.md").is_file());
+    assert!(output.join("framework/crates/http/src/cookie.rs").is_file());
     Ok(())
 }

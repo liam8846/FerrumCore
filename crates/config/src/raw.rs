@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::net::{IpNet, normalize_host, normalize_origin, parse_bind};
 use crate::{ConfigError, Issue, Source};
 
+use crate::settings::SameSite;
+
 const MODULE_KEY_LIMIT: usize = 64;
 const MODULE_DEPTH_LIMIT: usize = 4;
 const MODULE_BYTES_LIMIT: usize = 16_384;
@@ -56,6 +58,12 @@ pub(crate) struct HttpFields {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) allowed_origins: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cookies_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cookie_same_site: Option<SameSite>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) allow_credentials: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "u32", range(min = 1024, max = 1_048_576))]
     pub(crate) max_request_bytes: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -79,7 +87,7 @@ pub(crate) struct ModuleFields {
     pub(crate) settings: toml::Table,
 }
 
-pub(crate) const KEYS: [&str; 14] = [
+pub(crate) const KEYS: [&str; 17] = [
     "version",
     "runtime.prepare_timeout",
     "runtime.drain_timeout",
@@ -90,6 +98,9 @@ pub(crate) const KEYS: [&str; 14] = [
     "http.allowed_hosts",
     "http.trusted_proxies",
     "http.allowed_origins",
+    "http.cookies_enabled",
+    "http.cookie_same_site",
+    "http.allow_credentials",
     "http.max_request_bytes",
     "http.max_response_bytes",
     "http.rate_limit_per_sec",
@@ -122,6 +133,9 @@ impl Raw {
             self.http.allowed_hosts.is_some(),
             self.http.trusted_proxies.is_some(),
             self.http.allowed_origins.is_some(),
+            self.http.cookies_enabled.is_some(),
+            self.http.cookie_same_site.is_some(),
+            self.http.allow_credentials.is_some(),
             self.http.max_request_bytes.is_some(),
             self.http.max_response_bytes.is_some(),
             self.http.rate_limit_per_sec.is_some(),

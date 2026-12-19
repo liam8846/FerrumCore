@@ -21,5 +21,8 @@ fn incorrect_route_count_fails_even_when_document_is_valid() {
         utoipa::openapi::Info::new("測試", "1.0"),
         utoipa::openapi::Paths::new(),
     );
-    assert_eq!(encode(doc, 1, 1, false), Err(ContractError::Mismatch));
+    assert_eq!(
+        encode(doc, 1, 1, false, BTreeSet::new()),
+        Err(ContractError::Mismatch)
+    );
 }

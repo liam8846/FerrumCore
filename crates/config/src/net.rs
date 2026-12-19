@@ -15,6 +15,10 @@ pub struct IpNet {
 }
 
 impl IpNet {
+    pub(crate) fn matches_every_address(&self) -> bool {
+        self.prefix == 0
+    }
+
     /// 判斷指定位址是否落於此網段內。
     ///
     /// ```
@@ -171,6 +175,8 @@ pub(crate) fn normalize_origin(value: &str) -> Result<String, ConfigError> {
         return Err(invalid());
     }
     Ok(match port {
+        Some(443) if scheme == "https" => format!("{scheme}://{normalized_host}"),
+        Some(80) if scheme == "http" => format!("{scheme}://{normalized_host}"),
         Some(port) => format!("{scheme}://{normalized_host}:{port}"),
         None => format!("{scheme}://{normalized_host}"),
     })

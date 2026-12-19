@@ -279,6 +279,7 @@ async fn proxy_domain_cors_and_hsts_headers_work_together() {
     let preflight = Request::options(crate::fixtures::PATH)
         .header(header::HOST, "api.example.com")
         .header(header::ORIGIN, "https://app.example.com")
+        .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
         .body(Body::empty())
         .expect("預檢請求");
     let reply = service.gate.respond(preflight, ids(), local()).await;

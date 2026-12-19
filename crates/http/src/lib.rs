@@ -10,6 +10,7 @@
 mod admission;
 mod auth;
 mod context;
+mod cookie;
 mod endpoint;
 mod error;
 #[cfg(test)]
@@ -27,6 +28,7 @@ pub use auth::{
     AsyncAuthenticator, AuthHeaders, AuthRequirement, Authenticator, Principal, authenticator_fn,
 };
 pub use context::{PathParams, QueryParams, Reply, RequestContext, ResponseHeader, SuccessStatus};
+pub use cookie::{CookieAuthenticator, CookieName, CookiePolicy, CookieValue};
 pub use endpoint::{Endpoint, HttpMethod};
 pub use error::{ApiError, ServerError};
 pub use ferrum_config::ModuleConfig;

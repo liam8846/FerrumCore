@@ -174,7 +174,8 @@ pub(crate) fn check_origin(
         .and_then(normalize_request_origin)
         .ok_or(StatusCode::FORBIDDEN)?;
     let scheme = if client.is_https() { "https" } else { "http" };
-    let self_origin = format!("{scheme}://{request_host}");
+    let self_origin = normalize_request_origin(&format!("{scheme}://{request_host}"))
+        .ok_or(StatusCode::FORBIDDEN)?;
     if origin == self_origin && !is_options {
         return Ok(OriginPolicy::SameOrigin);
     }
@@ -205,6 +206,8 @@ fn normalize_request_origin(value: &str) -> Option<String> {
     }
     let (host, port) = split_host_header(authority)?;
     Some(match port {
+        Some(443) if scheme == "https" => format!("{scheme}://{host}"),
+        Some(80) if scheme == "http" => format!("{scheme}://{host}"),
         Some(port) => format!("{scheme}://{host}:{port}"),
         None => format!("{scheme}://{host}"),
     })
@@ -214,24 +217,49 @@ pub(crate) fn apply_cors_headers(
     headers: &mut HeaderMap,
     origin: &str,
     methods: Option<&str>,
+    credentials: bool,
 ) -> bool {
     let Ok(origin_header) = HeaderValue::from_str(origin) else {
         return false;
     };
     headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin_header);
-    headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+    vary(headers, "Origin");
+    if credentials {
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
+            HeaderValue::from_static("true"),
+        );
+    }
     if let Some(methods) = methods
         && let Ok(method_header) = HeaderValue::from_str(methods)
     {
         headers.insert(header::ACCESS_CONTROL_ALLOW_METHODS, method_header);
         headers.insert(
             header::ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static("content-type, accept-language, authorization"),
+            HeaderValue::from_static(if credentials {
+                "content-type, accept-language, authorization, x-csrf-protection"
+            } else {
+                "content-type, accept-language, authorization"
+            }),
         );
+        vary(headers, "Access-Control-Request-Method");
+        vary(headers, "Access-Control-Request-Headers");
         headers.insert(
             header::ACCESS_CONTROL_MAX_AGE,
             HeaderValue::from_static("600"),
         );
     }
     true
+}
+
+pub(crate) fn vary(headers: &mut HeaderMap, field: &'static str) {
+    let present = headers
+        .get_all(header::VARY)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|name| name.trim() == "*" || name.trim().eq_ignore_ascii_case(field));
+    if !present {
+        headers.append(header::VARY, HeaderValue::from_static(field));
+    }
 }

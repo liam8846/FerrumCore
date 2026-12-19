@@ -127,6 +127,10 @@ async fn method_fallback_and_cors_use_the_selected_paths_methods() -> Result<(),
             header::ORIGIN,
             HeaderValue::from_static("https://app.example.com"),
         );
+        request.headers_mut().insert(
+            header::ACCESS_CONTROL_REQUEST_METHOD,
+            HeaderValue::from_static(methods),
+        );
         let response = service.gate.respond(request, ids(), local()).await;
         assert_eq!(response.status(), 204);
         assert_eq!(

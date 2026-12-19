@@ -38,6 +38,29 @@ impl ModuleConfig {
     }
 }
 
+/// 受管理 Cookie 的跨站傳送政策。
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    PartialEq,
+    serde::Deserialize,
+    serde::Serialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum SameSite {
+    /// 僅供同站請求使用。
+    #[default]
+    Strict,
+    /// 允許瀏覽器的跨站頂層安全導覽。
+    Lax,
+    /// 允許跨站傳送，須啟用憑證式 CORS。
+    None,
+}
+
 /// 已驗證、不可變的有效設定。只將模組所需的局部設定傳給模組。
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -50,6 +73,9 @@ pub struct Settings {
     allowed_hosts: Vec<String>,
     trusted_proxies: Vec<IpNet>,
     allowed_origins: Vec<String>,
+    cookies_enabled: bool,
+    cookie_same_site: SameSite,
+    allow_credentials: bool,
     max_request_bytes: usize,
     max_response_bytes: usize,
     rate_limit_per_sec: u32,
@@ -70,6 +96,9 @@ impl PartialEq for Settings {
             && self.allowed_hosts == other.allowed_hosts
             && self.trusted_proxies == other.trusted_proxies
             && self.allowed_origins == other.allowed_origins
+            && self.cookies_enabled == other.cookies_enabled
+            && self.cookie_same_site == other.cookie_same_site
+            && self.allow_credentials == other.allow_credentials
             && self.max_request_bytes == other.max_request_bytes
             && self.max_response_bytes == other.max_response_bytes
             && self.rate_limit_per_sec == other.rate_limit_per_sec
@@ -111,6 +140,16 @@ impl Settings {
         let allowed_hosts = resolve_hosts(http.allowed_hosts)?;
         let trusted_proxies = resolve_proxies(http.trusted_proxies)?;
         let allowed_origins = resolve_origins(http.allowed_origins)?;
+        let cookies_enabled = http.cookies_enabled.unwrap_or_default();
+        let cookie_same_site = http.cookie_same_site.unwrap_or_default();
+        let allow_credentials = http.allow_credentials.unwrap_or_default();
+        validate_cookie_settings(
+            cookies_enabled,
+            cookie_same_site,
+            allow_credentials,
+            &trusted_proxies,
+            &allowed_origins,
+        )?;
         let max_request_bytes = http.max_request_bytes.unwrap_or(16_384) as usize;
         let max_response_bytes = http.max_response_bytes.unwrap_or(65_536) as usize;
         let rate_limit_per_sec = http.rate_limit_per_sec.unwrap_or(128);
@@ -128,6 +167,9 @@ impl Settings {
             allowed_hosts,
             trusted_proxies,
             allowed_origins,
+            cookies_enabled,
+            cookie_same_site,
+            allow_credentials,
             max_request_bytes,
             max_response_bytes,
             rate_limit_per_sec,
@@ -181,6 +223,21 @@ impl Settings {
     /// 允許跨來源存取的 `Origin` 白名單（嚴格禁止萬用字元）。
     pub fn allowed_origins(&self) -> &[String] {
         &self.allowed_origins
+    }
+
+    /// 是否啟用端點的受管理 Cookie 契約。
+    pub fn cookies_enabled(&self) -> bool {
+        self.cookies_enabled
+    }
+
+    /// 取得統一的 Cookie 跨站傳送政策。
+    pub fn cookie_same_site(&self) -> SameSite {
+        self.cookie_same_site
+    }
+
+    /// 是否授權白名單來源發送跨來源憑證。
+    pub fn allow_credentials(&self) -> bool {
+        self.allow_credentials
     }
 
     /// 預設請求本文位元組上限（預設 16 KiB，硬上限 1 MiB）。
@@ -262,6 +319,38 @@ impl Settings {
     }
 }
 
+fn validate_cookie_settings(
+    enabled: bool,
+    same_site: SameSite,
+    credentials: bool,
+    proxies: &[IpNet],
+    origins: &[String],
+) -> Result<(), ConfigError> {
+    if enabled && (proxies.is_empty() || proxies.iter().any(IpNet::matches_every_address)) {
+        return Err(ConfigError::new(
+            "http.trusted_proxies",
+            Issue::InvalidValue,
+        ));
+    }
+    if credentials
+        && (!enabled
+            || origins.is_empty()
+            || origins.iter().any(|origin| !origin.starts_with("https://")))
+    {
+        return Err(ConfigError::new(
+            "http.allow_credentials",
+            Issue::InvalidValue,
+        ));
+    }
+    if same_site == SameSite::None && !credentials {
+        return Err(ConfigError::new(
+            "http.cookie_same_site",
+            Issue::InvalidValue,
+        ));
+    }
+    Ok(())
+}
+
 fn diff_restart(old: &Settings, next: &Settings) -> Vec<&'static str> {
     let mut restart = Vec::new();
     if old.bind != next.bind {
@@ -272,6 +361,12 @@ fn diff_restart(old: &Settings, next: &Settings) -> Vec<&'static str> {
     }
     if old.max_in_flight != next.max_in_flight {
         restart.push("runtime.max_in_flight");
+    }
+    if old.cookies_enabled != next.cookies_enabled {
+        restart.push("http.cookies_enabled");
+    }
+    if old.cookie_same_site != next.cookie_same_site {
+        restart.push("http.cookie_same_site");
     }
     restart
 }
@@ -307,6 +402,9 @@ fn diff_dynamic(old: &Settings, next: &Settings) -> Vec<&'static str> {
     }
     if old.rate_limit_burst != next.rate_limit_burst {
         dynamic.push("http.rate_limit_burst");
+    }
+    if old.allow_credentials != next.allow_credentials {
+        dynamic.push("http.allow_credentials");
     }
     dynamic
 }

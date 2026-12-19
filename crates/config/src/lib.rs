@@ -21,4 +21,4 @@ mod settings;
 pub use error::{ConfigError, Issue};
 pub use loader::{Loader, Source};
 pub use net::IpNet;
-pub use settings::{Changes, ModuleConfig, Settings, schema};
+pub use settings::{Changes, ModuleConfig, SameSite, Settings, schema};
