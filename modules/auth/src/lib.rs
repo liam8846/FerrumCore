@@ -11,7 +11,7 @@ mod error;
 #[cfg(feature = "http")]
 mod http;
 #[cfg(feature = "http")]
-pub use http::SessionHttp;
+pub use http::{SessionHttp, SessionStats};
 mod login;
 #[cfg(test)]
 mod memory;
@@ -47,7 +47,7 @@ pub fn descriptor() -> Result<ModuleDescriptor, KernelError> {
 #[cfg(feature = "postgres")]
 mod postgres;
 #[cfg(feature = "postgres")]
-pub use postgres::{OperationId, Permission, PostgresStore};
+pub use postgres::{CleanupStats, OperationId, Permission, PostgresStore};
 
 /// 建立依版本排序的認證遷移。任一修訂不合法時整份計畫失敗。
 ///

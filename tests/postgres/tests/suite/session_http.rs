@@ -26,6 +26,7 @@ const SAFE: &str =
 struct Server {
     child: Child,
     port: u16,
+    metrics: std::net::SocketAddr,
     log: PathBuf,
 }
 
@@ -51,7 +52,7 @@ fn binary() -> Result<PathBuf> {
             "-p",
             "ferrumcore-server",
             "--features",
-            "auth,openapi",
+            "auth,openapi,metrics",
         ])
         .status()?;
     if !status.success() {
@@ -68,7 +69,7 @@ async fn start(fixture: &Fixture<'_>) -> Result<Server> {
     let work = dir.join("http");
     fs::create_dir_all(work.join("config"))?;
     let settings = format!(
-        "version=1\n[http]\ncookies_enabled=true\ntrusted_proxies=['127.0.0.1/32']\n[modules.auth]\nenabled=true\nconcurrency=2\nblocked_sha256=['{}']\n",
+        "version=1\n[http]\ncookies_enabled=true\nmax_response_bytes=4333\ntrusted_proxies=['127.0.0.1/32']\n[modules.auth]\nenabled=true\nconcurrency=2\nblocked_sha256=['{}']\n",
         "1".repeat(64)
     );
     fs::write(work.join("config/default.toml"), settings)?;
@@ -76,6 +77,7 @@ async fn start(fixture: &Fixture<'_>) -> Result<Server> {
     let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
         .local_addr()?
         .port();
+    let metrics = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?;
     let mut command = Command::new(program);
     command.current_dir(work).env_clear();
     if let Some(root) = std::env::var_os("SystemRoot") {
@@ -84,6 +86,8 @@ async fn start(fixture: &Fixture<'_>) -> Result<Server> {
     let child = command
         .args(["--port", &port.to_string()])
         .env("FERRUM_POSTGRES", "required")
+        .env("FERRUM_METRICS", "http")
+        .env("FERRUM_METRICS_BIND", metrics.to_string())
         .env("FERRUM_DB_PORT", fixture.cluster.port.to_string())
         .env("FERRUM_DB_NAME", &fixture.name)
         .env("FERRUM_DB_CA_FILE", dir.join("ca.crt"))
@@ -91,7 +95,12 @@ async fn start(fixture: &Fixture<'_>) -> Result<Server> {
         .stderr(fs::File::create(&log)?)
         .stdout(Stdio::null())
         .spawn()?;
-    let mut server = Server { child, port, log };
+    let mut server = Server {
+        child,
+        port,
+        log,
+        metrics,
+    };
     for _ in 0..100 {
         if let Some(status) = server.child.try_wait()? {
             let events = fs::read_to_string(&server.log)?;
@@ -212,6 +221,17 @@ impl Server {
         })
     }
 
+    async fn statistics(&self) -> Result<String> {
+        let mut stream = TcpStream::connect(self.metrics).await?;
+        stream
+            .write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await?;
+        let mut raw = String::new();
+        stream.take(32768).read_to_string(&mut raw).await?;
+        assert!(raw.starts_with("HTTP/1.1 200"));
+        Ok(raw)
+    }
+
     async fn sign_in(&self) -> Result<Response> {
         let body = format!(r#"{{"username":"test.identity","password":"{INPUT}"}}"#);
         self.request("login", "", SAFE, &body).await
@@ -327,6 +347,39 @@ async fn boundary(server: &Server) -> Result {
 }
 
 async fn permissions(server: &Server, store: &PostgresStore<'_>, owner: AccountVersion) -> Result {
+    let maximum = (0..64)
+        .map(|n| format!("s{n:063}").parse())
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    store
+        .replace_permissions(owner, &maximum, deadline().into_std())
+        .await?;
+    let updated = store
+        .credentials(&"test.identity".parse()?, deadline().into_std())
+        .await?
+        .ok_or("缺少更新後的帳號")?
+        .version;
+    let input = format!(r#"{{"username":"test.identity","password":"{INPUT}"}}"#);
+    let signed = server
+        .request(
+            "login",
+            "",
+            &format!("{SAFE}X-Forwarded-For: 192.0.2.8\r\n"),
+            &input,
+        )
+        .await?;
+    let identity = server.session("me", signed.credential()?).await?;
+    identity.expect_status(200);
+    for scope in &maximum {
+        assert!(identity.body.contains(scope.as_str()));
+    }
+    permissions_after_maximum(server, store, updated).await
+}
+
+async fn permissions_after_maximum(
+    server: &Server,
+    store: &PostgresStore<'_>,
+    owner: AccountVersion,
+) -> Result {
     let before = server.sign_in().await?;
     let key = before.credential()?;
     let mut scopes = vec!["report.read".parse()?];
@@ -358,11 +411,33 @@ async fn permissions(server: &Server, store: &PostgresStore<'_>, owner: AccountV
     Ok(())
 }
 
+fn metric(raw: &str, name: &str) -> Result<u64> {
+    let value = raw
+        .lines()
+        .find_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
+        .ok_or("缺少監控指標")?;
+    Ok(value.parse()?)
+}
+
+async fn check_outage_metrics(server: &Server, key: &str) -> Result {
+    let deferred = server.statistics().await?;
+    assert!(metric(&deferred, "ferrum_auth_cleanup_deferred_total")? > 0);
+    assert!(metric(&deferred, "ferrum_auth_login_per_ip_total")? > 0);
+    assert!(metric(&deferred, "ferrum_http_rate_limit_sources")? > 0);
+    assert_eq!(metric(&deferred, "ferrum_auth_cleanup_failures_total")?, 0);
+    for secret in [key, INPUT, "192.0.2.", "test.identity", "__Host-session"] {
+        assert!(!deferred.contains(secret));
+    }
+    Ok(())
+}
+
 async fn recover(fixture: &Fixture<'_>, server: &Server) -> Result {
     let mut admin = fixture.admin().await?;
     let session = server.sign_in().await?;
     let key = session.credential()?;
     server.session("me", key).await?.expect_status(200);
+    let initial = server.statistics().await?;
+    assert!(metric(&initial, "ferrum_auth_login_per_ip_total")? > 0);
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "REVOKE CONNECT ON DATABASE {} FROM ferrum_service",
         fixture.name
@@ -372,6 +447,7 @@ async fn recover(fixture: &Fixture<'_>, server: &Server) -> Result {
     sqlx::query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=current_database() AND usename='ferrum_service'")
         .execute(&mut admin).await?;
     sleep(Duration::from_secs(4)).await;
+    check_outage_metrics(server, key).await?;
     server.session("me", key).await?.expect_status(503);
     sqlx::query("INSERT INTO ferrum_auth.operations(id,expires) VALUES ($1,now())")
         .bind([0_u8; 16].as_slice())
@@ -393,6 +469,15 @@ async fn recover(fixture: &Fixture<'_>, server: &Server) -> Result {
         sleep(Duration::from_millis(200)).await;
     }
     server.session("me", key).await?.expect_status(200);
+    let restored = server.statistics().await?;
+    assert!(metric(&restored, "ferrum_auth_cleanup_deleted_total")? > 0);
+    assert!(
+        metric(
+            &restored,
+            "ferrum_auth_cleanup_last_success_timestamp_seconds"
+        )? > 0
+    );
+    assert_eq!(metric(&restored, "ferrum_auth_cleanup_backoff_seconds")?, 0);
     sqlx::query("INSERT INTO ferrum_auth.permissions(account_id,permission) SELECT id,'legacy.extra' FROM ferrum_auth.accounts")
         .execute(&mut admin).await?;
     server.session("me", key).await?.expect_status(401);

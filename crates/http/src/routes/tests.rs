@@ -23,6 +23,32 @@ use crate::ApiError;
 use crate::fixtures::{ENABLED, PATH, descriptor, ids, json, local, post, start};
 use crate::service::Service;
 
+#[tokio::test]
+async fn response_floor_rejects_start_and_reload_without_replacing_live_routes()
+-> Result<(), ServerError> {
+    let app = || {
+        Application::default().register(
+            descriptor(),
+            [route("demo.echo", PATH)?.with_min_response_bytes(4333)?],
+        )
+    };
+    let settings = |limit| {
+        crate::fixtures::settings(&format!("[http]\nmax_response_bytes={limit}\n{ENABLED}"))
+    };
+    assert!(Service::start(app()?, settings(4332)).await.is_err());
+    let mut service = Service::start(app()?, settings(4333)).await?;
+    assert!(service.reload(settings(1024)).await.is_err());
+    assert_eq!(
+        service
+            .gate
+            .respond(post("1"), ids(), local())
+            .await
+            .status(),
+        200
+    );
+    Ok(())
+}
+
 fn route(name: &'static str, path: &'static str) -> Result<Endpoint, ServerError> {
     Endpoint::public_json(name, path, |n: u16| Ok(n))
 }

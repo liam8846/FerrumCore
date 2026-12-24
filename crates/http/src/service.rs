@@ -14,8 +14,8 @@ use crate::endpoint::Endpoint;
 use crate::integration::{Contract, Monitor};
 use crate::routes::Authenticators;
 use crate::routes::{
-    Application, ConfigValidator, HealthState, Routes, check_auth_coverage, check_cookie_coverage,
-    validate_enabled_modules,
+    Application, ConfigValidator, HealthState, Routes, check_auth_coverage,
+    check_endpoint_coverage, validate_enabled_modules,
 };
 
 #[cfg(test)]
@@ -58,7 +58,7 @@ pub(crate) fn check(application: &Application, settings: &Settings) -> Result<()
         &application.endpoints,
         application.authenticators.headers.is_some(),
     )?;
-    check_cookie_coverage(
+    check_endpoint_coverage(
         &application.endpoints,
         settings,
         &application.authenticators,

@@ -25,8 +25,33 @@ struct Options {
 struct State {
     database: Option<Arc<Database>>,
     passwords: Argon2id,
-    limit: LoginLimit,
+    stats: Arc<SessionStats>,
     name: CookieName,
+}
+
+/// 單一服務的認證統計，僅在啟用後建立登入來源桶。
+#[derive(Default)]
+pub struct SessionStats {
+    login: std::sync::OnceLock<LoginLimit>,
+    cleanup: crate::CleanupStats,
+    busy: std::sync::atomic::AtomicU64,
+}
+
+impl SessionStats {
+    /// 取得登入限流統計，啟用前或尚未接受登入時為空。
+    pub fn login(&self) -> Option<&ferrum_http::RateLimitStats> {
+        self.login.get().map(LoginLimit::stats)
+    }
+
+    /// 取得背景清理統計。
+    pub fn cleanup(&self) -> &crate::CleanupStats {
+        &self.cleanup
+    }
+
+    /// 密碼驗證工作容量不足的總次數。
+    pub fn verification_busy(&self) -> u64 {
+        self.busy.load(std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 /// 選配的 PostgreSQL 工作階段端點，只有啟用認證模組才初始化。
@@ -44,8 +69,21 @@ impl SessionHttp {
         app: Application,
         database: Option<Arc<Database>>,
     ) -> Result<Application, ServerError> {
+        Self::attach_observed(app, database, Arc::default())
+    }
+
+    /// 使用呼叫者保留的統計組裝認證端點。設定檢查與 attach 相同。
+    ///
+    /// ```
+    /// assert!(ferrum_module_auth::SessionHttp::attach_observed(Default::default(),None,Default::default()).is_ok());
+    /// ```
+    pub fn attach_observed(
+        app: Application,
+        database: Option<Arc<Database>>,
+        stats: Arc<SessionStats>,
+    ) -> Result<Application, ServerError> {
         app.configure(move |app, settings, document| {
-            install(app, settings, database, document, |_| Ok(()))
+            install(app, settings, database, document, stats, |_| Ok(()))
         })
     }
 
@@ -59,10 +97,25 @@ impl SessionHttp {
     pub fn attach_openapi(
         app: Application,
         database: Option<Arc<Database>>,
+        catalog: ferrum_openapi::Catalog,
+    ) -> Result<Application, ServerError> {
+        Self::attach_openapi_observed(app, database, catalog, Arc::default())
+    }
+
+    /// 組裝端點與契約並共用服務統計。重複契約或驗證器會拒絕啟動。
+    ///
+    /// ```
+    /// assert!(ferrum_module_auth::SessionHttp::attach_openapi_observed(Default::default(),None,Default::default(),Default::default()).is_ok());
+    /// ```
+    #[cfg(feature = "openapi")]
+    pub fn attach_openapi_observed(
+        app: Application,
+        database: Option<Arc<Database>>,
         mut catalog: ferrum_openapi::Catalog,
+        stats: Arc<SessionStats>,
     ) -> Result<Application, ServerError> {
         app.configure(move |app, settings, document| {
-            let app = install(app, settings, database, document, |routes| {
+            let app = install(app, settings, database, document, stats, |routes| {
                 endpoints::describe(&mut catalog, routes)
             })?;
             catalog.attach(app)
@@ -75,6 +128,7 @@ fn install(
     settings: &Settings,
     database: Option<Arc<Database>>,
     document: bool,
+    stats: Arc<SessionStats>,
     describe: impl FnOnce(&[Endpoint; 5]) -> Result<(), ServerError>,
 ) -> Result<Application, ServerError> {
     let module = crate::descriptor()?;
@@ -96,11 +150,15 @@ fn install(
         Argon2id::new(options.concurrency, blocked).map_err(|_| ServerError::Dependency)?;
     if !document {
         let db = database.clone().ok_or(ServerError::Dependency)?;
+        let observer = stats.clone();
         app = app.maintenance(move |mut stop| async move {
             PostgresStore::new(&db)
-                .run_cleanup(async move {
-                    let _ = stop.changed().await;
-                })
+                .run_observed(
+                    async move {
+                        let _ = stop.changed().await;
+                    },
+                    &observer.cleanup,
+                )
                 .await
                 .map_err(|_| ServerError::Dependency)
         })?;
@@ -108,7 +166,7 @@ fn install(
     let state = Arc::new(State {
         database,
         passwords,
-        limit: LoginLimit::default(),
+        stats,
         name: CookieName::new("__Host-session").map_err(|_| ServerError::InvalidRoute)?,
     });
     let routes = endpoints::build(&state)?;

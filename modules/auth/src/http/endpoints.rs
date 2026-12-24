@@ -44,6 +44,9 @@ struct Identity {
     scopes: Vec<String>,
 }
 
+const IDENTITY_BYTES: usize =
+    r#"{"subject":"","scopes":[]}"#.len() + 20 + ferrum_kernel::MAX_PRINCIPAL_SCOPES * (64 + 3) - 1;
+
 #[derive(Clone, Copy)]
 enum Action {
     Renew,
@@ -73,6 +76,7 @@ pub(super) fn build(state: &Arc<State>) -> Result<[Endpoint; 5], ServerError> {
             }))
         },
     )?
+    .with_min_response_bytes(IDENTITY_BYTES)?
     .require_auth()
     .with_cookie_policy(CookiePolicy::default().authenticate_with(state.name.clone()))?;
     Ok([
@@ -141,12 +145,22 @@ fn mutation_deadline(parent: Instant) -> Instant {
     parent.checked_sub(reserve).unwrap_or(parent)
 }
 
+async fn pace_denial(start: tokio::time::Instant, deadline: Instant) {
+    let target = (start + Duration::from_millis(50)).min(deadline.into());
+    tokio::time::sleep_until(target).await;
+}
+
 async fn sign_in(
     state: Arc<State>,
     ctx: RequestContext,
     input: LoginInput,
 ) -> Result<Reply<SessionResult>, ApiError> {
-    state.limit.admit(ctx.client())?;
+    let start = tokio::time::Instant::now();
+    state
+        .stats
+        .login
+        .get_or_init(Default::default)
+        .admit(ctx.client())?;
     let name = input.username.parse().map_err(failure)?;
     let password = Password::try_from(input.password).map_err(failure)?;
     let deadline = ctx.lifetime().deadline();
@@ -163,6 +177,15 @@ async fn sign_in(
         mutation_deadline(deadline),
     )
     .await;
+    if matches!(result, Err(AuthError::Busy)) {
+        state
+            .stats
+            .busy
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    if matches!(result, Err(AuthError::Denied)) {
+        pace_denial(start, mutation_deadline(deadline)).await;
+    }
     let session = confirmed(&store, op, deadline, result, &value).await?;
     issue(&state, value, session)
 }

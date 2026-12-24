@@ -20,6 +20,32 @@ proptest! {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn fatal_cleanup_errors_stop_and_preserve_the_cause() {
+    for error in [AuthError::Configuration, AuthError::ResultUnknown] {
+        let stats = CleanupStats::default();
+        assert_eq!(
+            schedule_cleanup(std::future::pending(), &stats, || std::future::ready(Err(
+                error
+            )))
+            .await,
+            Err(error)
+        );
+        assert_eq!(
+            (stats.runs(), stats.failures(), stats.deferred()),
+            (1, 1, 0)
+        );
+        assert_eq!(
+            stats.unknown(),
+            u64::from(error == AuthError::ResultUnknown)
+        );
+        assert_eq!(
+            stats.configuration(),
+            u64::from(error == AuthError::Configuration)
+        );
+    }
+}
+
 #[test]
 fn cleanup_never_resubmits_a_possible_write() {
     for error in [AuthError::ResultUnknown, AuthError::Unavailable] {
@@ -39,15 +65,27 @@ fn cleanup_never_resubmits_a_possible_write() {
 async fn cleanup_backoff_is_capped_resets_and_stops_during_wait() -> Result<(), AuthError> {
     let start = tokio::time::Instant::now();
     let mut attempts = Vec::new();
-    schedule_cleanup(tokio::time::sleep(Duration::from_secs(95)), || {
+    let stats = CleanupStats::default();
+    schedule_cleanup(tokio::time::sleep(Duration::from_secs(95)), &stats, || {
         attempts.push(start.elapsed().as_secs());
         std::future::ready(Ok(if attempts.len() == 7 {
-            Cleanup::Completed
+            Cleanup::Completed(12)
         } else {
             Cleanup::Deferred
         }))
     })
     .await?;
+    assert_eq!(
+        (
+            stats.runs(),
+            stats.deferred(),
+            stats.deleted(),
+            stats.failures(),
+            stats.backoff()
+        ),
+        (9, 8, 12, 0, 4)
+    );
+    assert!(stats.last_success() > 0);
     assert_eq!(attempts, [1, 3, 7, 15, 31, 61, 91, 92, 94]);
     Ok(())
 }

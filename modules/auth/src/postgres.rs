@@ -8,6 +8,8 @@ use sqlx::PgConnection;
 use crate::{AccountId, AccountVersion, AuthError, login::check};
 
 mod accounts;
+mod cleanup;
+pub use cleanup::CleanupStats;
 mod sessions;
 #[cfg(test)]
 mod tests;
@@ -165,7 +167,15 @@ impl<'a> PostgresStore<'a> {
     /// # }
     /// ```
     pub async fn run_cleanup(&self, shutdown: impl Future<Output = ()>) -> Result<(), AuthError> {
-        schedule_cleanup(shutdown, || async {
+        self.run_observed(shutdown, &CleanupStats::default()).await
+    }
+
+    pub(crate) async fn run_observed(
+        &self,
+        shutdown: impl Future<Output = ()>,
+        stats: &CleanupStats,
+    ) -> Result<(), AuthError> {
+        schedule_cleanup(shutdown, stats, || async {
             let mut started = false;
             let deadline = self.db.operation_deadline().into_std();
             let result = self.cleanup_once(deadline, &mut started).await;
@@ -188,40 +198,52 @@ impl<'a> PostgresStore<'a> {
     }
 
     async fn cleanup_once(&self, deadline: Instant, started: &mut bool) -> Result<u64, AuthError> {
-        self.transaction(deadline, async |conn| {
-            let now = clock(conn).await?;
-            *started = true;
-            let sessions = sqlx::query!(
-                "DELETE FROM ferrum_auth.sessions WHERE id IN
+        check(deadline)?;
+        self.db
+            .try_transaction(Isolation::ReadCommitted, deadline.into(), async |conn| {
+                let now = clock_raw(conn).await?;
+                *started = true;
+                let sessions = sqlx::query!(
+                    "DELETE FROM ferrum_auth.sessions WHERE id IN
                 (SELECT id FROM ferrum_auth.sessions WHERE cleanup_at <= $1
                  ORDER BY cleanup_at,id LIMIT 128 FOR UPDATE SKIP LOCKED)",
-                now
-            )
-            .execute(&mut *conn)
-            .await
-            .map_err(query)?;
-            let operations = sqlx::query!(
-                "DELETE FROM ferrum_auth.operations WHERE id IN
+                    now
+                )
+                .execute(&mut *conn)
+                .await
+                .map_err(PostgresError::from)?;
+                let operations = sqlx::query!(
+                    "DELETE FROM ferrum_auth.operations WHERE id IN
                 (SELECT id FROM ferrum_auth.operations WHERE expires <= statement_timestamp()
                  ORDER BY expires,id LIMIT 128)"
-            )
-            .execute(conn)
+                )
+                .execute(conn)
+                .await
+                .map_err(PostgresError::from)?;
+                Ok::<_, PostgresError>(sessions.rows_affected() + operations.rows_affected())
+            })
             .await
-            .map_err(query)?;
-            Ok(sessions.rows_affected() + operations.rows_affected())
-        })
-        .await
+            .map_err(|error| match error {
+                TransactionError::Database(e)
+                    if !*started && e.metadata().category() == ErrorCategory::Forbidden =>
+                {
+                    AuthError::Unavailable
+                }
+                TransactionError::Database(e) | TransactionError::Application(e) => {
+                    cleanup::classify(e)
+                }
+            })
     }
 }
 
 enum Cleanup {
-    Completed,
+    Completed(u64),
     Deferred,
 }
 
 fn cleanup_outcome(started: bool, result: Result<u64, AuthError>) -> Result<Cleanup, AuthError> {
     match result {
-        Ok(_) => Ok(Cleanup::Completed),
+        Ok(count) => Ok(Cleanup::Completed(count)),
         Err(AuthError::Unavailable | AuthError::ResultUnknown) if !started => Ok(Cleanup::Deferred),
         Err(error) => Err(error),
     }
@@ -229,15 +251,28 @@ fn cleanup_outcome(started: bool, result: Result<u64, AuthError>) -> Result<Clea
 
 async fn schedule_cleanup<F: Future<Output = Result<Cleanup, AuthError>>>(
     shutdown: impl Future<Output = ()>,
+    stats: &CleanupStats,
     mut batch: impl FnMut() -> F,
 ) -> Result<(), AuthError> {
     let mut shutdown = std::pin::pin!(shutdown);
     let interval = Duration::from_secs(1);
     let mut delay = interval;
     while tokio::time::timeout(delay, &mut shutdown).await.is_err() {
-        delay = match batch().await? {
-            Cleanup::Completed => interval,
-            Cleanup::Deferred => (delay * 2).min(Duration::from_secs(30)),
+        stats.start();
+        delay = match batch().await {
+            Ok(Cleanup::Completed(count)) => {
+                stats.success(count);
+                interval
+            }
+            Ok(Cleanup::Deferred) => {
+                let next = (delay * 2).min(Duration::from_secs(30));
+                stats.defer(next);
+                next
+            }
+            Err(error) => {
+                stats.fail(error);
+                return Err(error);
+            }
         };
     }
     Ok(())
@@ -264,12 +299,16 @@ fn query(error: sqlx::Error) -> AuthError {
 }
 
 async fn clock(conn: &mut PgConnection) -> Result<i64, AuthError> {
+    clock_raw(conn).await.map_err(database)
+}
+
+async fn clock_raw(conn: &mut PgConnection) -> Result<i64, PostgresError> {
     sqlx::query_scalar!(
         r#"SELECT (extract(epoch FROM clock_timestamp())*1000000)::bigint AS "now!""#
     )
     .fetch_one(conn)
     .await
-    .map_err(query)
+    .map_err(PostgresError::from)
 }
 
 fn time(micros: i64) -> Result<SystemTime, AuthError> {

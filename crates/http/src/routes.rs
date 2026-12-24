@@ -250,7 +250,7 @@ impl Routes {
             })
             .flatten()
             .collect();
-        check_cookie_coverage(endpoints, &settings, authenticators)?;
+        check_endpoint_coverage(endpoints, &settings, authenticators)?;
         let active_refs: Vec<_> = active.iter().map(|(_, ep)| *ep).collect();
         let document = contract.map(|render| render(&active_refs)).transpose()?;
         if document
@@ -298,7 +298,7 @@ pub(crate) fn check_auth_coverage(
     Ok(())
 }
 
-pub(crate) fn check_cookie_coverage(
+pub(crate) fn check_endpoint_coverage(
     endpoints: &BTreeMap<ModuleId, Vec<Endpoint>>,
     settings: &Settings,
     authenticators: &Authenticators,
@@ -308,6 +308,13 @@ pub(crate) fn check_cookie_coverage(
         .filter_map(|id| endpoints.get(id))
         .flatten()
     {
+        if endpoint
+            .max_response_bytes()
+            .unwrap_or(settings.max_response_bytes())
+            < endpoint.min_response_bytes
+        {
+            return Err(ServerError::InvalidRoute);
+        }
         if let Some(policy) = endpoint.cookie_policy()
             && (!settings.cookies_enabled()
                 || (policy.credential().is_some()

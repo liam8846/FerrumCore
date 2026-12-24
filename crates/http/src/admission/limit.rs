@@ -256,6 +256,15 @@ impl Default for LoginLimit {
 }
 
 impl LoginLimit {
+    /// 讀取此登入限制器的固定統計，不含來源或帳號。
+    ///
+    /// ```
+    /// assert_eq!(ferrum_http::LoginLimit::default().stats().sources(), 0);
+    /// ```
+    pub fn stats(&self) -> &RateLimitStats {
+        &self.stats
+    }
+
     /// 僅接受框架解析的可信來源。超額回傳 429，無法記帳時回傳 503。
     ///
     /// ```

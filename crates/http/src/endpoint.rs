@@ -135,6 +135,7 @@ pub struct Endpoint {
     handler: MethodRouter,
     types: (TypeId, TypeId),
     max_request_bytes: Option<usize>,
+    pub(crate) min_response_bytes: usize,
     max_response_bytes: Option<usize>,
     success_status: SuccessStatus,
     auth: AuthRequirement,
@@ -429,6 +430,7 @@ impl Endpoint {
             handler,
             types,
             max_request_bytes: None,
+            min_response_bytes: 0,
             max_response_bytes: None,
             success_status: SuccessStatus::Ok,
             auth: AuthRequirement::Public,
@@ -491,6 +493,22 @@ impl Endpoint {
             return Err(ServerError::InvalidRoute);
         }
         self.max_request_bytes = Some(bytes);
+        Ok(self)
+    }
+
+    /// 宣告完整 JSON 回應所需的最低容量。超過硬上限時拒絕宣告，
+    /// 啟動與重載時若有效回應上限不足則拒絕整份設定。
+    ///
+    /// ```
+    /// # fn example(endpoint: ferrum_http::Endpoint) {
+    /// assert!(endpoint.with_min_response_bytes(4096).is_ok());
+    /// # }
+    /// ```
+    pub fn with_min_response_bytes(mut self, bytes: usize) -> Result<Self, ServerError> {
+        if !(1..=MAX_RESPONSE_LIMIT).contains(&bytes) {
+            return Err(ServerError::InvalidRoute);
+        }
+        self.min_response_bytes = bytes;
         Ok(self)
     }
 

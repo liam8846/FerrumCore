@@ -104,6 +104,7 @@ async fn exercise(
             .await,
         Err(AuthError::Conflict)
     ));
+    cleanup_permissions(fixture, first).await?;
     let owner = account(first, &name).await?;
     assert!(id == owner.account);
     throttle(fixture, first, second, owner, &name).await?;
@@ -114,6 +115,19 @@ async fn exercise(
     revocation::retired(fixture, first, second, owner).await?;
     revocation::rotation_capacity(fixture, first, owner).await?;
     changes(first, second, owner, &name).await?;
+    Ok(())
+}
+
+async fn cleanup_permissions(fixture: &Fixture<'_>, store: &PostgresStore<'_>) -> Result {
+    let mut admin = fixture.admin().await?;
+    sqlx::query("REVOKE DELETE ON ferrum_auth.operations FROM ferrum_service")
+        .execute(&mut admin)
+        .await?;
+    let outcome = store.cleanup(until()).await;
+    sqlx::query("GRANT DELETE ON ferrum_auth.operations TO ferrum_service")
+        .execute(&mut admin)
+        .await?;
+    assert_eq!(outcome, Err(AuthError::Configuration));
     Ok(())
 }
 

@@ -42,6 +42,8 @@ async fn main() -> ExitCode {
 
 #[derive(Default)]
 struct RuntimeDeps {
+    #[cfg(feature = "auth")]
+    stats: std::sync::Arc<ferrum_module_auth::SessionStats>,
     #[cfg(feature = "postgres")]
     database: Option<std::sync::Arc<ferrum_db_postgres::Database>>,
 }
@@ -70,13 +72,18 @@ fn assemble(deps: &RuntimeDeps) -> Result<Application, ServerError> {
     #[cfg(all(feature = "postgres", not(feature = "example")))]
     let _ = &deps.database;
     #[cfg(all(feature = "auth", feature = "openapi"))]
-    let application = ferrum_module_auth::SessionHttp::attach_openapi(
+    let application = ferrum_module_auth::SessionHttp::attach_openapi_observed(
         application,
         deps.database.clone(),
         catalog,
+        deps.stats.clone(),
     )?;
     #[cfg(all(feature = "auth", not(feature = "openapi")))]
-    let application = ferrum_module_auth::SessionHttp::attach(application, deps.database.clone())?;
+    let application = ferrum_module_auth::SessionHttp::attach_observed(
+        application,
+        deps.database.clone(),
+        deps.stats.clone(),
+    )?;
     #[cfg(all(not(feature = "auth"), feature = "openapi"))]
     let application = catalog.attach(application)?;
     Ok(application)
@@ -126,12 +133,19 @@ async fn start() -> Result<(), ServerError> {
     #[cfg(feature = "postgres")]
     let database = postgres::connect(required).await?;
     let deps = RuntimeDeps {
+        #[cfg(feature = "auth")]
+        stats: Default::default(),
         #[cfg(feature = "postgres")]
         database: database.clone(),
     };
     let application = assemble(&deps)?;
     #[cfg(feature = "metrics")]
-    let (application, report) = metrics::install(application, metrics_kind)?;
+    let (application, report) = metrics::install(
+        application,
+        metrics_kind,
+        #[cfg(feature = "auth")]
+        deps.stats,
+    )?;
     #[cfg(feature = "postgres")]
     let application = postgres::attach(application, database.as_ref())?;
     let result = ferrum_http::run(application).await;
