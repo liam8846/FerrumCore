@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 use super::{State, failure, token};
 use crate::{AuthError, OperationId, Password, PostgresStore, Session, SessionStore, login};
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
@@ -132,6 +135,12 @@ pub(super) fn describe(
     Ok(())
 }
 
+fn mutation_deadline(parent: Instant) -> Instant {
+    let reserve =
+        (parent.saturating_duration_since(Instant::now()) / 4).min(Duration::from_millis(500));
+    parent.checked_sub(reserve).unwrap_or(parent)
+}
+
 async fn sign_in(
     state: Arc<State>,
     ctx: RequestContext,
@@ -144,7 +153,16 @@ async fn sign_in(
     let (value, digest) = token::generate()?;
     let op = OperationId::generate().map_err(failure)?;
     let store = state.store()?.tracked(op);
-    let result = login(&store, &state.passwords, &name, password, digest, deadline).await;
+    ctx.mark_mutation(ferrum_error::error_code!("auth.result_unknown"));
+    let result = login(
+        &store,
+        &state.passwords,
+        &name,
+        password,
+        digest,
+        mutation_deadline(deadline),
+    )
+    .await;
     let session = confirmed(&store, op, deadline, result, &value).await?;
     issue(&state, value, session)
 }
@@ -158,23 +176,33 @@ async fn execute(
     let deadline = ctx.lifetime().deadline();
     let op = OperationId::generate().map_err(failure)?;
     let store = state.store()?.tracked(op);
+    if current.is_some() {
+        ctx.mark_mutation(ferrum_error::error_code!("auth.result_unknown"));
+    }
+    let write_until = mutation_deadline(deadline);
     match action {
         Action::Renew => {
             let old = current.ok_or_else(ApiError::unauthorized)?;
             let (value, new) = token::generate()?;
-            let result = store.rotate(&old, new, deadline).await;
+            let result = store.rotate(&old, new, write_until).await;
             let session = confirmed(&store, op, deadline, result, &value).await?;
             return issue(&state, value, session);
         }
         Action::Logout => {
             if let Some(key) = current {
-                let result = store.revoke(&key, deadline).await;
+                let result = store.revoke(&key, write_until).await;
                 revoked(&store, op, deadline, result).await?;
             }
         }
         Action::LogoutAll => {
             let key = current.ok_or_else(ApiError::unauthorized)?;
-            let result = store.revoke_all(&key, deadline).await;
+            let subject = ctx
+                .principal()
+                .ok_or_else(ApiError::unauthorized)?
+                .subject();
+            let result = store
+                .revoke_matching(&key, Some(subject), write_until)
+                .await;
             revoked(&store, op, deadline, result).await?;
         }
     }
@@ -187,13 +215,22 @@ async fn revoked(
     deadline: Instant,
     result: Result<(), AuthError>,
 ) -> Result<(), ApiError> {
-    if matches!(result, Err(AuthError::ResultUnknown))
-        && Instant::now() < deadline
-        && store.committed(op, deadline).await.map_err(failure)?
-    {
-        return Ok(());
+    if matches!(result, Err(AuthError::ResultUnknown)) {
+        return verify_commit(deadline, store.committed(op, deadline))
+            .await
+            .map_err(failure);
     }
     result.map_err(failure)
+}
+
+async fn verify_commit(
+    deadline: Instant,
+    lookup: impl Future<Output = Result<bool, AuthError>>,
+) -> Result<(), AuthError> {
+    if Instant::now() < deadline && matches!(lookup.await, Ok(true)) {
+        return Ok(());
+    }
+    Err(AuthError::ResultUnknown)
 }
 
 async fn confirmed(
@@ -203,12 +240,18 @@ async fn confirmed(
     result: Result<Session, AuthError>,
     value: &CookieValue,
 ) -> Result<Session, ApiError> {
-    if matches!(result, Err(AuthError::ResultUnknown))
-        && Instant::now() < deadline
-        && store.committed(op, deadline).await.map_err(failure)?
-    {
+    if matches!(result, Err(AuthError::ResultUnknown)) {
+        verify_commit(deadline, store.committed(op, deadline))
+            .await
+            .map_err(failure)?;
         let key = token::digest(value).ok_or_else(ApiError::unauthorized)?;
-        return store.validate(&key, deadline).await.map_err(failure);
+        return store
+            .validate(&key, deadline)
+            .await
+            .map_err(|error| match error {
+                AuthError::Denied => ApiError::unauthorized(),
+                _ => failure(AuthError::ResultUnknown),
+            });
     }
     result.map_err(failure)
 }

@@ -16,6 +16,8 @@ use super::{
     fixture::{Fixture, deadline},
 };
 
+mod mutations;
+
 const INPUT: &str = "synthetic-credential-for-session-tests";
 const HTTPS: &str = "X-Forwarded-Proto: https\r\n";
 const SAFE: &str =
@@ -178,6 +180,10 @@ impl Server {
         );
         let mut stream = TcpStream::connect(("127.0.0.1", self.port)).await?;
         stream.write_all(message.as_bytes()).await?;
+        Self::response(stream).await
+    }
+
+    async fn response(stream: TcpStream) -> Result<Response> {
         let mut raw = String::new();
         stream.take(32768).read_to_string(&mut raw).await?;
         let (head, body) = raw.split_once("\r\n\r\n").ok_or("無效 HTTP 回應")?;
@@ -239,6 +245,7 @@ pub(super) async fn contracts(fixture: &Fixture<'_>) -> Result {
         .version;
     let server = start(fixture).await?;
     timeout(Duration::from_secs(45), flow(&server, &store, owner)).await??;
+    timeout(Duration::from_secs(30), mutations::check(fixture, &server)).await??;
     timeout(Duration::from_secs(30), recover(fixture, &server)).await??;
     db.close().await?;
     Ok(())

@@ -49,9 +49,9 @@ impl ApiError {
             ErrorCategory::Conflict => StatusCode::CONFLICT,
             ErrorCategory::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             ErrorCategory::Timeout => StatusCode::GATEWAY_TIMEOUT,
-            ErrorCategory::Unavailable | ErrorCategory::ResourceExhausted => {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
+            ErrorCategory::ResultUnknown
+            | ErrorCategory::Unavailable
+            | ErrorCategory::ResourceExhausted => StatusCode::SERVICE_UNAVAILABLE,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         Self {

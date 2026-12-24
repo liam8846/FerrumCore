@@ -336,6 +336,7 @@ impl Reply<()> {
 /// 傳遞至端點處理器的唯讀請求上下文，包含關聯識別碼、可信來源、路徑與查詢參數、驗證主體及模組設定。
 #[derive(Clone, Debug)]
 pub struct RequestContext {
+    mutation: Mutation,
     lifetime: crate::AuthenticationContext,
     cookies: RequestCookies,
     ids: Identifiers,
@@ -346,7 +347,21 @@ pub struct RequestContext {
     module_config: Option<Arc<ModuleConfig>>,
 }
 
+pub(crate) type Mutation = Arc<std::sync::OnceLock<ferrum_error::ErrorCode>>;
+
 impl RequestContext {
+    /// 在可能提交寫入前登記結果未明的錯誤碼。僅首次登記有效，
+    /// 外層逾時或取消時使用此碼，呼叫端須先查證再決定是否重試。
+    ///
+    /// ```
+    /// # fn handler(ctx: &ferrum_http::RequestContext) {
+    /// ctx.mark_mutation(ferrum_error::error_code!("order.result_unknown"));
+    /// # }
+    /// ```
+    pub fn mark_mutation(&self, code: ferrum_error::ErrorCode) {
+        let _ = self.mutation.set(code);
+    }
+
     /// 取得與驗證器共用的截止時間及取消通知。
     pub fn lifetime(&self) -> &crate::AuthenticationContext {
         &self.lifetime
@@ -428,6 +443,7 @@ impl RequestContext {
 
 #[derive(Clone)]
 pub(crate) struct RequestMeta {
+    pub(crate) mutation: Mutation,
     pub(crate) lifetime: crate::AuthenticationContext,
     pub(crate) cookies: RequestCookies,
     pub(crate) ids: Identifiers,
@@ -442,6 +458,7 @@ pub(crate) struct RequestMeta {
 impl RequestMeta {
     pub(crate) fn into_context(self, params: PathParams) -> RequestContext {
         RequestContext {
+            mutation: self.mutation,
             lifetime: self.lifetime,
             cookies: self.cookies,
             ids: self.ids,

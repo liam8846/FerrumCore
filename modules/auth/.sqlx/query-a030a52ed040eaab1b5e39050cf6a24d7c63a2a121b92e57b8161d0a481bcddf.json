@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrum_auth.retired_tokens(session_id, slot, digest, expires)\n         VALUES ($1,$2,$3,statement_timestamp() + $4::int * interval '1 second')\n         ON CONFLICT (session_id,slot) DO UPDATE SET digest=excluded.digest,expires=excluded.expires\n         WHERE ferrum_auth.retired_tokens.expires <= statement_timestamp()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int2",
+        "Bytea",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a030a52ed040eaab1b5e39050cf6a24d7c63a2a121b92e57b8161d0a481bcddf"
+}

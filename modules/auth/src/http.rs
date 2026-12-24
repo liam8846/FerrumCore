@@ -120,6 +120,7 @@ fn install(
 fn failure(error: AuthError) -> ApiError {
     match error {
         AuthError::Denied | AuthError::InvalidName => ApiError::unauthorized(),
+        AuthError::ResultUnknown => ApiError::from_error(&error),
         _ => ApiError::from_error(&AuthError::Unavailable),
     }
 }

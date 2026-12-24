@@ -22,6 +22,7 @@ use crate::{ApiError, ClientInfo, CookiePolicy};
 
 #[derive(Clone)]
 pub(crate) struct Admission {
+    pub(crate) mutation: crate::context::Mutation,
     pub(crate) ids: Identifiers,
     pub(crate) client: ClientInfo,
     pub(crate) query: QueryParams,
@@ -103,6 +104,7 @@ impl RoutePolicy {
         let mut response = match principal {
             Ok(principal) => {
                 request.extensions_mut().insert(RequestMeta {
+                    mutation: admission.mutation,
                     lifetime,
                     cookies: self
                         .cookies

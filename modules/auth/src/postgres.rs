@@ -137,18 +137,23 @@ impl<'a> PostgresStore<'a> {
     ) -> Result<T, AuthError> {
         self.transaction(deadline, async move |conn| {
             let result = work(conn).await?;
-            if let Some(id) = self.operation {
-                sqlx::query!(
-                    "INSERT INTO ferrum_auth.operations(id) VALUES ($1)",
-                    id.0.as_slice()
-                )
-                .execute(conn)
-                .await
-                .map_err(query)?;
-            }
+            self.record_operation(conn).await?;
             Ok(result)
         })
         .await
+    }
+
+    async fn record_operation(&self, conn: &mut PgConnection) -> Result<(), AuthError> {
+        if let Some(id) = self.operation {
+            sqlx::query!(
+                "INSERT INTO ferrum_auth.operations(id) VALUES ($1)",
+                id.0.as_slice()
+            )
+            .execute(conn)
+            .await
+            .map_err(query)?;
+        }
+        Ok(())
     }
 
     /// 每秒最多執行一批清理，由呼叫端持有並等待此工作。收到停機訊號後排空當前批次。

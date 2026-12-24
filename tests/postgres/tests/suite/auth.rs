@@ -12,6 +12,8 @@ use ferrum_module_auth::{
 use secrecy::SecretString;
 use std::time::Instant;
 
+mod revocation;
+
 fn until() -> Instant {
     deadline().into_std()
 }
@@ -31,7 +33,7 @@ async fn prepare(fixture: &Fixture<'_>) -> Result<Plan> {
     let example = ferrum_module_example::migrations()?;
     writer.migrate(&example).await?;
     let plan = Plan::merge([example, ferrum_module_auth::migrations()?])?;
-    assert_eq!(writer.migrate(&plan).await?, 13);
+    assert_eq!(writer.migrate(&plan).await?, 15);
     assert_eq!(writer.migrate(&plan).await?, 0);
     let name: LoginName = "Demo.User".parse()?;
     assert!(matches!(
@@ -108,6 +110,9 @@ async fn exercise(
     rotate(first, second, owner).await?;
     expiry(fixture, first, owner).await?;
     unknown(fixture, first, second, owner).await?;
+    revocation::race(first, second, owner).await?;
+    revocation::retired(fixture, first, second, owner).await?;
+    revocation::rotation_capacity(fixture, first, owner).await?;
     changes(first, second, owner, &name).await?;
     Ok(())
 }
@@ -205,6 +210,7 @@ async fn expiry(fixture: &Fixture<'_>, store: &PostgresStore<'_>, owner: Account
     sqlx::query("UPDATE ferrum_auth.sessions SET created=created-1800000000,last_used=last_used-1800000000 WHERE digest=$1")
         .bind(digest(12).0.as_slice()).execute(&mut admin).await?;
     for key in [11, 12] {
+        revocation::noop(store, key).await?;
         assert!(matches!(
             store.validate(&digest(key), until()).await,
             Err(AuthError::Denied)
@@ -229,18 +235,7 @@ async fn unknown(
     owner: AccountVersion,
 ) -> Result {
     let mut admin = fixture.admin().await?;
-    sqlx::query(
-        "CREATE FUNCTION ferrum_auth.disconnect_test() RETURNS trigger LANGUAGE plpgsql AS
-        $$ BEGIN PERFORM pg_terminate_backend(pg_backend_pid()); RETURN NEW; END; $$",
-    )
-    .execute(&mut admin)
-    .await?;
-    sqlx::query(
-        "CREATE CONSTRAINT TRIGGER terminate_at_commit AFTER INSERT ON ferrum_auth.operations
-        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION ferrum_auth.disconnect_test()",
-    )
-    .execute(&mut admin)
-    .await?;
+    disconnect_at_commit(&mut admin).await?;
     let op = OperationId::generate()?;
     let result = a
         .tracked(op)
@@ -255,6 +250,22 @@ async fn unknown(
     sqlx::query("DROP TRIGGER terminate_at_commit ON ferrum_auth.operations")
         .execute(&mut admin)
         .await?;
+    Ok(())
+}
+
+pub(super) async fn disconnect_at_commit(admin: &mut sqlx::PgConnection) -> Result {
+    sqlx::query(
+        "CREATE FUNCTION ferrum_auth.disconnect_test() RETURNS trigger LANGUAGE plpgsql AS
+        $$ BEGIN PERFORM pg_terminate_backend(pg_backend_pid()); RETURN NEW; END; $$",
+    )
+    .execute(&mut *admin)
+    .await?;
+    sqlx::query(
+        "CREATE CONSTRAINT TRIGGER terminate_at_commit AFTER INSERT ON ferrum_auth.operations
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION ferrum_auth.disconnect_test()",
+    )
+    .execute(&mut *admin)
+    .await?;
     Ok(())
 }
 

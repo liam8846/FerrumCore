@@ -45,6 +45,36 @@ async fn missing_duplicate_or_external_hosts_never_reach_handlers() {
     assert!(valid_host(&request, &allowed).is_none());
 }
 
+#[tokio::test(start_paused = true)]
+async fn interrupted_mutation_keeps_the_first_result_unknown_code() {
+    use crate::fixtures::{PATH, descriptor, settings};
+    use crate::{Application, Endpoint, HttpMethod, Reply, service::Service};
+    let route = Endpoint::public_json_with_context(
+        HttpMethod::Post,
+        "demo.write",
+        PATH,
+        |ctx, _: serde_json::Value| async move {
+            ctx.mark_mutation(ferrum_error::error_code!("demo.result_unknown"));
+            ctx.mark_mutation(ferrum_error::error_code!("demo.other"));
+            std::future::pending::<Result<Reply<bool>, crate::ApiError>>().await
+        },
+    )
+    .expect("寫入路由");
+    let app = Application::default()
+        .register(descriptor(), [route])
+        .expect("測試應用");
+    let service = Service::start(app, settings(ENABLED))
+        .await
+        .expect("啟動服務");
+    let response = service.gate.respond(post("{}"), ids(), local()).await;
+    assert_eq!(response.status(), 503);
+    assert!(!response.headers().contains_key(header::RETRY_AFTER));
+    assert_eq!(
+        json(response).await.get("code"),
+        Some(&json!("demo.result_unknown"))
+    );
+}
+
 struct Pending;
 
 #[tokio::test(start_paused = true)]

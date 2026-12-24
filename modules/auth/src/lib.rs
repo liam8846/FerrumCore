@@ -52,7 +52,7 @@ pub use postgres::{OperationId, Permission, PostgresStore};
 /// 建立依版本排序的認證遷移。任一修訂不合法時整份計畫失敗。
 ///
 /// ```
-/// assert!(ferrum_module_auth::migrations().is_ok_and(|p| p.ordered().len() == 13));
+/// assert!(ferrum_module_auth::migrations().is_ok_and(|p| p.ordered().len() == 15));
 /// ```
 #[cfg(feature = "migration")]
 pub fn migrations() -> Result<ferrum_migration::Plan, ferrum_migration::MigrationError> {
@@ -71,6 +71,8 @@ pub fn migrations() -> Result<ferrum_migration::Plan, ferrum_migration::Migratio
         include_str!("../migrations/011_session_access.sql"),
         include_str!("../migrations/012_permission_access.sql"),
         include_str!("../migrations/013_operation_access.sql"),
+        include_str!("../migrations/014_retired_tokens.sql"),
+        include_str!("../migrations/015_retired_access.sql"),
     ];
     let mut previous = None;
     let mut entries = Vec::new();

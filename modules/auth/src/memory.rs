@@ -3,6 +3,7 @@ use std::num::NonZeroU64;
 use std::sync::Mutex;
 use std::time::{Instant, SystemTime};
 
+use crate::session::{RETIRED_LIMIT, REVOCATION_WINDOW};
 use crate::{
     AccountChange, AccountId, AccountStore, AccountVersion, AuthError, Credentials, FailureWindow,
     LoginDecision, LoginName, PasswordRecord, Session, SessionDigest, SessionId, SessionStore,
@@ -20,6 +21,7 @@ struct Memory {
 struct State {
     accounts: HashMap<AccountId, Account>,
     sessions: HashMap<SessionDigest, Session>,
+    retired: HashMap<SessionDigest, (SessionId, SystemTime)>,
     next: u64,
     now: Option<SystemTime>,
 }
@@ -40,6 +42,7 @@ impl Memory {
         let mut state = self.state.lock().map_err(|_| AuthError::Unavailable)?;
         check(deadline)?;
         let now = state.now.unwrap_or_else(SystemTime::now);
+        state.retired.retain(|_, (_, expires)| *expires > now);
         work(&mut state, now)
     }
 }
@@ -80,7 +83,7 @@ impl State {
         digest: SessionDigest,
         now: SystemTime,
     ) -> Result<Session, AuthError> {
-        if self.sessions.contains_key(&digest) {
+        if self.sessions.contains_key(&digest) || self.retired.contains_key(&digest) {
             return Err(AuthError::Conflict);
         }
         let session = Session {
@@ -215,13 +218,26 @@ impl SessionStore for Memory {
     ) -> Result<Session, AuthError> {
         self.transaction(deadline, |state, now| {
             let mut session = state.current(old, now)?;
-            if state.sessions.contains_key(&new) {
+            if state.sessions.contains_key(&new) || state.retired.contains_key(&new) {
                 return Err(AuthError::Conflict);
             }
             session.generation = session
                 .generation
                 .checked_add(1)
                 .ok_or(AuthError::Unavailable)?;
+            if state
+                .retired
+                .values()
+                .filter(|(id, _)| *id == session.id)
+                .count()
+                >= usize::from(RETIRED_LIMIT)
+            {
+                return Err(AuthError::Busy);
+            }
+            let expires = now
+                .checked_add(REVOCATION_WINDOW)
+                .ok_or(AuthError::Unavailable)?;
+            state.retired.insert(old.clone(), (session.id, expires));
             state.sessions.remove(old);
             state.sessions.insert(new, session);
             Ok(session)
@@ -230,7 +246,11 @@ impl SessionStore for Memory {
 
     async fn revoke(&self, digest: &SessionDigest, deadline: Instant) -> Result<(), AuthError> {
         self.transaction(deadline, |state, _| {
-            state.sessions.remove(digest);
+            if let Some(&(id, _)) = state.retired.get(digest) {
+                state.sessions.retain(|_, session| session.id != id);
+            } else {
+                state.sessions.remove(digest);
+            }
             Ok(())
         })
     }

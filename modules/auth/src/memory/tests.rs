@@ -47,6 +47,37 @@ fn time(db: &Memory, secs: u64) {
     db.state.lock().expect("測試儲存").now =
         Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs));
 }
+#[tokio::test]
+async fn retired_keys_only_revoke_their_session_within_the_bounded_window() -> Result<(), AuthError>
+{
+    let (db, owner) = setup().await?;
+    issue(&db, owner, 0).await?;
+    for n in 1..=64 {
+        db.rotate(&digest(n - 1), digest(n), deadline()).await?;
+    }
+    assert!(matches!(
+        db.rotate(&digest(64), digest(65), deadline()).await,
+        Err(AuthError::Busy)
+    ));
+    assert!(matches!(
+        db.validate(&digest(0), deadline()).await,
+        Err(AuthError::Denied)
+    ));
+    assert!(matches!(
+        db.revoke_all(&digest(0), deadline()).await,
+        Err(AuthError::Denied)
+    ));
+    time(&db, 300);
+    db.revoke(&digest(0), deadline()).await?;
+    db.rotate(&digest(64), digest(65), deadline()).await?;
+    db.revoke(&digest(64), deadline()).await?;
+    assert!(matches!(
+        db.validate(&digest(65), deadline()).await,
+        Err(AuthError::Denied)
+    ));
+    Ok(())
+}
+
 async fn setup() -> Result<(Memory, AccountVersion), AuthError> {
     let db = Memory::default();
     time(&db, 0);

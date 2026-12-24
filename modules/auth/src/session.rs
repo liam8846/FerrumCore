@@ -25,6 +25,11 @@ pub struct Session {
     pub last_used: SystemTime,
 }
 
+#[cfg(any(feature = "postgres", test))]
+pub(crate) const REVOCATION_WINDOW: Duration = Duration::from_secs(300);
+#[cfg(any(feature = "postgres", test))]
+pub(crate) const RETIRED_LIMIT: u16 = 64;
+
 impl Session {
     /// 單一帳號同時有效的工作階段上限，超額撤銷最舊者。
     pub const MAX_ACTIVE: usize = 5;
@@ -65,6 +70,7 @@ pub trait SessionStore: Send + Sync {
     ) -> impl Future<Output = Result<Session, AuthError>> + Send;
 
     /// 原子消耗舊摘要並遞增世代，並行輪替只能一次成功。保留原始絕對期限。
+    /// 五分鐘內已保留 64 個撤銷關聯時回傳 Busy，不得提前覆蓋。
     fn rotate(
         &self,
         old: &SessionDigest,
@@ -72,7 +78,7 @@ pub trait SessionStore: Send + Sync {
         deadline: Instant,
     ) -> impl Future<Output = Result<Session, AuthError>> + Send;
 
-    /// 冪等撤銷單一工作階段，已不存在時仍成功。
+    /// 冪等撤銷單一工作階段，已不存在時仍成功。輪替後五分鐘內舊摘要僅可撤銷同一工作階段。
     fn revoke(
         &self,
         digest: &SessionDigest,

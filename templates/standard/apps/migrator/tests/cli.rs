@@ -34,7 +34,7 @@ fn offline_plan_lists_stable_revisions_and_digests_only() -> std::io::Result<()>
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     let auth = if cfg!(feature = "auth-storage") {
-        13
+        15
     } else {
         0
     };

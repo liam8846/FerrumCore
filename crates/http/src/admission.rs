@@ -252,7 +252,9 @@ impl Gate {
             return Ok(rejection(status));
         }
         let deadline = start + routes.settings.request_timeout();
+        let mutation = crate::context::Mutation::default();
         request.extensions_mut().insert(Admission {
+            mutation: mutation.clone(),
             ids: ctx.ids,
             client: ctx.client,
             query: ctx.query,
@@ -265,10 +267,16 @@ impl Gate {
         let service =
             ConcurrencyLimit::with_semaphore(routes.router.clone(), Arc::clone(&self.running));
         let work = execute_service(service, request, queue_deadline, deadline);
-        tokio::select! {
+        let outcome = tokio::select! {
             biased;
             ()=lease.cancelled()=>Err(StatusCode::SERVICE_UNAVAILABLE),
             result=work=>result,
+        };
+        match (outcome, mutation.get()) {
+            (Err(_), Some(code)) => {
+                Ok(crate::ApiError::new(StatusCode::SERVICE_UNAVAILABLE, *code).into_response())
+            }
+            (result, _) => result,
         }
     }
 

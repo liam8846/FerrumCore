@@ -71,6 +71,8 @@ fn standard_contains_only_the_necessary_migration_and_offline_inputs() -> io::Re
         "framework/crates/db-postgres/sql/session.sql",
         "framework/modules/auth/src/postgres.rs",
         "framework/modules/auth/migrations/013_operation_access.sql",
+        "framework/modules/auth/migrations/014_retired_tokens.sql",
+        "framework/modules/auth/migrations/015_retired_access.sql",
         "framework/modules/auth/Cargo.toml",
         "framework/crates/openapi/src/lib.rs",
         "framework/crates/metrics/src/lib.rs",

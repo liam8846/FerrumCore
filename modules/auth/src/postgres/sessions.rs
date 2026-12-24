@@ -3,12 +3,57 @@ use super::{
 };
 use crate::{AccountVersion, AuthError, Session, SessionDigest, SessionId, SessionStore};
 
+use crate::session::{RETIRED_LIMIT, REVOCATION_WINDOW};
+
+async fn ensure_fresh(conn: &mut PgConnection, digest: &SessionDigest) -> Result<(), AuthError> {
+    if sqlx::query_scalar!(
+        r#"SELECT EXISTS(SELECT FROM ferrum_auth.retired_tokens WHERE digest=$1) AS "used!""#,
+        digest.0.as_slice()
+    )
+    .fetch_one(conn)
+    .await
+    .map_err(query)?
+    {
+        return Err(AuthError::Conflict);
+    }
+    Ok(())
+}
+
+async fn retire(
+    conn: &mut PgConnection,
+    session: Session,
+    digest: &SessionDigest,
+) -> Result<(), AuthError> {
+    let slot = i16::try_from(session.generation.get() % u64::from(RETIRED_LIMIT))
+        .map_err(|_| AuthError::Configuration)?;
+    let seconds =
+        i32::try_from(REVOCATION_WINDOW.as_secs()).map_err(|_| AuthError::Configuration)?;
+    let result = sqlx::query!(
+        "INSERT INTO ferrum_auth.retired_tokens(session_id, slot, digest, expires)
+         VALUES ($1,$2,$3,statement_timestamp() + $4::int * interval '1 second')
+         ON CONFLICT (session_id,slot) DO UPDATE SET digest=excluded.digest,expires=excluded.expires
+         WHERE ferrum_auth.retired_tokens.expires <= statement_timestamp()",
+        number(session.id.0)?,
+        slot,
+        digest.0.as_slice(),
+        seconds
+    )
+    .execute(conn)
+    .await
+    .map_err(query)?;
+    if result.rows_affected() == 0 {
+        return Err(AuthError::Busy);
+    }
+    Ok(())
+}
+
 pub(super) async fn issue(
     conn: &mut PgConnection,
     owner: AccountVersion,
     digest: SessionDigest,
     now: i64,
 ) -> Result<Session, AuthError> {
+    ensure_fresh(conn, &digest).await?;
     let account = number(owner.account.0)?;
     let keep = i64::try_from(Session::MAX_ACTIVE - 1).map_err(|_| AuthError::Configuration)?;
     sqlx::query!("UPDATE ferrum_auth.sessions SET revoked=$2 WHERE id IN
@@ -126,6 +171,8 @@ impl SessionStore for PostgresStore<'_> {
         }
         self.mutate(deadline,async move |conn|{
             let (mut session,now)=current(conn,old).await?;
+            ensure_fresh(conn, &new).await?;
+            retire(conn, session, old).await?;
             let generation=sqlx::query_scalar!("UPDATE ferrum_auth.sessions SET digest=$1,generation=generation+1,last_used=$2
                 WHERE id=$3 AND generation=$4 AND digest=$5 AND revoked IS NULL RETURNING generation",
                 new.0.as_slice(),now,number(session.id.0)?,number(session.generation)?,old.0.as_slice())
@@ -137,20 +184,70 @@ impl SessionStore for PostgresStore<'_> {
     }
 
     async fn revoke(&self, digest: &SessionDigest, deadline: Instant) -> Result<(), AuthError> {
-        self.mutate(deadline,async |conn|{
-            if let Some(owner)=owner_lock(conn,digest).await?{
-                sqlx::query!("UPDATE ferrum_auth.sessions SET revoked=(extract(epoch FROM clock_timestamp())*1000000)::bigint
-                    WHERE digest=$1 AND account_id=$2 AND revoked IS NULL",digest.0.as_slice(),number(owner.account.0)?)
-                    .execute(conn).await.map_err(query)?;
-            }
-            Ok(())
-        }).await
+        self.revoke_matching(digest, None, deadline).await
     }
 
     async fn revoke_all(&self, digest: &SessionDigest, deadline: Instant) -> Result<(), AuthError> {
         self.mutate(deadline, async |conn| {
             let (session, _) = current(conn, digest).await?;
             revoke_all(conn, number(session.owner.account.0)?).await
+        })
+        .await
+    }
+}
+
+impl PostgresStore<'_> {
+    pub(crate) async fn revoke_matching(
+        &self,
+        digest: &SessionDigest,
+        authenticated_subject: Option<&str>,
+        deadline: Instant,
+    ) -> Result<(), AuthError> {
+        self.transaction(deadline, async |conn| {
+            let target = sqlx::query!(
+                "SELECT s.id, a.id AS account, a.revision FROM ferrum_auth.accounts a
+                 JOIN ferrum_auth.sessions s ON s.account_id=a.id
+                 WHERE NOT a.disabled AND s.revision=a.revision AND s.revoked IS NULL
+                   AND s.id=(SELECT id FROM ferrum_auth.sessions WHERE digest=$1
+                       UNION SELECT session_id FROM ferrum_auth.retired_tokens
+                       WHERE digest=$1 AND expires>statement_timestamp())
+                 FOR UPDATE OF a",
+                digest.0.as_slice()
+            )
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(query)?;
+            let Some(row) = target else {
+                return if authenticated_subject.is_some() {
+                    Err(AuthError::Denied)
+                } else {
+                    Ok(())
+                };
+            };
+            let now = clock(conn).await?;
+            let changed = sqlx::query!(
+                "UPDATE ferrum_auth.sessions SET revoked=$4
+                 WHERE id=$1 AND account_id=$2 AND revision=$3 AND revoked IS NULL
+                   AND last_used <= $4 AND cleanup_at > $4",
+                row.id,
+                row.account,
+                row.revision,
+                now
+            )
+            .execute(&mut *conn)
+            .await
+            .map_err(query)?
+            .rows_affected();
+            if let Some(subject) = authenticated_subject {
+                if changed == 0 || row.account.to_string() != subject {
+                    return Err(AuthError::Denied);
+                }
+                revoke_all(conn, row.account).await?;
+            }
+            if changed != 0 {
+                self.record_operation(conn).await?;
+            }
+            Ok(())
         })
         .await
     }
