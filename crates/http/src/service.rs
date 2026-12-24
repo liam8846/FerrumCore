@@ -159,6 +159,9 @@ impl Service {
             .apply(self.version, &selection, routes, budget)
             .await?;
         self.drain_timeout = drain_timeout;
+        if outcome.published {
+            self.gate.publish_limits()?;
+        }
         if let Some(error) = outcome.cleanup_error {
             use ferrum_error::FerrumError;
             ferrum_observability::event("reload.cleanup_pending", Some(error.metadata().code()));

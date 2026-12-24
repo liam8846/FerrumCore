@@ -68,6 +68,16 @@ pub(crate) struct Gate {
 }
 
 impl Gate {
+    pub(crate) fn publish_limits(&self) -> Result<(), crate::ServerError> {
+        let lease = self.reader.acquire()?;
+        self.limits.publish(
+            &lease.data().settings,
+            lease.generation(),
+            lease.published_at(),
+        );
+        Ok(())
+    }
+
     pub(crate) fn new(
         reader: Reader<Routes>,
         capacity: usize,
@@ -162,10 +172,15 @@ impl Gate {
             return Ok(());
         }
         let settings = &lease.data().settings;
-        self.limits
-            .source(client.client_ip(), settings, lease.generation())?;
+        self.limits.source(
+            client.client_ip(),
+            settings,
+            lease.generation(),
+            lease.published_at(),
+        )?;
         if preflight {
-            self.limits.shared(settings, lease.generation(), true)?;
+            self.limits
+                .shared(settings, lease.generation(), true, lease.published_at())?;
         }
         Ok(())
     }
@@ -288,8 +303,12 @@ impl Gate {
         let routes = lease.data();
         let path = request.uri().path();
         if !is_probe(path) {
-            self.limits
-                .shared(&routes.settings, lease.generation(), false)?;
+            self.limits.shared(
+                &routes.settings,
+                lease.generation(),
+                false,
+                lease.published_at(),
+            )?;
         }
         if path.starts_with("/api/")
             && !routes

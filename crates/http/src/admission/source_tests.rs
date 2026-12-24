@@ -183,6 +183,40 @@ async fn concurrent_requests_cannot_overdraw_a_source() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn idle_source_accrues_credit_across_every_published_rate() {
+    let config = |rate| format!("[http]\nper_ip_burst=1\nper_ip_rate_per_sec={rate}\n{ENABLED}");
+    let mut service = start(&config(1)).await;
+    assert_eq!(
+        service.gate.respond(echo(), ids(), local()).await.status(),
+        200
+    );
+    tokio::time::advance(Duration::from_millis(250)).await;
+    assert!(
+        service
+            .reload(settings(&config(4)))
+            .await
+            .expect("提高速率")
+    );
+    tokio::time::advance(Duration::from_millis(125)).await;
+    assert!(
+        service
+            .reload(settings(&config(2)))
+            .await
+            .expect("降低速率")
+    );
+    tokio::time::advance(Duration::from_millis(124)).await;
+    assert_eq!(
+        service.gate.respond(echo(), ids(), local()).await.status(),
+        429
+    );
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert_eq!(
+        service.gate.respond(echo(), ids(), local()).await.status(),
+        200
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn source_reload_preserves_debt_and_separates_native_ipv6_addresses() {
     let mut service = start(&format!("[http]\nper_ip_burst=1\n{ENABLED}")).await;
     let first = "2001:db8::1".parse().expect("第一個來源");

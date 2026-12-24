@@ -8,6 +8,7 @@ use crate::{Phase, Plan, RuntimeError};
 
 pub(crate) struct Snapshot<T> {
     pub(crate) id: GenerationId,
+    pub(crate) published_at: Instant,
     pub(crate) data: T,
     pub(crate) plan: Plan,
     pub(crate) cancellation: watch::Sender<bool>,
@@ -49,6 +50,17 @@ pub struct Lease<T> {
 }
 
 impl<T> Lease<T> {
+    /// 快照在發布鎖內切換的單調時間，供跨世代的額度結算使用。
+    ///
+    /// ```
+    /// fn check(lease: &ferrum_runtime::Lease<()>) {
+    ///     assert!(lease.published_at() <= tokio::time::Instant::now());
+    /// }
+    /// ```
+    pub fn published_at(&self) -> Instant {
+        self.snapshot.published_at
+    }
+
     /// 本次工作使用的世代。
     pub fn generation(&self) -> GenerationId {
         self.snapshot.id
@@ -98,8 +110,11 @@ impl<T> Publisher<T> {
         &self,
         next: Option<Snapshot<T>>,
     ) -> Result<Option<Arc<Snapshot<T>>>, RuntimeError> {
-        let next = next.map(Arc::new);
         let mut guard = self.0.write().map_err(|_| RuntimeError::InvalidState)?;
+        let next = next.map(|mut snapshot| {
+            snapshot.published_at = Instant::now();
+            Arc::new(snapshot)
+        });
         Ok(std::mem::replace(&mut *guard, next))
     }
 }

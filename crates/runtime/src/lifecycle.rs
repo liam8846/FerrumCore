@@ -247,6 +247,7 @@ impl<D: Lifecycle, T: PartialEq> Runtime<D, T> {
             drop(current);
             let next = Snapshot {
                 id: generation,
+                published_at: Instant::now(),
                 data,
                 plan,
                 cancellation: watch::Sender::new(false),
@@ -285,6 +286,7 @@ impl<D: Lifecycle, T: PartialEq> Runtime<D, T> {
         drop(instances);
         let next = Snapshot {
             id: generation,
+            published_at: Instant::now(),
             data,
             plan,
             cancellation: watch::Sender::new(false),

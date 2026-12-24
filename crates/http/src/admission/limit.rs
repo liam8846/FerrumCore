@@ -23,30 +23,45 @@ struct Quota {
 }
 
 struct Bucket {
-    tokens: f64,
+    credit: Duration,
+    settled: Instant,
     last: Instant,
 }
 
 impl Bucket {
     fn full(now: Instant, burst: u32) -> Self {
         Self {
-            tokens: f64::from(burst),
+            credit: Duration::from_secs(burst.into()),
+            settled: now,
             last: now,
         }
     }
 
-    fn balance(&self, now: Instant, quota: Quota) -> f64 {
-        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
-        (self.tokens + elapsed * f64::from(quota.rate)).min(f64::from(quota.burst))
+    fn balance(&self, now: Instant, quota: Quota) -> Duration {
+        let earned = now
+            .saturating_duration_since(self.settled)
+            .saturating_mul(quota.rate);
+        self.credit
+            .saturating_add(earned)
+            .min(Duration::from_secs(quota.burst.into()))
+    }
+
+    fn switch(&mut self, now: Instant, previous: Quota, next: Quota) {
+        let now = now.max(self.settled);
+        self.credit = self
+            .balance(now, previous)
+            .min(Duration::from_secs(next.burst.into()));
+        self.settled = now;
     }
 
     fn take(&mut self, now: Instant, quota: Quota) -> bool {
-        self.tokens = self.balance(now, quota);
+        self.credit = self.balance(now, quota);
+        self.settled = now;
         self.last = now;
-        if self.tokens < 1.0 {
+        let Some(rest) = self.credit.checked_sub(Duration::from_secs(1)) else {
             return false;
-        }
-        self.tokens -= 1.0;
+        };
+        self.credit = rest;
         true
     }
 }
@@ -64,10 +79,15 @@ impl Shared {
         })
     }
 
-    fn take(&mut self, next: Quota) -> bool {
+    fn switch(&mut self, next: Quota, published: Instant) {
         if next.generation > self.quota.generation {
+            self.bucket.switch(published, self.quota, next);
             self.quota = next;
         }
+    }
+
+    fn take(&mut self, next: Quota, published: Instant) -> bool {
+        self.switch(next, published);
         self.bucket.take(Instant::now(), self.quota)
     }
 }
@@ -81,6 +101,20 @@ struct Shard {
 }
 
 impl Shard {
+    /// 以快照發布時間結算舊速率，保留閒置索引的實際請求時間。
+    fn switch(&mut self, now: Instant, next: Quota, idle: Duration) {
+        if next.generation <= self.quota.generation {
+            return;
+        }
+        if self.quota.rate != next.rate || self.quota.burst != next.burst {
+            for bucket in self.buckets.values_mut() {
+                bucket.switch(now, self.quota, next);
+            }
+        }
+        self.quota = next;
+        self.idle = idle;
+    }
+
     fn reap(&mut self, now: Instant, stats: &RateLimitStats) {
         for _ in 0..4 {
             let Some(&(last, ip)) = self.oldest.first() else {
@@ -92,7 +126,7 @@ impl Shard {
             let Some(bucket) = self.buckets.get(&ip) else {
                 break;
             };
-            if bucket.balance(now, self.quota) < f64::from(self.quota.burst) {
+            if bucket.balance(now, self.quota) < Duration::from_secs(self.quota.burst.into()) {
                 break;
             }
             self.oldest.pop_first();
@@ -181,11 +215,31 @@ impl Limits {
         }
     }
 
+    pub(super) fn publish(
+        &self,
+        settings: &Settings,
+        generation: GenerationId,
+        published: Instant,
+    ) {
+        for (lock, preflight) in [(&self.global, false), (&self.preflight, true)] {
+            if let Ok(mut shared) = lock.lock() {
+                shared.switch(shared_quota(settings, generation, preflight), published);
+            }
+        }
+        let next = source_quota(settings, generation);
+        for lock in &self.shards {
+            if let Ok(mut shard) = lock.lock() {
+                shard.switch(published, next, settings.per_ip_idle());
+            }
+        }
+    }
+
     pub(super) fn source(
         &self,
         ip: IpAddr,
         settings: &Settings,
         generation: GenerationId,
+        published: Instant,
     ) -> Result<(), StatusCode> {
         let ip = ip.to_canonical();
         let index = self.hash.hash_one(ip) as usize % self.shards.len();
@@ -195,10 +249,11 @@ impl Limits {
             .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
             .lock()
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        if generation > shard.quota.generation {
-            shard.quota = source_quota(settings, generation);
-            shard.idle = settings.per_ip_idle();
-        }
+        shard.switch(
+            published,
+            source_quota(settings, generation),
+            settings.per_ip_idle(),
+        );
         shard.take(ip, Instant::now(), &self.stats)
     }
 
@@ -207,6 +262,7 @@ impl Limits {
         settings: &Settings,
         generation: GenerationId,
         preflight: bool,
+        published: Instant,
     ) -> Result<(), StatusCode> {
         let (bucket, rejected) = if preflight {
             (&self.preflight, &self.stats.preflight)
@@ -217,7 +273,7 @@ impl Limits {
         if bucket
             .lock()
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-            .take(next)
+            .take(next, published)
         {
             return Ok(());
         }
@@ -230,7 +286,8 @@ impl Limits {
     }
 }
 
-/// 單一登入操作共用的來源桶。每秒補一枚，突發五次，容量用盡時拒絕新來源。
+/// 單一登入操作共用的來源桶。每秒補一枚，突發五次，首個半開的 60 秒區間最多 64 次。
+/// 容量 16,384 個來源，用盡時拒絕新來源，閒置滿 60 秒且額度已滿才可回收。
 pub struct LoginLimit {
     shard: Mutex<Shard>,
     stats: RateLimitStats,
