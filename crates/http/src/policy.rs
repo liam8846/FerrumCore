@@ -18,6 +18,7 @@ pub struct ClientInfo {
     client_ip: IpAddr,
     https: bool,
     trusted_proxy: bool,
+    pub(crate) proxy_fallback: bool,
 }
 
 impl ClientInfo {
@@ -62,13 +63,15 @@ pub(crate) fn resolve_client(
             client_ip: peer_ip,
             https: false,
             trusted_proxy: false,
+            proxy_fallback: false,
         };
     }
-    let client_ip = forwarded_client(headers, is_trusted).unwrap_or(peer_ip);
+    let forwarded = forwarded_client(headers, is_trusted);
     let https = forwarded_https(headers);
     ClientInfo {
         peer_ip,
-        client_ip,
+        client_ip: forwarded.unwrap_or(peer_ip),
+        proxy_fallback: forwarded.is_none(),
         https,
         trusted_proxy: true,
     }

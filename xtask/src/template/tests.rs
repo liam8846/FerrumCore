@@ -128,6 +128,14 @@ fn assert_cookie_defaults(output: &Path) -> io::Result<()> {
     ] {
         assert!(defaults.lines().any(|line| line == value), "{value}");
     }
+    assert!(defaults.contains("per_ip_capacity = 16384"));
+    assert!(defaults.contains("preflight_burst = 128"));
+    assert!(output.join("framework/crates/config/README.md").is_file());
+    assert!(
+        output
+            .join("framework/crates/http/src/admission/limit.rs")
+            .is_file()
+    );
     assert!(output.join("framework/crates/http/README.md").is_file());
     assert!(output.join("framework/crates/http/src/cookie.rs").is_file());
     Ok(())

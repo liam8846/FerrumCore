@@ -1,6 +1,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use ferrum_health::Check;
@@ -25,6 +26,44 @@ pub enum RequestEvent {
         /// 自接收到產生回應或取消的時間。
         elapsed: Duration,
     },
+}
+
+/// 單一服務的限流計數器，不含來源位址或請求識別碼。
+#[derive(Default)]
+pub struct RateLimitStats {
+    pub(crate) sources: AtomicUsize,
+    pub(crate) per_ip: AtomicUsize,
+    pub(crate) global: AtomicUsize,
+    pub(crate) preflight: AtomicUsize,
+    pub(crate) capacity: AtomicUsize,
+    pub(crate) proxy_fallback: AtomicUsize,
+}
+
+impl RateLimitStats {
+    /// 目前保留的來源桶數，含等待回收的閒置桶。
+    pub fn sources(&self) -> usize {
+        self.sources.load(Ordering::Relaxed)
+    }
+    /// 來源超額拒絕總次數。
+    pub fn per_ip(&self) -> usize {
+        self.per_ip.load(Ordering::Relaxed)
+    }
+    /// 一般共用桶超額拒絕總次數。
+    pub fn global(&self) -> usize {
+        self.global.load(Ordering::Relaxed)
+    }
+    /// 預檢共用桶超額拒絕總次數。
+    pub fn preflight(&self) -> usize {
+        self.preflight.load(Ordering::Relaxed)
+    }
+    /// 來源分片滿載而拒絕的總次數。
+    pub fn capacity(&self) -> usize {
+        self.capacity.load(Ordering::Relaxed)
+    }
+    /// 可信代理無有效轉送來源而使用對端的總次數。
+    pub fn proxy_fallback(&self) -> usize {
+        self.proxy_fallback.load(Ordering::Relaxed)
+    }
 }
 
 pub(crate) type Observer = Arc<dyn Fn(RequestEvent) + Send + Sync>;
@@ -113,6 +152,16 @@ impl Monitor {
 }
 
 impl Application {
+    /// 取得跨設定世代沿用的限流統計。可在啟動前保留此控制代碼供監控讀取。
+    ///
+    /// ```
+    /// let stats = ferrum_http::Application::default().rate_limit_stats();
+    /// assert_eq!(stats.sources(), 0);
+    /// ```
+    pub fn rate_limit_stats(&self) -> Arc<RateLimitStats> {
+        Arc::clone(&self.rate_stats)
+    }
+
     /// 登錄本機模板的必要外部能力（最多 16 個不同 `Check.id`）。啟動與重載前預檢，之後定期更新快照。
     /// 禁止重複登錄相同檢查識別碼。觀測期間不在請求路徑執行外部操作。
     ///

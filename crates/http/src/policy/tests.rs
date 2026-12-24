@@ -54,6 +54,7 @@ fn host_and_origin_policies_enforce_allowlists_and_same_origin() {
         client_ip: IpAddr::V6(Ipv6Addr::LOCALHOST),
         https: true,
         trusted_proxy: true,
+        proxy_fallback: false,
     };
     let mut same = HeaderMap::new();
     same.insert(

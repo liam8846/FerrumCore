@@ -80,6 +80,12 @@ pub struct Settings {
     max_response_bytes: usize,
     rate_limit_per_sec: u32,
     rate_limit_burst: u32,
+    per_ip_rate_per_sec: u32,
+    per_ip_burst: u32,
+    per_ip_capacity: usize,
+    per_ip_idle: Duration,
+    preflight_rate_per_sec: u32,
+    preflight_burst: u32,
     enabled: BTreeSet<ModuleId>,
     module_configs: BTreeMap<ModuleId, toml::Table>,
     origins: BTreeMap<String, Source>,
@@ -103,6 +109,12 @@ impl PartialEq for Settings {
             && self.max_response_bytes == other.max_response_bytes
             && self.rate_limit_per_sec == other.rate_limit_per_sec
             && self.rate_limit_burst == other.rate_limit_burst
+            && self.per_ip_rate_per_sec == other.per_ip_rate_per_sec
+            && self.per_ip_burst == other.per_ip_burst
+            && self.per_ip_capacity == other.per_ip_capacity
+            && self.per_ip_idle == other.per_ip_idle
+            && self.preflight_rate_per_sec == other.preflight_rate_per_sec
+            && self.preflight_burst == other.preflight_burst
             && self.enabled == other.enabled
             && self.module_configs == other.module_configs
     }
@@ -154,6 +166,19 @@ impl Settings {
         let max_response_bytes = http.max_response_bytes.unwrap_or(65_536) as usize;
         let rate_limit_per_sec = http.rate_limit_per_sec.unwrap_or(128);
         let rate_limit_burst = http.rate_limit_burst.unwrap_or(256);
+        let per_ip_rate_per_sec = http
+            .per_ip_rate_per_sec
+            .unwrap_or(rate_limit_per_sec.min(16));
+        let per_ip_burst = http.per_ip_burst.unwrap_or(rate_limit_burst.min(32));
+        if per_ip_rate_per_sec > rate_limit_per_sec {
+            return Err(ConfigError::new(
+                "http.per_ip_rate_per_sec",
+                Issue::InvalidValue,
+            ));
+        }
+        if per_ip_burst > rate_limit_burst {
+            return Err(ConfigError::new("http.per_ip_burst", Issue::InvalidValue));
+        }
         Ok(Self {
             prepare_timeout: timeout("runtime.prepare_timeout", runtime.prepare_timeout, "5s")?,
             drain_timeout: timeout("runtime.drain_timeout", runtime.drain_timeout, "10s")?,
@@ -174,6 +199,12 @@ impl Settings {
             max_response_bytes,
             rate_limit_per_sec,
             rate_limit_burst,
+            per_ip_rate_per_sec,
+            per_ip_burst,
+            per_ip_capacity: http.per_ip_capacity.unwrap_or(16_384) as usize,
+            per_ip_idle: Duration::from_secs(u64::from(http.per_ip_idle_secs.unwrap_or(300))),
+            preflight_rate_per_sec: http.preflight_rate_per_sec.unwrap_or(64),
+            preflight_burst: http.preflight_burst.unwrap_or(128),
             enabled,
             module_configs,
             origins,
@@ -258,6 +289,36 @@ impl Settings {
     /// 全域請求突發容量上限（預設 256）。
     pub fn rate_limit_burst(&self) -> u32 {
         self.rate_limit_burst
+    }
+
+    /// 每個來源 IP 每秒補充的權杖數，最多等於全域速率。
+    pub fn per_ip_rate_per_sec(&self) -> u32 {
+        self.per_ip_rate_per_sec
+    }
+
+    /// 每個來源 IP 的突發容量，最多等於全域容量。
+    pub fn per_ip_burst(&self) -> u32 {
+        self.per_ip_burst
+    }
+
+    /// 所有分片合計可追蹤的來源數上限，調整須重啟。
+    pub fn per_ip_capacity(&self) -> usize {
+        self.per_ip_capacity
+    }
+
+    /// 來源桶補滿後可回收所需的最短閒置時間。
+    pub fn per_ip_idle(&self) -> Duration {
+        self.per_ip_idle
+    }
+
+    /// 預檢請求獨立共用桶每秒補充的權杖數。
+    pub fn preflight_rate_per_sec(&self) -> u32 {
+        self.preflight_rate_per_sec
+    }
+
+    /// 預檢請求獨立共用桶的突發容量。
+    pub fn preflight_burst(&self) -> u32 {
+        self.preflight_burst
     }
 
     /// 回傳明確啟用的模組。未指定時不啟用任何模組。
@@ -368,6 +429,9 @@ fn diff_restart(old: &Settings, next: &Settings) -> Vec<&'static str> {
     if old.cookie_same_site != next.cookie_same_site {
         restart.push("http.cookie_same_site");
     }
+    if old.per_ip_capacity != next.per_ip_capacity {
+        restart.push("http.per_ip_capacity");
+    }
     restart
 }
 
@@ -405,6 +469,22 @@ fn diff_dynamic(old: &Settings, next: &Settings) -> Vec<&'static str> {
     }
     if old.allow_credentials != next.allow_credentials {
         dynamic.push("http.allow_credentials");
+    }
+    if old.per_ip_rate_per_sec != next.per_ip_rate_per_sec {
+        dynamic.push("http.per_ip_rate_per_sec");
+    }
+    if old.per_ip_burst != next.per_ip_burst {
+        dynamic.push("http.per_ip_burst");
+    }
+
+    if old.per_ip_idle != next.per_ip_idle {
+        dynamic.push("http.per_ip_idle_secs");
+    }
+    if old.preflight_rate_per_sec != next.preflight_rate_per_sec {
+        dynamic.push("http.preflight_rate_per_sec");
+    }
+    if old.preflight_burst != next.preflight_burst {
+        dynamic.push("http.preflight_burst");
     }
     dynamic
 }

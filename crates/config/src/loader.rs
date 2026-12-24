@@ -263,6 +263,12 @@ fn set_environment(raw: &mut Raw, key: &str, value: &str) -> Result<(), ConfigEr
         "http.max_response_bytes" => raw.http.max_response_bytes = Some(count()?),
         "http.rate_limit_per_sec" => raw.http.rate_limit_per_sec = Some(count()?),
         "http.rate_limit_burst" => raw.http.rate_limit_burst = Some(count()?),
+        "http.per_ip_rate_per_sec" => raw.http.per_ip_rate_per_sec = Some(count()?),
+        "http.per_ip_burst" => raw.http.per_ip_burst = Some(count()?),
+        "http.per_ip_capacity" => raw.http.per_ip_capacity = Some(count()?),
+        "http.per_ip_idle_secs" => raw.http.per_ip_idle_secs = Some(count()?),
+        "http.preflight_rate_per_sec" => raw.http.preflight_rate_per_sec = Some(count()?),
+        "http.preflight_burst" => raw.http.preflight_burst = Some(count()?),
         _ => set_module_environment(raw, key, value)?,
     }
     Ok(())

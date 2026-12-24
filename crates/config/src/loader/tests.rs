@@ -459,3 +459,91 @@ fn cookie_settings_fail_closed_and_support_atomic_cors_updates() -> Result<(), C
     assert!(next.allow_credentials());
     Ok(())
 }
+
+#[test]
+fn source_limits_merge_and_classify_reload_changes() -> Result<(), ConfigError> {
+    let defaults = Loader::default().load()?;
+    assert_eq!(
+        (defaults.per_ip_rate_per_sec(), defaults.per_ip_burst()),
+        (16, 32)
+    );
+    assert_eq!(
+        (
+            defaults.preflight_rate_per_sec(),
+            defaults.preflight_burst()
+        ),
+        (64, 128)
+    );
+    assert_eq!(defaults.per_ip_idle(), Duration::from_secs(300));
+    assert_eq!(defaults.per_ip_capacity(), 16_384);
+    let custom = Loader::default()
+        .toml(Source::DefaultFile, "http.per_ip_burst=4")?
+        .environment(
+            "FERRUM",
+            [
+                ("FERRUM__HTTP__PER_IP_RATE_PER_SEC", "2"),
+                ("FERRUM__HTTP__PER_IP_BURST", "6"),
+                ("FERRUM__HTTP__PER_IP_CAPACITY", "100"),
+                ("FERRUM__HTTP__PER_IP_IDLE_SECS", "60"),
+                ("FERRUM__HTTP__PREFLIGHT_RATE_PER_SEC", "5"),
+                ("FERRUM__HTTP__PREFLIGHT_BURST", "10"),
+            ],
+        )?
+        .load()?;
+    assert_eq!(
+        (custom.per_ip_rate_per_sec(), custom.per_ip_burst()),
+        (2, 6)
+    );
+    assert_eq!(custom.per_ip_idle(), Duration::from_secs(60));
+    assert_eq!(custom.per_ip_capacity(), 100);
+    assert_eq!(
+        (custom.preflight_rate_per_sec(), custom.preflight_burst()),
+        (5, 10)
+    );
+    let changes = defaults.changes(&custom);
+    assert_eq!(changes.restart, ["http.per_ip_capacity"]);
+    assert_eq!(
+        changes.dynamic,
+        [
+            "http.per_ip_rate_per_sec",
+            "http.per_ip_burst",
+            "http.per_ip_idle_secs",
+            "http.preflight_rate_per_sec",
+            "http.preflight_burst"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_source_limits_are_rejected_before_publication() {
+    for field in [
+        "per_ip_rate_per_sec=129",
+        "per_ip_burst=257",
+        "per_ip_capacity=1048577",
+        "per_ip_idle_secs=86401",
+        "preflight_rate_per_sec=100001",
+        "preflight_burst=100001",
+        "per_ip_rate_per_sec=0",
+        "per_ip_burst=0",
+        "per_ip_capacity=0",
+        "per_ip_idle_secs=0",
+        "preflight_rate_per_sec=0",
+        "preflight_burst=0",
+    ] {
+        let result = Loader::default()
+            .toml(Source::DefaultFile, &format!("http.{field}"))
+            .and_then(Loader::load);
+        assert!(result.is_err(), "{field}");
+    }
+}
+
+proptest! {
+    #[test]
+    fn implicit_source_limits_follow_smaller_global_budgets(rate in 1u32..=128, burst in 1u32..=256) {
+        let doc = format!("[http]\nrate_limit_per_sec={rate}\nrate_limit_burst={burst}");
+        let actual = Loader::default().toml(Source::DefaultFile,&doc).and_then(Loader::load).expect("全域額度合法");
+        prop_assert_eq!(actual.per_ip_rate_per_sec(),rate.min(16));
+        prop_assert_eq!(actual.per_ip_burst(),burst.min(32));
+    }
+}

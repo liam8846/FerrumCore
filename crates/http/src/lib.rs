@@ -32,7 +32,7 @@ pub use cookie::{CookieAuthenticator, CookieName, CookiePolicy, CookieValue};
 pub use endpoint::{Endpoint, HttpMethod};
 pub use error::{ApiError, ServerError};
 pub use ferrum_config::ModuleConfig;
-pub use integration::RequestEvent;
+pub use integration::{RateLimitStats, RequestEvent};
 pub use policy::ClientInfo;
 pub use routes::{Application, ModuleBundle};
 pub use server::{run, run_on_ephemeral_port, run_until};

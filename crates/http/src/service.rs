@@ -91,7 +91,8 @@ impl Service {
         let gate = Arc::new(Gate::new(
             runtime.reader(),
             capacity,
-            settings.rate_limit_burst(),
+            &settings,
+            application.rate_stats,
             application.namespace,
             application.observer,
         ));

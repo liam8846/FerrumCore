@@ -31,6 +31,8 @@ impl Server {
         }
         command
             .env("FERRUM_MEASUREMENT_CHILD", mode)
+            .env("FERRUM__HTTP__PER_IP_RATE_PER_SEC", "128")
+            .env("FERRUM__HTTP__PER_IP_BURST", "256")
             .env("FERRUM__MODULES__EXAMPLE__ENABLED", "true")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

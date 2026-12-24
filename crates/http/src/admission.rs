@@ -1,5 +1,5 @@
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{
@@ -27,32 +27,15 @@ use crate::policy::{
 use crate::problem::{Language, finalize};
 use crate::routes::Routes;
 
+mod limit;
 pub(crate) mod route;
+#[cfg(test)]
+mod source_tests;
 
 use route::{Admission, RouteName};
 
 #[cfg(test)]
 mod tests;
-
-struct Bucket {
-    tokens: f64,
-    last: Instant,
-}
-
-impl Bucket {
-    fn take(&mut self, now: Instant, per_sec: u32, burst: u32) -> bool {
-        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
-        self.last = now;
-        let max_burst = f64::from(burst);
-        let clamped = self.tokens.min(max_burst);
-        self.tokens = (clamped + elapsed * f64::from(per_sec)).min(max_burst);
-        if self.tokens < 1.0 {
-            return false;
-        }
-        self.tokens -= 1.0;
-        true
-    }
-}
 
 struct DispatchContext {
     ids: Identifiers,
@@ -79,7 +62,7 @@ pub(crate) struct Gate {
     namespace: &'static str,
     waiting: Semaphore,
     running: Arc<Semaphore>,
-    rate: Mutex<Bucket>,
+    limits: limit::Limits,
     observer: Option<Observer>,
 }
 
@@ -87,7 +70,8 @@ impl Gate {
     pub(crate) fn new(
         reader: Reader<Routes>,
         capacity: usize,
-        burst: u32,
+        settings: &ferrum_config::Settings,
+        stats: Arc<crate::RateLimitStats>,
         namespace: &'static str,
         observer: Option<Observer>,
     ) -> Self {
@@ -97,10 +81,7 @@ impl Gate {
             observer,
             waiting: Semaphore::new(capacity + 32),
             running: Arc::new(Semaphore::new(capacity)),
-            rate: Mutex::new(Bucket {
-                tokens: f64::from(burst),
-                last: Instant::now(),
-            }),
+            limits: limit::Limits::new(settings, stats),
         }
     }
 
@@ -166,14 +147,24 @@ impl Gate {
         Ok(())
     }
 
-    fn take_rate(&self, per_sec: u32, burst: u32) -> Result<(), StatusCode> {
-        if !self
-            .rate
-            .lock()
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-            .take(Instant::now(), per_sec, burst)
-        {
-            return Err(StatusCode::TOO_MANY_REQUESTS);
+    fn check_source(
+        &self,
+        path: &str,
+        client: ClientInfo,
+        preflight: bool,
+        lease: &ferrum_runtime::Lease<Routes>,
+    ) -> Result<(), StatusCode> {
+        if client.proxy_fallback {
+            self.limits.proxy_fallback();
+        }
+        if is_probe(path) {
+            return Ok(());
+        }
+        let settings = &lease.data().settings;
+        self.limits
+            .source(client.client_ip(), settings, lease.generation())?;
+        if preflight {
+            self.limits.shared(settings, lease.generation(), true)?;
         }
         Ok(())
     }
@@ -200,6 +191,20 @@ impl Gate {
         let (client, origin_policy) = request_origin(&request, peer_ip, &lease.data().settings)?;
         let https = client.is_https();
         let allow_credentials = https && lease.data().settings.allow_credentials();
+        let cors = match &origin_policy {
+            OriginPolicy::AllowCors(origin) | OriginPolicy::Preflight(origin) => {
+                Some(CorsResponse {
+                    origin: origin.clone(),
+                    credentials: allow_credentials,
+                })
+            }
+            _ => None,
+        };
+        let preflight = matches!(origin_policy, OriginPolicy::Preflight(_));
+        if let Err(status) = self.check_source(request.uri().path(), client, preflight, &lease) {
+            drain_on_reject(request, start, body_pending).await;
+            return Ok(dispatch_outcome(rejection(status), cors, https));
+        }
         if let OriginPolicy::Preflight(origin) = origin_policy {
             let response =
                 preflight_response(&origin, &lease.data().router, request, allow_credentials).await;
@@ -210,13 +215,6 @@ impl Gate {
                 cors: None,
             });
         }
-        let cors = match &origin_policy {
-            OriginPolicy::AllowCors(origin) => Some(CorsResponse {
-                origin: origin.clone(),
-                credentials: allow_credentials,
-            }),
-            _ => None,
-        };
         let response = match QueryParams::parse(request.uri().query()) {
             Ok(query) => self
                 .dispatch_route(
@@ -248,9 +246,9 @@ impl Gate {
         ctx: DispatchContext,
     ) -> Result<Response, StatusCode> {
         let routes = lease.data();
-        if let Err(status) = self.check_admission(routes, &request) {
+        if let Err(status) = self.check_admission(lease, &request) {
             drain_on_reject(request, start, body_pending).await;
-            return Err(status);
+            return Ok(rejection(status));
         }
         let deadline = start + routes.settings.request_timeout();
         request.extensions_mut().insert(Admission {
@@ -273,14 +271,16 @@ impl Gate {
         }
     }
 
-    fn check_admission(&self, routes: &Routes, request: &Request<Body>) -> Result<(), StatusCode> {
+    fn check_admission(
+        &self,
+        lease: &ferrum_runtime::Lease<Routes>,
+        request: &Request<Body>,
+    ) -> Result<(), StatusCode> {
+        let routes = lease.data();
         let path = request.uri().path();
-        let is_probe = matches!(path, "/health/startup" | "/health/live" | "/health/ready");
-        if !is_probe {
-            self.take_rate(
-                routes.settings.rate_limit_per_sec(),
-                routes.settings.rate_limit_burst(),
-            )?;
+        if !is_probe(path) {
+            self.limits
+                .shared(&routes.settings, lease.generation(), false)?;
         }
         if path.starts_with("/api/")
             && !routes
@@ -294,6 +294,10 @@ impl Gate {
         }
         Ok(())
     }
+}
+
+fn is_probe(path: &str) -> bool {
+    matches!(path, "/health/startup" | "/health/live" | "/health/ready")
 }
 
 fn request_origin(
@@ -317,6 +321,16 @@ fn request_origin(
     )
     .map_err(|status| (status, https))?;
     Ok((client, origin))
+}
+
+fn rejection(status: StatusCode) -> Response {
+    let mut response = status.into_response();
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, header::HeaderValue::from_static("1"));
+    }
+    response
 }
 
 fn dispatch_outcome(

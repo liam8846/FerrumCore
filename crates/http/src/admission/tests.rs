@@ -49,7 +49,10 @@ struct Pending;
 
 #[tokio::test(start_paused = true)]
 async fn rate_rejection_closes_unread_post_but_preserves_normal_reuse() {
-    let service = start(ENABLED).await;
+    let service = start(&format!(
+        "[http]\nper_ip_rate_per_sec=128\nper_ip_burst=256\n{ENABLED}"
+    ))
+    .await;
     let gate = &service.gate;
     let success = gate.respond(post(r#"{"value":1}"#), ids(), local()).await;
     assert_eq!(success.status(), 200);
@@ -178,11 +181,15 @@ async fn full_queue_rejects_immediately_and_capacity_recovers_after_timeout() {
 #[tokio::test(start_paused = true)]
 async fn rate_is_separate_from_capacity_and_refills_at_a_bounded_rate() {
     let service = start(ENABLED).await;
-    for _ in 0..256 {
+    for i in 0..256u16 {
         assert_eq!(
             service
                 .gate
-                .respond(post(r#"{"value":1}"#), ids(), local())
+                .respond(
+                    post(r#"{"value":1}"#),
+                    ids(),
+                    IpAddr::from([192, 0, 2, (i / 32) as u8])
+                )
                 .await
                 .status(),
             200
@@ -239,8 +246,12 @@ async fn unknown_endpoint_consumes_small_body_and_bounds_pending_wait() {
 
 #[tokio::test(start_paused = true)]
 async fn rate_limit_keeps_only_drained_connections_reusable() {
-    let service = start(ENABLED).await;
-    service.gate.rate.lock().expect("速率桶").tokens = 0.0;
+    let service = start(&format!("[http]\nrate_limit_burst=1\n{ENABLED}")).await;
+    let first = service
+        .gate
+        .respond(post(r#"{"value":1}"#), ids(), IpAddr::from([192, 0, 2, 1]))
+        .await;
+    assert_eq!(first.status(), 200);
     let mut waiting = post("{}");
     waiting
         .headers_mut()
