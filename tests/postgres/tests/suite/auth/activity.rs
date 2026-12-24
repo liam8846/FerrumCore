@@ -1,6 +1,43 @@
 use super::*;
 use std::time::Duration;
 
+pub(super) async fn parallel_cleanup(
+    fixture: &Fixture<'_>,
+    first: &PostgresStore<'_>,
+    second: &PostgresStore<'_>,
+) -> Result {
+    let mut admin = fixture.admin().await?;
+    let mut observer = fixture.admin().await?;
+    sqlx::query("INSERT INTO ferrum_auth.operations(id,expires) SELECT decode(lpad(to_hex(i),32,'0'),'hex'),now() FROM generate_series(1,130) i")
+        .execute(&mut admin).await?;
+    sqlx::query("BEGIN").execute(&mut admin).await?;
+    let pid = sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
+        .fetch_one(&mut admin)
+        .await?;
+    sqlx::query("LOCK TABLE ferrum_auth.operations IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut admin)
+        .await?;
+    let contend = async {
+        wait_for_blocker(&mut observer, pid).await?;
+        let start = Instant::now();
+        let skipped = second.cleanup(until()).await;
+        let elapsed = start.elapsed();
+        sqlx::query("ROLLBACK").execute(&mut admin).await?;
+        assert_eq!(skipped?, 0);
+        eprintln!(
+            "PostgreSQL {} cleanup skipped={elapsed:?}",
+            fixture.cluster.version
+        );
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    let (deleted, skipped) = tokio::join!(first.cleanup(until()), contend);
+    skipped?;
+    assert_eq!(deleted?, 128);
+    assert_eq!(second.cleanup(until()).await?, 2);
+    assert_eq!(first.cleanup(until()).await?, 0);
+    Ok(())
+}
+
 pub(super) async fn timestamps(
     fixture: &Fixture<'_>,
     store: &PostgresStore<'_>,

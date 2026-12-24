@@ -185,7 +185,7 @@ impl<'a> PostgresStore<'a> {
     }
 
     /// 單次最多各清理 128 筆失效工作階段及過期查證紀錄。呼叫端可取消或停止排程。
-    /// 逾時須先查證，清理進度不影響驗證期限。
+    /// 其他副本正在清理時直接回傳零。逾時須先查證，清理進度不影響驗證期限。
     ///
     /// ```
     /// # async fn example(store: &ferrum_module_auth::PostgresStore<'_>, until: std::time::Instant) {
@@ -194,13 +194,29 @@ impl<'a> PostgresStore<'a> {
     /// ```
     pub async fn cleanup(&self, deadline: Instant) -> Result<u64, AuthError> {
         let mut started = false;
-        self.cleanup_once(deadline, &mut started).await
+        Ok(self
+            .cleanup_once(deadline, &mut started)
+            .await?
+            .unwrap_or_default())
     }
 
-    async fn cleanup_once(&self, deadline: Instant, started: &mut bool) -> Result<u64, AuthError> {
+    async fn cleanup_once(
+        &self,
+        deadline: Instant,
+        started: &mut bool,
+    ) -> Result<Option<u64>, AuthError> {
         check(deadline)?;
         self.db
             .try_transaction(Isolation::ReadCommitted, deadline.into(), async |conn| {
+                let acquired = sqlx::query_scalar!(
+                    "SELECT pg_try_advisory_xact_lock(1178949965, 2) AS \"acquired!\""
+                )
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(PostgresError::from)?;
+                if !acquired {
+                    return Ok(None);
+                }
                 let now = clock_raw(conn).await?;
                 *started = true;
                 let sessions = sqlx::query!(
@@ -220,7 +236,7 @@ impl<'a> PostgresStore<'a> {
                 .execute(conn)
                 .await
                 .map_err(PostgresError::from)?;
-                Ok::<_, PostgresError>(sessions.rows_affected() + operations.rows_affected())
+                Ok::<_, PostgresError>(Some(sessions.rows_affected() + operations.rows_affected()))
             })
             .await
             .map_err(|error| match error {
@@ -238,12 +254,17 @@ impl<'a> PostgresStore<'a> {
 
 enum Cleanup {
     Completed(u64),
+    Contended,
     Deferred,
 }
 
-fn cleanup_outcome(started: bool, result: Result<u64, AuthError>) -> Result<Cleanup, AuthError> {
+fn cleanup_outcome(
+    started: bool,
+    result: Result<Option<u64>, AuthError>,
+) -> Result<Cleanup, AuthError> {
     match result {
-        Ok(count) => Ok(Cleanup::Completed(count)),
+        Ok(Some(count)) => Ok(Cleanup::Completed(count)),
+        Ok(None) => Ok(Cleanup::Contended),
         Err(AuthError::Unavailable | AuthError::ResultUnknown) if !started => Ok(Cleanup::Deferred),
         Err(error) => Err(error),
     }
@@ -262,6 +283,10 @@ async fn schedule_cleanup<F: Future<Output = Result<Cleanup, AuthError>>>(
         delay = match batch().await {
             Ok(Cleanup::Completed(count)) => {
                 stats.success(count);
+                interval
+            }
+            Ok(Cleanup::Contended) => {
+                stats.skip();
                 interval
             }
             Ok(Cleanup::Deferred) => {

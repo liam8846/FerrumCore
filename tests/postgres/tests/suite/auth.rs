@@ -106,6 +106,7 @@ async fn exercise(
         Err(AuthError::Conflict)
     ));
     cleanup_permissions(fixture, first).await?;
+    activity::parallel_cleanup(fixture, first, second).await?;
     let owner = account(first, &name).await?;
     assert!(id == owner.account);
     throttle(fixture, first, second, owner, &name).await?;

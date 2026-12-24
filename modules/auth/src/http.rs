@@ -160,7 +160,7 @@ fn install(
                     &observer.cleanup,
                 )
                 .await
-                .map_err(|_| ServerError::Dependency)
+                .map_err(|error| ServerError::maintenance_failed(&error))
         })?;
     }
     let state = Arc::new(State {

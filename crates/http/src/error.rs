@@ -170,6 +170,18 @@ pub enum ServerError {
 }
 
 impl ServerError {
+    /// 維護工作無法繼續時記錄固定錯誤碼，並要求服務停止接受新請求。
+    ///
+    /// ```
+    /// use ferrum_http::ServerError;
+    /// let error = ServerError::maintenance_failed(&ServerError::State);
+    /// assert!(matches!(error, ServerError::Dependency));
+    /// ```
+    pub fn maintenance_failed(error: &impl FerrumError) -> Self {
+        ferrum_observability::event("maintenance.failed", Some(error.metadata().code()));
+        Self::Dependency
+    }
+
     /// 只供內部日誌使用的穩定錯誤碼。
     pub fn code(&self) -> ErrorCode {
         self.metadata().code()

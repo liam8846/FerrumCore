@@ -58,7 +58,7 @@ impl Report {
     }
 
     #[cfg(feature = "auth")]
-    fn auth_samples(&self) -> [Sample; 12] {
+    fn auth_samples(&self) -> [Sample; 13] {
         let login = self.auth.login();
         let cleanup = self.auth.cleanup();
         [
@@ -91,6 +91,11 @@ impl Report {
                 "ferrum_auth_cleanup_failures_total",
                 "停止排程的清理失敗次數",
                 cleanup.failures(),
+            ),
+            (
+                "ferrum_auth_cleanup_contended_total",
+                "其他副本清理中而略過的批次數",
+                cleanup.contended(),
             ),
             (
                 "ferrum_auth_cleanup_deferred_total",
@@ -191,7 +196,7 @@ pub(super) fn install(
     } else {
         None
     };
-    let mut registry = Registry::new(25 + 6 + if cfg!(feature = "auth") { 12 } else { 0 })
+    let mut registry = Registry::new(25 + 6 + if cfg!(feature = "auth") { 13 } else { 0 })
         .map_err(|_| ServerError::State)?;
     let report = Arc::new(Report {
         requests: Prometheus::http(&mut registry).map_err(|_| ServerError::State)?,

@@ -14,6 +14,7 @@ pub struct CleanupStats {
     runs: AtomicU64,
     failures: AtomicU64,
     deferred: AtomicU64,
+    contended: AtomicU64,
     deleted: AtomicU64,
     last_success: AtomicU64,
     backoff: AtomicU64,
@@ -22,6 +23,15 @@ pub struct CleanupStats {
 }
 
 impl CleanupStats {
+    /// 其他副本持有清理鎖而略過的批次數，不計入成功或失敗次數。
+    pub fn contended(&self) -> u64 {
+        self.contended.load(Relaxed)
+    }
+
+    pub(super) fn skip(&self) {
+        self.contended.fetch_add(1, Relaxed);
+    }
+
     /// 開始的批次數。
     pub fn runs(&self) -> u64 {
         self.runs.load(Relaxed)

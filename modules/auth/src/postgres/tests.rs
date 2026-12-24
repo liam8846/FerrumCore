@@ -21,6 +21,28 @@ proptest! {
 }
 
 #[tokio::test(start_paused = true)]
+async fn skipped_batch_does_not_report_deletion_or_success() -> Result<(), AuthError> {
+    let stats = CleanupStats::default();
+    schedule_cleanup(
+        tokio::time::sleep(Duration::from_millis(2500)),
+        &stats,
+        || std::future::ready(cleanup_outcome(false, Ok(None))),
+    )
+    .await?;
+    assert_eq!((stats.runs(), stats.contended()), (2, 2));
+    assert_eq!(
+        (
+            stats.failures(),
+            stats.last_success(),
+            stats.deleted(),
+            stats.backoff()
+        ),
+        (0, 0, 0, 0)
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
 async fn fatal_cleanup_errors_stop_and_preserve_the_cause() {
     for error in [AuthError::Configuration, AuthError::ResultUnknown] {
         let stats = CleanupStats::default();
