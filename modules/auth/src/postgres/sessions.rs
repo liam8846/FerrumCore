@@ -141,10 +141,7 @@ impl SessionStore for PostgresStore<'_> {
         self.transaction(deadline, async |conn| {
             let (mut session, now) = current(conn, digest).await?;
             let used = time(now)?;
-            if used
-                .duration_since(session.last_used)
-                .is_ok_and(|age| age.as_secs() >= 60)
-            {
+            if session.activity_due(used) {
                 sqlx::query!(
                     "UPDATE ferrum_auth.sessions SET last_used=$2 WHERE id=$1",
                     number(session.id.0)?,

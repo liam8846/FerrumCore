@@ -12,6 +12,7 @@ use ferrum_module_auth::{
 use secrecy::SecretString;
 use std::time::Instant;
 
+mod activity;
 mod revocation;
 
 fn until() -> Instant {
@@ -110,6 +111,8 @@ async fn exercise(
     throttle(fixture, first, second, owner, &name).await?;
     rotate(first, second, owner).await?;
     expiry(fixture, first, owner).await?;
+    activity::timestamps(fixture, first, owner).await?;
+    activity::measure(fixture, first, second, owner).await?;
     unknown(fixture, first, second, owner).await?;
     revocation::race(first, second, owner).await?;
     revocation::retired(fixture, first, second, owner).await?;

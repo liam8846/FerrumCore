@@ -21,7 +21,7 @@ pub struct Session {
     pub generation: NonZeroU64,
     /// 首次建立時間，更新時保留。
     pub created: SystemTime,
-    /// 最近一次有效活動的時間。
+    /// 最近一次已記錄的活動時間。一般驗證的未記錄活動可落後不足 60 秒。
     pub last_used: SystemTime,
 }
 
@@ -31,6 +31,12 @@ pub(crate) const REVOCATION_WINDOW: Duration = Duration::from_secs(300);
 pub(crate) const RETIRED_LIMIT: u16 = 64;
 
 impl Session {
+    #[cfg(any(feature = "postgres", test))]
+    pub(crate) fn activity_due(&self, now: SystemTime) -> bool {
+        now.duration_since(self.last_used)
+            .is_ok_and(|age| age >= Duration::from_secs(60))
+    }
+
     /// 單一帳號同時有效的工作階段上限，超額撤銷最舊者。
     pub const MAX_ACTIVE: usize = 5;
 
@@ -62,7 +68,8 @@ impl Session {
 /// 跨副本共享的工作階段契約。各操作須遵守父截止時間，在交易內核對帳號狀態和版本。
 /// 逾時或提交未明回傳 `ResultUnknown`，無效憑證回傳 `Denied`。
 pub trait SessionStore: Send + Sync {
-    /// 查證憑證並更新活動時間，禁止復活已失效的紀錄。
+    /// 先查證憑證，距上次紀錄滿 60 秒才更新活動時間。閒置期限以已記錄時間為準，
+    /// 可能比最後一次請求早不足 60 秒到期，禁止復活已失效的紀錄。
     fn validate(
         &self,
         digest: &SessionDigest,

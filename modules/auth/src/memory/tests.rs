@@ -48,6 +48,31 @@ fn time(db: &Memory, secs: u64) {
         Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs));
 }
 #[tokio::test]
+async fn validation_coalesces_activity_but_rotation_always_refreshes_it() -> Result<(), AuthError> {
+    let (db, owner) = setup().await?;
+    let issued = issue(&db, owner, 1).await?;
+    let epoch = issued.created;
+    for (second, recorded) in [(59, 0), (60, 60), (119, 60)] {
+        time(&db, second);
+        let session = db.validate(&digest(1), deadline()).await?;
+        assert_eq!(session.last_used, epoch + Duration::from_secs(recorded));
+    }
+    let rotated = db.rotate(&digest(1), digest(2), deadline()).await?;
+    assert_eq!(rotated.last_used, epoch + Duration::from_secs(119));
+    time(&db, 178);
+    assert_eq!(
+        db.validate(&digest(2), deadline()).await?.last_used,
+        rotated.last_used
+    );
+    time(&db, 1919);
+    assert!(matches!(
+        db.validate(&digest(2), deadline()).await,
+        Err(AuthError::Denied)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
 async fn retired_keys_only_revoke_their_session_within_the_bounded_window() -> Result<(), AuthError>
 {
     let (db, owner) = setup().await?;

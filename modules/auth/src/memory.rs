@@ -71,10 +71,7 @@ impl State {
         if !session.active(account.credentials.version, now) {
             return Err(AuthError::Denied);
         }
-        Ok(Session {
-            last_used: now,
-            ..session
-        })
+        Ok(session)
     }
 
     fn issue(
@@ -204,8 +201,11 @@ impl SessionStore for Memory {
         deadline: Instant,
     ) -> Result<Session, AuthError> {
         self.transaction(deadline, |state, now| {
-            let session = state.current(digest, now)?;
-            state.sessions.insert(digest.clone(), session);
+            let mut session = state.current(digest, now)?;
+            if session.activity_due(now) {
+                session.last_used = now;
+                state.sessions.insert(digest.clone(), session);
+            }
             Ok(session)
         })
     }
@@ -218,6 +218,7 @@ impl SessionStore for Memory {
     ) -> Result<Session, AuthError> {
         self.transaction(deadline, |state, now| {
             let mut session = state.current(old, now)?;
+            session.last_used = now;
             if state.sessions.contains_key(&new) || state.retired.contains_key(&new) {
                 return Err(AuthError::Conflict);
             }
