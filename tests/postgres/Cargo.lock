@@ -716,6 +716,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrumcore-module-auth"
+version = "0.1.0"
+dependencies = [
+ "ferrumcore-db-postgres",
+ "ferrumcore-error",
+ "ferrumcore-kernel",
+ "ferrumcore-migration",
+ "getrandom 0.4.4",
+ "secrecy",
+ "sqlx",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "ferrumcore-module-example"
 version = "0.1.0"
 dependencies = [
@@ -732,6 +747,7 @@ dependencies = [
  "ferrumcore-db",
  "ferrumcore-db-postgres",
  "ferrumcore-migration",
+ "ferrumcore-module-auth",
  "ferrumcore-module-example",
  "secrecy",
  "sqlx",

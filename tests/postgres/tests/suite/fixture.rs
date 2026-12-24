@@ -13,6 +13,7 @@ use super::Result;
 pub(super) struct Cluster {
     pub(super) directory: PathBuf,
     pub(super) port: u16,
+    pub(super) version: i32,
     pub(super) owner: String,
 }
 
@@ -44,6 +45,7 @@ impl Cluster {
                 std::env::var_os("FERRUM_TEST_DIRECTORY").ok_or("缺少測試叢集")?,
             ),
             port: std::env::var("FERRUM_TEST_PORT")?.parse()?,
+            version: 180007,
             owner: std::env::var("FERRUM_TEST_OWNER")?,
         };
         if !cluster
@@ -91,7 +93,7 @@ impl Cluster {
         let version: i32 = sqlx::query_scalar("SELECT current_setting('server_version_num')::int4")
             .fetch_one(&mut connection)
             .await?;
-        assert_eq!(version, 180007);
+        assert_eq!(version, self.version);
         Ok(connection)
     }
 
@@ -121,7 +123,11 @@ impl Cluster {
             .execute(&mut admin)
             .await?;
         outcome?;
-        println!("通過 PostgreSQL 18.7 {case}");
+        println!(
+            "通過 PostgreSQL {}.{} {case}",
+            self.version / 10000,
+            self.version % 10000
+        );
         Ok(())
     }
 }

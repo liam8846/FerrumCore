@@ -106,9 +106,9 @@ pub struct Credentials {
 /// 已知帳號的失敗視窗。以儲存層的時間為準，成功時重設為預設值。
 #[derive(Clone, Copy, Default)]
 pub struct FailureWindow {
-    started: Option<SystemTime>,
-    failures: u32,
-    blocked_until: Option<SystemTime>,
+    pub(crate) started: Option<SystemTime>,
+    pub(crate) failures: u32,
+    pub(crate) blocked_until: Option<SystemTime>,
 }
 
 impl FailureWindow {

@@ -1,6 +1,7 @@
-//! 同一 PostgreSQL 18 測試叢集，每個案例使用新建且不共用的資料庫。
+//! PostgreSQL 16 至 18 測試叢集，每個案例使用新建且不共用的資料庫。
 #![forbid(unsafe_code)]
 
+mod auth;
 #[cfg(feature = "containers")]
 mod container;
 mod failures;
@@ -19,6 +20,7 @@ async fn postgres_18_contracts() -> Result {
     let cluster = resource.cluster();
     #[cfg(not(feature = "containers"))]
     let cluster = fixture::Cluster::local()?;
+    cluster.run("auth", auth::contracts).await?;
     cluster.run("upgrade", migrations::upgrade).await?;
     cluster.run("concurrent", migrations::concurrent).await?;
     cluster.run("history", migrations::history).await?;
@@ -39,5 +41,26 @@ async fn postgres_18_contracts() -> Result {
     cluster.run("schema", offline::validate).await?;
     #[cfg(feature = "containers")]
     resource.stop().await?;
+    Ok(())
+}
+
+#[cfg(feature = "containers")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn postgres_16_and_17_auth_contracts() -> Result {
+    for (image, version) in [
+        (
+            "16.16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084",
+            160016,
+        ),
+        (
+            "17.12@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57",
+            170012,
+        ),
+    ] {
+        let resource = container::Resource::start_with(image, version).await?;
+        let result = resource.cluster().run("auth", auth::contracts).await;
+        resource.stop().await?;
+        result?;
+    }
     Ok(())
 }

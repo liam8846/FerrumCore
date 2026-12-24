@@ -12,7 +12,10 @@ use super::{Result, fixture::Fixture};
 pub(super) async fn validate(fixture: &Fixture<'_>) -> Result {
     let writer = fixture.connect(Role::Migrator).await?;
     writer
-        .migrate(&ferrum_module_example::migrations()?)
+        .migrate(&ferrum_migration::Plan::merge([
+            ferrum_module_example::migrations()?,
+            ferrum_module_auth::migrations()?,
+        ])?)
         .await?;
     writer.close().await?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -54,7 +57,9 @@ fn compare(root: &Path, scratch: &Path, fixture: &Fixture<'_>) -> Result {
             "--locked",
             "--offline",
             "-p",
-            "ferrumcore-db-postgres",
+            "ferrumcore-module-auth",
+            "--features",
+            "postgres",
         ])
         .env("CARGO_TARGET_DIR", scratch.join("build"))
         .env("DATABASE_URL", url.expose_secret())
@@ -64,7 +69,8 @@ fn compare(root: &Path, scratch: &Path, fixture: &Fixture<'_>) -> Result {
     if !result.status.success() {
         return Err("無法以實際結構重新產生中繼資料，已遮蔽驅動輸出".into());
     }
-    let checked = queries(&root.join("crates/db-postgres/.sqlx"))?;
+    let mut checked = queries(&root.join("crates/db-postgres/.sqlx"))?;
+    checked.extend(queries(&root.join("modules/auth/.sqlx"))?);
     let generated = queries(&cache)?;
     if checked.is_empty() || generated != checked {
         return Err("SQLx 離線中繼資料缺漏、多餘或過期".into());

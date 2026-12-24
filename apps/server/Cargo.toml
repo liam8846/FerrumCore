@@ -12,6 +12,7 @@ workspace = true
 [features]
 default = []
 example = ["dep:ferrumcore-module-example", "dep:serde"]
+auth-storage = ["postgres", "dep:ferrumcore-module-auth"]
 postgres = ["dep:ferrumcore-db-postgres", "dep:ferrumcore-error", "dep:ferrumcore-health", "dep:ferrumcore-migration", "ferrumcore-module-example?/migration"]
 metrics = ["dep:ferrumcore-metrics"]
 openapi = ["dep:ferrumcore-openapi", "dep:utoipa"]
@@ -24,6 +25,7 @@ ferrumcore-metrics = { workspace = true, optional = true, features = ["prometheu
 ferrumcore-migration = { workspace = true, optional = true }
 ferrumcore-openapi = { workspace = true, optional = true }
 ferrumcore-http.workspace = true
+ferrumcore-module-auth = { workspace = true, optional = true, features = ["postgres"] }
 ferrumcore-module-example = { workspace = true, optional = true }
 ferrumcore-observability.workspace = true
 serde = { workspace = true, optional = true }

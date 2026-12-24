@@ -26,8 +26,13 @@ async fn run() -> Result<(), ErrorCode> {
     if args.next().is_some() || !matches!(command, Some("--plan" | "--check" | "--apply")) {
         return Err(error_code!("migrator.invalid_command"));
     }
-    let plan = Plan::merge([ferrum_module_example::migrations().map_err(|e| e.metadata().code())?])
-        .map_err(|e| e.metadata().code())?;
+    let plan = Plan::merge([
+        #[cfg(feature = "auth-storage")]
+        ferrum_module_auth::migrations().map_err(|e| e.metadata().code())?,
+        #[cfg(feature = "example")]
+        ferrum_module_example::migrations().map_err(|e| e.metadata().code())?,
+    ])
+    .map_err(|e| e.metadata().code())?;
     if command == Some("--plan") {
         return describe(&plan).map_err(|_| error_code!("migrator.output_failed"));
     }

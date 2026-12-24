@@ -20,6 +20,7 @@ ferrumcore-db-postgres = { path = "../../crates/db-postgres", version = "0.1.0" 
 ferrumcore-migration = { path = "../../crates/migration", version = "0.1.0" }
 ferrumcore-metrics = { path = "../../crates/metrics", version = "0.1.0" }
 ferrumcore-openapi = { path = "../../crates/openapi", version = "0.1.0" }
+ferrumcore-module-auth = { path = "../../modules/auth", version = "0.1.0" }
 ferrumcore-module-example = { path = "modules/example", version = "0.1.0" }
 proptest = { version = "1.12.0", default-features = false, features = ["alloc", "no_std"] }
 serde = { version = "1.0.230", features = ["derive"] }
@@ -66,6 +67,7 @@ workspace = true
 [features]
 default = []
 example = ["dep:ferrumcore-module-example", "dep:serde"]
+auth-storage = ["postgres", "dep:ferrumcore-module-auth"]
 postgres = ["dep:ferrumcore-db-postgres", "dep:ferrumcore-error", "dep:ferrumcore-health", "dep:ferrumcore-migration", "ferrumcore-module-example?/migration"]
 metrics = ["dep:ferrumcore-metrics"]
 openapi = ["dep:ferrumcore-openapi", "dep:utoipa"]
@@ -78,6 +80,7 @@ ferrumcore-metrics = { workspace = true, optional = true, features = ["prometheu
 ferrumcore-migration = { workspace = true, optional = true }
 ferrumcore-openapi = { workspace = true, optional = true }
 ferrumcore-http.workspace = true
+ferrumcore-module-auth = { workspace = true, optional = true, features = ["postgres"] }
 ferrumcore-module-example = { workspace = true, optional = true }
 ferrumcore-observability.workspace = true
 serde = { workspace = true, optional = true }

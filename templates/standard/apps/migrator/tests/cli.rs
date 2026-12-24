@@ -33,9 +33,18 @@ fn offline_plan_lists_stable_revisions_and_digests_only() -> std::io::Result<()>
     let output = command().arg("--plan").output()?;
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(stdout.lines().count(), 2);
-    for (index, line) in stdout.lines().enumerate() {
-        let prefix = format!("example@{} sha256=", index + 1);
+    let auth = if cfg!(feature = "auth-storage") {
+        13
+    } else {
+        0
+    };
+    let example = if cfg!(feature = "example") { 2 } else { 0 };
+    assert_eq!(stdout.lines().count(), auth + example);
+    let revisions = (1..=auth)
+        .map(|v| ("auth", v))
+        .chain((1..=example).map(|v| ("example", v)));
+    for ((module, version), line) in revisions.zip(stdout.lines()) {
+        let prefix = format!("{module}@{version} sha256=");
         let digest = line.strip_prefix(&prefix).expect("符合計畫順序");
         assert_eq!(digest.len(), 64);
         assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));

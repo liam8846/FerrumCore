@@ -14,9 +14,14 @@ workspace = true
 
 [features]
 default = []
+migration = ["dep:ferrumcore-migration"]
+postgres = ["migration", "dep:ferrumcore-db-postgres", "dep:sqlx", "dep:getrandom", "dep:tokio"]
 password = ["dep:argon2", "dep:getrandom", "dep:sha2", "dep:tokio"]
 
 [dependencies]
+ferrumcore-migration = { workspace = true, optional = true }
+ferrumcore-db-postgres = { workspace = true, optional = true }
+sqlx = { workspace = true, optional = true }
 ferrumcore-error.workspace = true
 ferrumcore-kernel.workspace = true
 secrecy.workspace = true

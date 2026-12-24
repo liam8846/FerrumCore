@@ -16,6 +16,7 @@ containers = ["dep:testcontainers"]
 ferrumcore-db = { path = "../../crates/db", version = "0.1.0" }
 ferrumcore-db-postgres = { path = "../../crates/db-postgres", version = "0.1.0" }
 ferrumcore-migration = { path = "../../crates/migration", version = "0.1.0" }
+ferrumcore-module-auth = { path = "../../modules/auth", version = "0.1.0", features = ["postgres"] }
 ferrumcore-module-example = { path = "../../modules/example", version = "0.1.0", features = ["migration"] }
 secrecy = { version = "0.10.3", default-features = false }
 sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-webpki"] }

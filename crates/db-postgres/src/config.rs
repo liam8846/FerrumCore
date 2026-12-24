@@ -269,7 +269,6 @@ impl ConnectionSettings {
             .statement_cache_capacity(self.statement_cache)
             .options([
                 ("statement_timeout", operation.as_str()),
-                ("transaction_timeout", operation.as_str()),
                 ("idle_in_transaction_session_timeout", operation.as_str()),
                 ("lock_timeout", lock.as_str()),
                 ("search_path", "pg_catalog"),

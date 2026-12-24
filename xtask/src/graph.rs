@@ -41,6 +41,7 @@ pub(super) fn check(root: &Path) -> io::Result<bool> {
             "sqlx",
             "metrics",
             "utoipa",
+            "ferrumcore-module-auth",
             "ferrumcore-module-example",
             "ferrumcore-migration",
         ] {

@@ -46,15 +46,13 @@ pub(super) fn attach(
 }
 
 fn load_plan() -> Result<ferrum_migration::Plan, ServerError> {
-    #[cfg(feature = "example")]
-    {
-        ferrum_migration::Plan::merge([ferrum_module_example::migrations().map_err(failed)?])
-            .map_err(failed)
-    }
-    #[cfg(not(feature = "example"))]
-    {
-        ferrum_migration::Plan::merge([]).map_err(failed)
-    }
+    ferrum_migration::Plan::merge([
+        #[cfg(feature = "auth-storage")]
+        ferrum_module_auth::migrations().map_err(failed)?,
+        #[cfg(feature = "example")]
+        ferrum_module_example::migrations().map_err(failed)?,
+    ])
+    .map_err(failed)
 }
 
 pub(super) async fn close(database: Option<Arc<Database>>) -> Result<(), ServerError> {

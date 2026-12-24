@@ -39,3 +39,41 @@ pub fn descriptor() -> Result<ModuleDescriptor, KernelError> {
         "帳號與工作階段管理",
     )
 }
+
+#[cfg(feature = "postgres")]
+mod postgres;
+#[cfg(feature = "postgres")]
+pub use postgres::{OperationId, Permission, PostgresStore};
+
+/// 建立依版本排序的認證遷移。任一修訂不合法時整份計畫失敗。
+///
+/// ```
+/// assert!(ferrum_module_auth::migrations().is_ok_and(|p| p.ordered().len() == 13));
+/// ```
+#[cfg(feature = "migration")]
+pub fn migrations() -> Result<ferrum_migration::Plan, ferrum_migration::MigrationError> {
+    use ferrum_migration::{Migration, Plan, Revision};
+    let statements = [
+        include_str!("../migrations/001_schema.sql"),
+        include_str!("../migrations/002_accounts.sql"),
+        include_str!("../migrations/003_permissions.sql"),
+        include_str!("../migrations/004_sessions.sql"),
+        include_str!("../migrations/005_owner.sql"),
+        include_str!("../migrations/006_expiry.sql"),
+        include_str!("../migrations/007_operations.sql"),
+        include_str!("../migrations/008_retention.sql"),
+        include_str!("../migrations/009_usage.sql"),
+        include_str!("../migrations/010_account_access.sql"),
+        include_str!("../migrations/011_session_access.sql"),
+        include_str!("../migrations/012_permission_access.sql"),
+        include_str!("../migrations/013_operation_access.sql"),
+    ];
+    let mut previous = None;
+    let mut entries = Vec::new();
+    for (version, sql) in (1u32..).zip(statements) {
+        let revision = Revision::new("auth", version)?;
+        entries.push(Migration::new(revision.clone(), sql, previous)?);
+        previous = Some(revision);
+    }
+    Plan::new(entries)
+}

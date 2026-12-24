@@ -69,6 +69,9 @@ fn standard_contains_only_the_necessary_migration_and_offline_inputs() -> io::Re
         "config/caddy.toml.example",
         "framework/crates/db-postgres/sql/history.sql",
         "framework/crates/db-postgres/sql/session.sql",
+        "framework/modules/auth/src/postgres.rs",
+        "framework/modules/auth/migrations/013_operation_access.sql",
+        "framework/modules/auth/Cargo.toml",
         "framework/crates/openapi/src/lib.rs",
         "framework/crates/metrics/src/lib.rs",
         "framework/crates/migration/src/lib.rs",
@@ -77,18 +80,8 @@ fn standard_contains_only_the_necessary_migration_and_offline_inputs() -> io::Re
         assert!(output.join(name).is_file(), "{name}");
     }
     assert_cookie_defaults(&output)?;
-    for name in [
-        "deploy/Caddyfile",
-        "deploy/Caddy.Dockerfile",
-        "deploy/test-caddy.sh",
-        "config/caddy.toml.example",
-    ] {
-        assert_eq!(
-            fs::read(root.join(name))?,
-            fs::read(output.join(name))?,
-            "{name}"
-        );
-    }
+    assert_deployment_files(&root, &output)?;
+    assert_auth_files(&root, &output)?;
     let cache = "crates/db-postgres/.sqlx";
     assert_eq!(
         fs::read_dir(output.join("framework").join(cache))?.count(),
@@ -151,5 +144,37 @@ fn assert_cookie_defaults(output: &Path) -> io::Result<()> {
     );
     assert!(output.join("framework/crates/http/README.md").is_file());
     assert!(output.join("framework/crates/http/src/cookie.rs").is_file());
+    Ok(())
+}
+
+fn assert_deployment_files(root: &Path, output: &Path) -> io::Result<()> {
+    for name in [
+        "deploy/Caddyfile",
+        "deploy/Caddy.Dockerfile",
+        "deploy/test-caddy.sh",
+        "config/caddy.toml.example",
+    ] {
+        assert_eq!(
+            fs::read(root.join(name))?,
+            fs::read(output.join(name))?,
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
+fn assert_auth_files(root: &Path, output: &Path) -> io::Result<()> {
+    let manifest = fs::read_to_string(output.join("Cargo.toml"))?;
+    assert!(manifest.contains("framework/modules/auth"));
+    for directory in ["modules/auth/.sqlx", "modules/auth/migrations"] {
+        for entry in fs::read_dir(root.join(directory))? {
+            let entry = entry?;
+            let copy = output
+                .join("framework")
+                .join(directory)
+                .join(entry.file_name());
+            assert_eq!(fs::read(entry.path())?, fs::read(copy)?);
+        }
+    }
     Ok(())
 }

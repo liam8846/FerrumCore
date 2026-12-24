@@ -155,12 +155,17 @@ pub(super) struct Resource {
     keys: Keys,
     server: ContainerAsync<GenericImage>,
     port: u16,
+    version: i32,
 }
 
 impl Resource {
     pub(super) async fn start() -> Result<Self> {
+        Self::start_with(IMAGE, 180007).await
+    }
+
+    pub(super) async fn start_with(image: &'static str, version: i32) -> Result<Self> {
         let keys = Keys::create()?;
-        let mut request = GenericImage::new("postgres", IMAGE)
+        let mut request = GenericImage::new("postgres", image)
             .with_entrypoint("/bin/bash")
             .with_exposed_port(5432.tcp())
             .with_wait_for(WaitFor::message_on_stdout(
@@ -199,7 +204,12 @@ impl Resource {
             .await
             .map_err(|_| "無法啟動本機 PostgreSQL 測試容器")?;
         let port = server.get_host_port_ipv4(5432.tcp()).await?;
-        let resource = Self { keys, server, port };
+        let resource = Self {
+            keys,
+            server,
+            port,
+            version,
+        };
         resource.cluster().wait_for_startup().await?;
         Ok(resource)
     }
@@ -209,6 +219,7 @@ impl Resource {
             directory: self.keys.0.clone(),
             owner: OWNER.into(),
             port: self.port,
+            version: self.version,
         }
     }
 

@@ -40,9 +40,21 @@ pub(super) fn export(root: &Path, template: &str, destination: &Path) -> io::Res
     if template == "standard" {
         components.extend_from_slice(STANDARD);
     }
-    let workspace = framework_manifest(&fs::read_to_string(root.join("Cargo.toml"))?, &components)?;
+    let mut workspace =
+        framework_manifest(&fs::read_to_string(root.join("Cargo.toml"))?, &components)?;
+    if template == "standard" {
+        workspace = workspace.replace(
+            r#"members = ["crates/*"]"#,
+            r#"members = ["crates/*", "modules/auth"]"#,
+        );
+    }
     let output = new_directory(root, destination)?;
-    let relocated = manifest.replace(r#"path = "../../crates/"#, r#"path = "framework/crates/"#);
+    let relocated = manifest
+        .replace(r#"path = "../../crates/"#, r#"path = "framework/crates/"#)
+        .replace(
+            r#"path = "../../modules/auth""#,
+            r#"path = "framework/modules/auth""#,
+        );
     fs::write(output.join("Cargo.toml"), relocated)?;
     for name in FILES {
         copy_file(&input, &output, name)?;
@@ -123,7 +135,21 @@ fn standard(root: &Path, input: &Path, output: &Path, framework: &Path) -> io::R
     ] {
         copy_file(root, framework, name)?;
     }
-    let cache = Path::new("crates/db-postgres/.sqlx");
+    copy_file(root, framework, "modules/auth/Cargo.toml")?;
+    optional(root, framework, "modules/auth/README.md")?;
+    copy_sources(
+        &root.join("modules/auth/src"),
+        &framework.join("modules/auth/src"),
+    )?;
+    copy_sql_files(
+        &root.join("modules/auth/migrations"),
+        &framework.join("modules/auth/migrations"),
+    )?;
+    copy_cache(root, framework, Path::new("modules/auth/.sqlx"))?;
+    copy_cache(root, framework, Path::new("crates/db-postgres/.sqlx"))
+}
+
+fn copy_cache(root: &Path, framework: &Path, cache: &Path) -> io::Result<()> {
     let source = root.join(cache);
     if !source.symlink_metadata()?.is_dir() {
         return Err(io::ErrorKind::InvalidData.into());

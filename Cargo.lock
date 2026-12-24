@@ -517,6 +517,7 @@ dependencies = [
  "ferrumcore-db-postgres",
  "ferrumcore-error",
  "ferrumcore-migration",
+ "ferrumcore-module-auth",
  "ferrumcore-module-example",
  "tokio",
 ]
@@ -526,12 +527,15 @@ name = "ferrumcore-module-auth"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "ferrumcore-db-postgres",
  "ferrumcore-error",
  "ferrumcore-kernel",
+ "ferrumcore-migration",
  "getrandom 0.4.4",
  "proptest",
  "secrecy",
  "sha2",
+ "sqlx",
  "thiserror",
  "tokio",
 ]
@@ -596,6 +600,7 @@ dependencies = [
  "ferrumcore-http",
  "ferrumcore-metrics",
  "ferrumcore-migration",
+ "ferrumcore-module-auth",
  "ferrumcore-module-example",
  "ferrumcore-observability",
  "ferrumcore-openapi",

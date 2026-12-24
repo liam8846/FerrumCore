@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.permission AS \"permission?\" FROM ferrum_auth.accounts a\n                LEFT JOIN ferrum_auth.permissions p ON a.id=p.account_id\n                WHERE a.id=$1 AND a.revision=$2 AND NOT a.disabled ORDER BY p.permission LIMIT 129",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "permission?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ferrum_auth.permissions",
+            "name": "permission"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "04915382f6fb69938d44792374e527bd0621f057a6c20ba86a5f85cf9a294e70"
+}

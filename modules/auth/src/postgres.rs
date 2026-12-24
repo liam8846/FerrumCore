@@ -1,0 +1,261 @@
+use std::num::NonZeroU64;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use ferrum_db_postgres::{Database, Isolation, PostgresError, TransactionError};
+use ferrum_error::{ErrorCategory, FerrumError};
+use sqlx::PgConnection;
+
+use crate::{AccountId, AccountVersion, AuthError, login::check};
+
+mod accounts;
+mod sessions;
+#[cfg(test)]
+mod tests;
+
+/// 由受信任的呼叫端保留至確認提交結果，不可作為認證憑證。
+#[derive(Clone, Copy)]
+pub struct OperationId([u8; 16]);
+
+impl OperationId {
+    /// 每次異動前產生獨立識別碼，系統亂數不可用時拒絕操作。
+    ///
+    /// ```
+    /// assert!(ferrum_module_auth::OperationId::generate().is_ok());
+    /// ```
+    pub fn generate() -> Result<Self, AuthError> {
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes).map_err(|_| AuthError::Unavailable)?;
+        Ok(Self(bytes))
+    }
+}
+
+/// 小寫 ASCII 權限名稱，最多 64 位元組。
+#[derive(Clone, Eq, PartialEq)]
+pub struct Permission(String);
+
+impl std::str::FromStr for Permission {
+    type Err = AuthError;
+
+    fn from_str(raw: &str) -> Result<Self, AuthError> {
+        if raw.len() > 64
+            || !raw.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            || !raw.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'_')
+            })
+        {
+            return Err(AuthError::InvalidRecord);
+        }
+        Ok(Self(raw.to_owned()))
+    }
+}
+
+impl Permission {
+    /// 已驗證的權限名稱。
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// 借用服務角色連線池，不擁有背景工作。所有時間及狀態以主庫為準。
+pub struct PostgresStore<'a> {
+    db: &'a Database,
+    operation: Option<OperationId>,
+}
+
+impl<'a> PostgresStore<'a> {
+    /// 建立儲存配接器。非服務角色會在操作時遭拒。
+    ///
+    /// ```
+    /// # fn example(db: &ferrum_db_postgres::Database) {
+    /// let store = ferrum_module_auth::PostgresStore::new(db);
+    /// # }
+    /// ```
+    pub fn new(db: &'a Database) -> Self {
+        Self {
+            db,
+            operation: None,
+        }
+    }
+
+    /// 為單次帳號異動、登入決策、輪替或撤銷保留查證識別碼。重用將使整筆交易回復。
+    ///
+    /// ```
+    /// # fn example(store: &ferrum_module_auth::PostgresStore, id: ferrum_module_auth::OperationId) {
+    /// let operation = store.tracked(id);
+    /// # }
+    /// ```
+    pub fn tracked(&self, id: OperationId) -> Self {
+        Self {
+            db: self.db,
+            operation: Some(id),
+        }
+    }
+
+    /// 查證近 24 小時的交易是否已提交。查無資料可能仍在提交或已到期，不可據此重送。
+    /// 失敗登入的計數也會提交，紀錄本身不代表登入成功。
+    ///
+    /// ```
+    /// # async fn example(store: &ferrum_module_auth::PostgresStore<'_>, id: ferrum_module_auth::OperationId, until: std::time::Instant) {
+    /// let result = store.committed(id, until).await;
+    /// # }
+    /// ```
+    pub async fn committed(&self, id: OperationId, deadline: Instant) -> Result<bool, AuthError> {
+        check(deadline)?;
+        self.db
+            .query(deadline.into(), async |conn| {
+                sqlx::query_scalar!(
+                    r#"SELECT EXISTS(SELECT FROM ferrum_auth.operations
+                WHERE id=$1 AND expires>clock_timestamp()) AS "committed!""#,
+                    id.0.as_slice()
+                )
+                .fetch_one(conn)
+                .await
+            })
+            .await
+            .map_err(database)
+    }
+
+    async fn transaction<T>(
+        &self,
+        deadline: Instant,
+        work: impl AsyncFnOnce(&mut PgConnection) -> Result<T, AuthError>,
+    ) -> Result<T, AuthError> {
+        check(deadline)?;
+        self.db
+            .try_transaction(Isolation::ReadCommitted, deadline.into(), work)
+            .await
+            .map_err(|e| match e {
+                TransactionError::Database(error) => database(error),
+                TransactionError::Application(error) => error,
+            })
+    }
+
+    async fn mutate<T>(
+        &self,
+        deadline: Instant,
+        work: impl AsyncFnOnce(&mut PgConnection) -> Result<T, AuthError>,
+    ) -> Result<T, AuthError> {
+        self.transaction(deadline, async move |conn| {
+            let result = work(conn).await?;
+            if let Some(id) = self.operation {
+                sqlx::query!(
+                    "INSERT INTO ferrum_auth.operations(id) VALUES ($1)",
+                    id.0.as_slice()
+                )
+                .execute(conn)
+                .await
+                .map_err(query)?;
+            }
+            Ok(result)
+        })
+        .await
+    }
+
+    /// 每秒最多執行一批清理，由呼叫端持有並等待此工作。收到停機訊號後排空當前批次。
+    /// 任何儲存錯誤都會停止工作，禁止自動重送未明交易。
+    ///
+    /// ```
+    /// # async fn example(store: &ferrum_module_auth::PostgresStore<'_>) {
+    /// let result = store.run_cleanup(std::future::ready(())).await;
+    /// # }
+    /// ```
+    pub async fn run_cleanup(&self, shutdown: impl Future<Output = ()>) -> Result<(), AuthError> {
+        let mut shutdown = std::pin::pin!(shutdown);
+        while tokio::time::timeout(Duration::from_secs(1), &mut shutdown)
+            .await
+            .is_err()
+        {
+            self.cleanup(self.db.operation_deadline().into_std())
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// 單次最多各清理 128 筆失效工作階段及過期查證紀錄。呼叫端可取消或停止排程。
+    /// 逾時須先查證，清理進度不影響驗證期限。
+    ///
+    /// ```
+    /// # async fn example(store: &ferrum_module_auth::PostgresStore<'_>, until: std::time::Instant) {
+    /// let result = store.cleanup(until).await;
+    /// # }
+    /// ```
+    pub async fn cleanup(&self, deadline: Instant) -> Result<u64, AuthError> {
+        self.transaction(deadline, async |conn| {
+            let now = clock(conn).await?;
+            let sessions = sqlx::query!(
+                "DELETE FROM ferrum_auth.sessions WHERE id IN
+                (SELECT id FROM ferrum_auth.sessions WHERE cleanup_at <= $1
+                 ORDER BY cleanup_at,id LIMIT 128 FOR UPDATE SKIP LOCKED)",
+                now
+            )
+            .execute(&mut *conn)
+            .await
+            .map_err(query)?;
+            let operations = sqlx::query!(
+                "DELETE FROM ferrum_auth.operations WHERE id IN
+                (SELECT id FROM ferrum_auth.operations WHERE expires <= statement_timestamp()
+                 ORDER BY expires,id LIMIT 128)"
+            )
+            .execute(conn)
+            .await
+            .map_err(query)?;
+            Ok(sessions.rows_affected() + operations.rows_affected())
+        })
+        .await
+    }
+}
+
+fn database(error: PostgresError) -> AuthError {
+    match error.metadata().category() {
+        ErrorCategory::ResultUnknown | ErrorCategory::Timeout | ErrorCategory::Cancelled => {
+            AuthError::ResultUnknown
+        }
+        _ => AuthError::Unavailable,
+    }
+}
+
+fn query(error: sqlx::Error) -> AuthError {
+    if error
+        .as_database_error()
+        .is_some_and(|e| e.is_unique_violation())
+    {
+        AuthError::Conflict
+    } else {
+        database(error.into())
+    }
+}
+
+async fn clock(conn: &mut PgConnection) -> Result<i64, AuthError> {
+    sqlx::query_scalar!(
+        r#"SELECT (extract(epoch FROM clock_timestamp())*1000000)::bigint AS "now!""#
+    )
+    .fetch_one(conn)
+    .await
+    .map_err(query)
+}
+
+fn time(micros: i64) -> Result<SystemTime, AuthError> {
+    UNIX_EPOCH
+        .checked_add(Duration::from_micros(
+            micros.try_into().map_err(|_| AuthError::InvalidRecord)?,
+        ))
+        .ok_or(AuthError::InvalidRecord)
+}
+
+fn positive(value: i64) -> Result<NonZeroU64, AuthError> {
+    u64::try_from(value)
+        .ok()
+        .and_then(NonZeroU64::new)
+        .ok_or(AuthError::InvalidRecord)
+}
+
+fn number(value: NonZeroU64) -> Result<i64, AuthError> {
+    value.get().try_into().map_err(|_| AuthError::Denied)
+}
+
+fn version(id: i64, revision: i64) -> Result<AccountVersion, AuthError> {
+    Ok(AccountVersion {
+        account: AccountId(positive(id)?),
+        revision: positive(revision)?,
+    })
+}
