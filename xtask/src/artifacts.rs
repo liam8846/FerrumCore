@@ -136,6 +136,22 @@ fn auth_contract(root: &Path, folder: &Path) -> io::Result<bool> {
         let credential = operation
             .pointer("/security/0/cookieAuth___Host-session")
             .is_some();
+        for status in [400, 401, 403, 429, 503, 504] {
+            if status == 401 && action == "logout" {
+                continue;
+            }
+            let schema = format!(
+                "/responses/{status}/content/application~1problem+json/schema/properties/status/enum"
+            );
+            if operation.pointer(&schema) != Some(&serde_json::json!([status])) {
+                return Ok(false);
+            }
+        }
+        if operation.pointer("/responses/200").is_none()
+            || (!credential && operation.get("security") != Some(&serde_json::json!([])))
+        {
+            return Ok(false);
+        }
         if credential != matches!(action, "me" | "renew" | "logout-all")
             || (method == "post"
                 && (!operation.to_string().contains("X-CSRF-Protection")

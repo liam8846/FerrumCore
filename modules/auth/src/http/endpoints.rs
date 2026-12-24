@@ -115,6 +115,7 @@ pub(super) fn describe(
     let [login, me, renew, logout, all] = routes;
     catalog
         .describe::<LoginInput, SessionResult>(login)
+        .and_then(|()| catalog.describe_unauthorized(login))
         .map_err(|_| ServerError::InvalidRoute)?;
     catalog
         .describe_get::<Identity>(me)

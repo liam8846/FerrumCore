@@ -13,6 +13,36 @@ fn route(id: &'static str, path: &'static str) -> Endpoint {
 }
 
 #[test]
+fn public_credential_rejection_keeps_security_empty() -> Result<(), Box<dyn std::error::Error>> {
+    let endpoint = route("demo.verify", "/api/v1/verify");
+    let other = route("demo.echo", "/api/v1/echo");
+    let mut catalog = Catalog::default();
+    assert_eq!(
+        catalog.describe_unauthorized(&endpoint),
+        Err(ContractError::Mismatch)
+    );
+    catalog.describe::<Message, Message>(&endpoint)?;
+    catalog.describe::<Message, Message>(&other)?;
+    catalog.describe_unauthorized(&endpoint)?;
+    let doc: Value = serde_json::from_str(&catalog.render(&[&endpoint, &other])?)?;
+    let op = doc
+        .pointer("/paths/~1api~1v1~1verify/post")
+        .expect("驗證操作");
+    assert_eq!(op.get("security"), Some(&json!([])));
+    assert_eq!(
+        op.pointer(
+            "/responses/401/content/application~1problem+json/schema/properties/status/enum"
+        ),
+        Some(&json!([401]))
+    );
+    assert!(
+        doc.pointer("/paths/~1api~1v1~1echo/post/responses/401")
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
 fn only_active_operations_and_models_are_exposed() -> Result<(), Box<dyn std::error::Error>> {
     let first = route("demo.one", "/api/v1/one");
     let second = route("demo.two", "/api/v1/two");

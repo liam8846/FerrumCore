@@ -19,6 +19,7 @@ use super::{
 mod confirmation;
 mod maintenance;
 mod mutations;
+mod timing;
 
 const INPUT: &str = "synthetic-credential-for-session-tests";
 const HTTPS: &str = "X-Forwarded-Proto: https\r\n";
@@ -40,6 +41,11 @@ impl Drop for Server {
 }
 
 fn binary() -> Result<PathBuf> {
+    let (profile, directory) = if cfg!(debug_assertions) {
+        ("dev", "debug")
+    } else {
+        ("release", "release")
+    };
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()?;
@@ -49,8 +55,10 @@ fn binary() -> Result<PathBuf> {
             "build",
             "--locked",
             "--offline",
+            "--profile",
+            profile,
             "--target-dir",
-            "target",
+            "target/session-http",
             "-p",
             "ferrumcore-server",
             "--features",
@@ -61,7 +69,8 @@ fn binary() -> Result<PathBuf> {
         return Err("認證測試伺服器建置失敗".into());
     }
     Ok(root
-        .join("target/debug")
+        .join("target/session-http")
+        .join(directory)
         .join(format!("ferrumcore-server{}", std::env::consts::EXE_SUFFIX)))
 }
 
@@ -273,6 +282,7 @@ pub(super) async fn contracts(fixture: &Fixture<'_>) -> Result {
         confirmation::check(fixture, &program),
     )
     .await??;
+    timeout(Duration::from_secs(180), timing::measure(fixture, &server)).await??;
     timeout(Duration::from_secs(30), recover(fixture, &server)).await??;
     timeout(
         Duration::from_secs(30),

@@ -100,7 +100,7 @@ fn reference(model: &str) -> Value {
     json!({"$ref":format!("#/components/schemas/{model}")})
 }
 
-fn problem(status: u16) -> Value {
+pub(super) fn problem(status: u16) -> Value {
     let mut required = vec!["type", "title", "status", "code", "trace_id"];
     if status == 422 {
         required.push("errors");

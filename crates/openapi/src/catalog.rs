@@ -59,6 +59,15 @@ struct Binding {
     operation: Operation,
 }
 
+impl Binding {
+    fn matches(&self, endpoint: &Endpoint) -> bool {
+        self.method == endpoint.method()
+            && self.path == endpoint.path()
+            && self.auth == endpoint.auth()
+            && (self.compatible)(endpoint)
+    }
+}
+
 /// 不執行處理器的靜態契約清單。只會匯出指定快照已啟用的公開業務路徑。
 pub struct Catalog {
     title: &'static str,
@@ -73,6 +82,35 @@ impl Default for Catalog {
 }
 
 impl Catalog {
+    /// 為已登錄的公開端點宣告憑證遭拒的 401 回應，不要求呼叫前已登入。
+    /// 未登錄、型別或路由不符時回傳 Mismatch。
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let endpoint = ferrum_http::Endpoint::public_json("demo.verify", "/api/v1/verify", |v:String| Ok(v))?;
+    /// let mut catalog = ferrum_openapi::Catalog::default();
+    /// catalog.describe::<String, String>(&endpoint)?;
+    /// catalog.describe_unauthorized(&endpoint)?;
+    /// # Ok(()) }
+    /// ```
+    pub fn describe_unauthorized(&mut self, endpoint: &Endpoint) -> Result<(), ContractError> {
+        let binding = self
+            .bindings
+            .get_mut(endpoint.id())
+            .ok_or(ContractError::Mismatch)?;
+        if binding.auth != AuthRequirement::Public || !binding.matches(endpoint) {
+            return Err(ContractError::Mismatch);
+        }
+        let response =
+            serde_json::from_value(operation::problem(401)).map_err(|_| ContractError::Invalid)?;
+        binding
+            .operation
+            .responses
+            .responses
+            .insert("401".to_owned(), response);
+        Ok(())
+    }
+
     /// 以自訂公開 API 標題與版本建立靜態契約清單。
     pub fn with_info(title: &'static str, version: &'static str) -> Self {
         Self {
@@ -235,11 +273,7 @@ impl Catalog {
                 .bindings
                 .get(endpoint.id())
                 .ok_or(ContractError::Mismatch)?;
-            if entry.method != endpoint.method()
-                || entry.path != endpoint.path()
-                || entry.auth != endpoint.auth()
-                || !(entry.compatible)(endpoint)
-            {
+            if !entry.matches(endpoint) {
                 return Err(ContractError::Mismatch);
             }
             if let Some(name) = endpoint
