@@ -12,6 +12,10 @@ resolver = "3"
 default = ["containers"]
 containers = ["dep:testcontainers"]
 
+[[example]]
+name = "auth_e2e"
+required-features = ["containers"]
+
 [dependencies]
 ferrumcore-db = { path = "../../crates/db", version = "0.1.0" }
 ferrumcore-db-postgres = { path = "../../crates/db-postgres", version = "0.1.0" }

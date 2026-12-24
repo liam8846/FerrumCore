@@ -28,6 +28,19 @@ const FILES: &[&str] = &[
 ];
 
 pub(super) fn export(root: &Path, template: &str, destination: &Path) -> io::Result<()> {
+    let output = snapshot(root, template, destination)?;
+    writeln!(
+        io::stdout(),
+        "已匯出 {template} 獨立專案至 {}（內含本機框架快照）。",
+        output.display()
+    )
+}
+
+pub(super) fn snapshot(
+    root: &Path,
+    template: &str,
+    destination: &Path,
+) -> io::Result<std::path::PathBuf> {
     if !matches!(template, "minimal" | "standard") || destination.file_name().is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -85,11 +98,7 @@ pub(super) fn export(root: &Path, template: &str, destination: &Path) -> io::Res
     if template == "standard" {
         standard(root, &input, &output, &framework)?;
     }
-    writeln!(
-        io::stdout(),
-        "已匯出 {template} 獨立專案至 {}（內含本機框架快照）。",
-        output.display()
-    )
+    Ok(output)
 }
 
 fn new_directory(root: &Path, destination: &Path) -> io::Result<std::path::PathBuf> {

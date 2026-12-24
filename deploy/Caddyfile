@@ -28,6 +28,16 @@
 	}
 }
 
+(edge_problem) {
+	import edge_headers
+	header {
+		Content-Type application/problem+json
+		Cache-Control no-store
+		-Set-Cookie
+	}
+	respond `{"type":"urn:ferrum:problem:{args[0]}","title":"{args[1]}","status":{err.status_code},"code":"{args[0]}","trace_id":"{http.request.uuid}"}` {err.status_code}
+}
+
 {$FERRUM_DOMAIN:localhost} {
 	encode zstd gzip
 
@@ -38,7 +48,7 @@
 	import edge_headers
 
 	handle /health/* {
-		respond 404
+		error 404
 	}
 
 	handle /api/* {
@@ -74,25 +84,27 @@
 	}
 
 	handle {
-		respond 404
+		error 404
+	}
+
+	handle_errors 404 {
+		import edge_problem http.not_found 找不到資源
+	}
+
+	handle_errors 413 {
+		import edge_problem http.body_too_large 請求內容過大
 	}
 
 	handle_errors 429 {
-		import edge_headers
-		header {
-			Content-Type application/problem+json
-			Cache-Control no-store
-			Retry-After 1
-		}
-		respond `{"type":"urn:ferrum:problem:http.rate_limited","title":"請求過於頻繁","status":429,"code":"http.rate_limited","trace_id":"{http.request.uuid}"}` 429
+		header Retry-After 1
+		import edge_problem http.rate_limited 請求過於頻繁
+	}
+
+	handle_errors 4xx {
+		import edge_problem http.invalid_request 請求格式無效
 	}
 
 	handle_errors 5xx {
-		import edge_headers
-		header {
-			Content-Type application/problem+json
-			Cache-Control no-store
-		}
-		respond `{"type":"urn:ferrum:problem:http.upstream_failed","title":"上游服務無法完成請求","status":{err.status_code},"code":"http.upstream_failed","trace_id":"{http.request.uuid}"}` {err.status_code}
+		import edge_problem http.upstream_failed 上游服務無法完成請求
 	}
 }

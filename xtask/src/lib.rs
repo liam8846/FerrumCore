@@ -8,6 +8,7 @@ use std::process::{Command, ExitCode, Stdio};
 
 mod architecture;
 mod artifacts;
+mod caddy;
 mod dev_db;
 mod graph;
 mod release;
@@ -145,6 +146,8 @@ const POSTGRES_BUILD: &[Step] = &[
         "cargo test --locked --manifest-path tests/postgres/Cargo.toml --all-features --target-dir target/pg-suite --no-run",
     ),
 ];
+const CADDY: &[Step] = &[("caddy", "caddy")];
+const AUTH_E2E: &[Step] = &[("auth-e2e", "auth-e2e")];
 const POSTGRES: &[Step] = &[
     ("postgres-fetch", "cargo fetch --locked"),
     (
@@ -171,6 +174,8 @@ fn plan(task: &str) -> Option<Vec<Step>> {
         "coverage" => Some(COVERAGE.to_vec()),
         "audit" => Some(AUDIT.to_vec()),
         "templates" => Some(TEMPLATES.to_vec()),
+        "caddy" => Some(CADDY.to_vec()),
+        "auth-e2e" => Some(AUTH_E2E.to_vec()),
         "postgres" => Some(POSTGRES.to_vec()),
         "postgres-local" => Some(POSTGRES_LOCAL.to_vec()),
         "postgres-build" => Some(POSTGRES_BUILD.to_vec()),
@@ -203,6 +208,9 @@ fn workspace_root(start: &Path) -> io::Result<PathBuf> {
 
 fn execute(command: &str) -> io::Result<bool> {
     let root = workspace_root(&env::current_dir()?)?;
+    if matches!(command, "caddy" | "auth-e2e") {
+        return caddy::verify(&root, command == "auth-e2e");
+    }
     if command == "core-dependencies" {
         return architecture::check(&root);
     }
@@ -217,11 +225,11 @@ fn execute(command: &str) -> io::Result<bool> {
     }
     let mut words = command.split_ascii_whitespace();
     let program = words.next().ok_or(io::ErrorKind::InvalidInput)?;
-    let mut child = Command::new(program)
-        .args(words)
-        .current_dir(root)
-        .stdout(Stdio::piped())
-        .spawn()?;
+    forward(Command::new(program).args(words).current_dir(root))
+}
+
+fn forward(command: &mut Command) -> io::Result<bool> {
+    let mut child = command.stdout(Stdio::piped()).spawn()?;
     let forwarded = child
         .stdout
         .take()
@@ -328,7 +336,7 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> io::Result<Exi
     else {
         writeln!(
             io::stderr(),
-            "用法 cargo xtask <doctor|check|fmt|lint|test|docs|contracts|audit|templates|template|new-module|dev-db|benchmark|pipeline|soak|coverage|postgres-build|postgres|postgres-local|release-plan|verify>"
+            "用法 cargo xtask <doctor|check|fmt|lint|test|docs|contracts|audit|templates|template|new-module|dev-db|benchmark|pipeline|soak|coverage|caddy|auth-e2e|postgres-build|postgres|postgres-local|release-plan|verify>"
         )?;
         return Ok(ExitCode::from(2));
     };
