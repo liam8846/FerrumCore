@@ -1,11 +1,30 @@
 {
 	admin off
+	order rate_limit before reverse_proxy
 	log {
 		output stderr
-		format json {
-			time_format iso8601
+		format filter {
+			wrap json {
+				time_format iso8601
+			}
+			fields {
+				remote_ip delete
+				request delete
+			}
 		}
 		level INFO
+	}
+}
+
+(edge_headers) {
+	header {
+		-Server
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
 	}
 }
 
@@ -16,21 +35,22 @@
 		max_size 16KB
 	}
 
-	header {
-		-Server
-		Strict-Transport-Security "max-age=63072000; includeSubDomains"
-		X-Content-Type-Options "nosniff"
-		X-Frame-Options "DENY"
-		Referrer-Policy "no-referrer"
-		Permissions-Policy "geolocation=(), microphone=(), camera=()"
-		Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
-	}
+	import edge_headers
 
 	handle /health/* {
 		respond 404
 	}
 
 	handle /api/* {
+		rate_limit {
+			zone ferrum_api_per_ip {
+				key {http.request.remote.host}
+				events 32
+				window 1s
+			}
+			sweep_interval 5s
+		}
+
 		reverse_proxy {$FERRUM_UPSTREAM:127.0.0.1:3000} {
 			header_up Host {hostport}
 			header_up X-Forwarded-For {remote_host}
@@ -55,5 +75,15 @@
 
 	handle {
 		respond 404
+	}
+
+	handle_errors 429 {
+		import edge_headers
+		header {
+			Content-Type application/problem+json
+			Cache-Control no-store
+			Retry-After 1
+		}
+		respond `{"type":"urn:ferrum:problem:http.rate_limited","title":"請求過於頻繁","status":429,"code":"http.rate_limited","trace_id":"{http.request.uuid}"}` 429
 	}
 }

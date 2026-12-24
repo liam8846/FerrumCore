@@ -15,6 +15,14 @@ allowed_origins = []
 cookies_enabled = false
 cookie_same_site = "strict"
 allow_credentials = false
+rate_limit_per_sec = 128
+rate_limit_burst = 256
+per_ip_rate_per_sec = 16
+per_ip_burst = 32
+per_ip_capacity = 16384
+per_ip_idle_secs = 300
+preflight_rate_per_sec = 64
+preflight_burst = 128
 
 [modules.example]
 enabled = false

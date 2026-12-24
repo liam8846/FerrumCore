@@ -106,6 +106,8 @@ fn standard(root: &Path, input: &Path, output: &Path, framework: &Path) -> io::R
         ".cargo/config.toml",
         "apps/migrator/Cargo.toml",
         "deploy/Caddyfile",
+        "deploy/Caddy.Dockerfile",
+        "deploy/test-caddy.sh",
         "config/caddy.toml.example",
     ] {
         copy_file(input, output, name)?;

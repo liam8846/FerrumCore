@@ -22,6 +22,7 @@ fn preview_contains_only_portable_inputs_and_refuses_to_replace_files() -> io::R
     assert!(output.join("modules/example/README.md").is_file());
     assert!(output.join("Cargo.lock").is_file());
     assert_cookie_defaults(&output)?;
+    assert!(!output.join("deploy").exists());
     assert!(!output.join("target").exists());
     assert!(!output.join("config/local.toml").exists());
     let duplicate = export(&root, "minimal", &output).expect_err("不可覆寫");
@@ -76,6 +77,18 @@ fn standard_contains_only_the_necessary_migration_and_offline_inputs() -> io::Re
         assert!(output.join(name).is_file(), "{name}");
     }
     assert_cookie_defaults(&output)?;
+    for name in [
+        "deploy/Caddyfile",
+        "deploy/Caddy.Dockerfile",
+        "deploy/test-caddy.sh",
+        "config/caddy.toml.example",
+    ] {
+        assert_eq!(
+            fs::read(root.join(name))?,
+            fs::read(output.join(name))?,
+            "{name}"
+        );
+    }
     let cache = "crates/db-postgres/.sqlx";
     assert_eq!(
         fs::read_dir(output.join("framework").join(cache))?.count(),
