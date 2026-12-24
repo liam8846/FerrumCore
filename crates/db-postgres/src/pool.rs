@@ -99,8 +99,9 @@ impl Database {
             })
             .after_release(move |connection, _| {
                 Box::pin(async move {
-                    let cleaned = timeout(budget.acquire(), connection.execute(reset)).await;
-                    Ok(matches!(cleaned, Ok(Ok(_))))
+                    let cleaned =
+                        timeout(budget.acquire(), reset_connection(connection, reset)).await;
+                    Ok(matches!(cleaned, Ok(Ok(()))))
                 })
             })
             .connect_lazy_with(settings.options()?);
@@ -181,6 +182,20 @@ impl Database {
             .map_err(|_| Failure::Timeout)?;
         Ok(())
     }
+}
+
+async fn reset_connection(connection: &mut PgConnection, reset: &'static str) -> sqlx::Result<()> {
+    connection.execute(reset).await?;
+    if connection
+        .server_version_num()
+        .is_none_or(|version| version >= 170_000)
+    {
+        connection.execute(
+            "SELECT pg_catalog.set_config('transaction_timeout', pg_catalog.current_setting('statement_timeout'), false)
+             WHERE pg_catalog.current_setting('server_version_num')::int4 >= 170000",
+        ).await?;
+    }
+    Ok(())
 }
 
 async fn verify_connection(

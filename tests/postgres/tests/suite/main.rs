@@ -22,6 +22,7 @@ async fn postgres_18_contracts() -> Result {
     let cluster = resource.cluster();
     #[cfg(not(feature = "containers"))]
     let cluster = fixture::Cluster::local()?;
+    cluster.run("pool_reuse", transactions::pool_reuse).await?;
     #[cfg(feature = "containers")]
     cluster.run("session_http", session_http::contracts).await?;
     cluster.run("auth", auth::contracts).await?;
@@ -62,7 +63,12 @@ async fn postgres_16_and_17_auth_contracts() -> Result {
         ),
     ] {
         let resource = container::Resource::start_with(image, version).await?;
-        let result = resource.cluster().run("auth", auth::contracts).await;
+        let cluster = resource.cluster();
+        let result = async {
+            cluster.run("pool_reuse", transactions::pool_reuse).await?;
+            cluster.run("auth", auth::contracts).await
+        }
+        .await;
         resource.stop().await?;
         result?;
     }

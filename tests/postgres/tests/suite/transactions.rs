@@ -80,6 +80,66 @@ pub(super) async fn rollback(fixture: &Fixture<'_>) -> Result {
     Ok(())
 }
 
+pub(super) async fn pool_reuse(fixture: &Fixture<'_>) -> Result {
+    let budget = PoolBudget::new(1, 0, Duration::from_secs(1), Duration::from_secs(3))?;
+    for cache in [0, 64] {
+        let settings = fixture
+            .settings(Role::Service)
+            .await?
+            .with_budget(budget)
+            .with_statement_cache(cache);
+        let database = Database::connect(settings).await?;
+        let pid = database
+            .query(deadline(), async |conn| {
+                sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
+                    .fetch_one(conn)
+                    .await
+            })
+            .await?;
+        for _ in 0..3 {
+            let (backend, statement, transaction) = database
+                .transaction(
+                    Isolation::ReadCommitted,
+                    deadline(),
+                    check_and_change_timeouts,
+                )
+                .await?;
+            assert_eq!(backend, pid, "回收後必須重用同一條連線");
+            assert_eq!(statement, "3s");
+            let expected = (fixture.cluster.version >= 170000).then_some("3s");
+            assert_eq!(
+                transaction.as_deref(),
+                expected,
+                "版本 {} 快取 {cache}",
+                fixture.cluster.version
+            );
+        }
+        database.close().await?;
+        println!(
+            "通過 PostgreSQL {} 同一連線三次重借，快取 {cache}",
+            fixture.cluster.version
+        );
+    }
+    Ok(())
+}
+
+async fn check_and_change_timeouts(
+    conn: &mut PgConnection,
+) -> sqlx::Result<(i32, String, Option<String>)> {
+    let values: (i32, String, Option<String>) = sqlx::query_as(
+        "SELECT pg_backend_pid(), current_setting('statement_timeout'), current_setting('transaction_timeout',true)"
+    ).fetch_one(&mut *conn).await?;
+    sqlx::query("SET statement_timeout = '7s'")
+        .execute(&mut *conn)
+        .await?;
+    if values.2.is_some() {
+        sqlx::query("SET transaction_timeout = '8s'")
+            .execute(conn)
+            .await?;
+    }
+    Ok(values)
+}
+
 pub(super) async fn contention(fixture: &Fixture<'_>) -> Result {
     let database = prepare(fixture).await?;
     let barrier = tokio::sync::Barrier::new(2);
