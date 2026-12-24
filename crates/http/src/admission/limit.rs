@@ -46,6 +46,14 @@ impl Bucket {
             .min(Duration::from_secs(quota.burst.into()))
     }
 
+    /// 同時滿足閒置期限和完整額度的最早時間。補充時間向上取整至奈秒。
+    fn reclaim_at(&self, quota: Quota, idle: Duration) -> Instant {
+        let missing = Duration::from_secs(quota.burst.into()).saturating_sub(self.credit);
+        let nanos = missing.as_nanos().div_ceil(u128::from(quota.rate));
+        let refill = Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX));
+        (self.last + idle).max(self.settled + refill)
+    }
+
     fn switch(&mut self, now: Instant, previous: Quota, next: Quota) {
         let now = now.max(self.settled);
         self.credit = self
@@ -97,7 +105,7 @@ struct Shard {
     quota: Quota,
     idle: Duration,
     buckets: HashMap<IpAddr, Bucket>,
-    oldest: BTreeSet<(Instant, IpAddr)>,
+    reclaim: BTreeSet<(Instant, IpAddr)>,
 }
 
 impl Shard {
@@ -106,10 +114,18 @@ impl Shard {
         if next.generation <= self.quota.generation {
             return;
         }
-        if self.quota.rate != next.rate || self.quota.burst != next.burst {
-            for bucket in self.buckets.values_mut() {
-                bucket.switch(now, self.quota, next);
-            }
+        let changed = self.quota.rate != next.rate || self.quota.burst != next.burst;
+        if changed || idle != self.idle {
+            self.reclaim = self
+                .buckets
+                .iter_mut()
+                .map(|(&ip, bucket)| {
+                    if changed {
+                        bucket.switch(now, self.quota, next);
+                    }
+                    (bucket.reclaim_at(next, idle), ip)
+                })
+                .collect();
         }
         self.quota = next;
         self.idle = idle;
@@ -117,19 +133,13 @@ impl Shard {
 
     fn reap(&mut self, now: Instant, stats: &RateLimitStats) {
         for _ in 0..4 {
-            let Some(&(last, ip)) = self.oldest.first() else {
+            let Some(&(ready, ip)) = self.reclaim.first() else {
                 break;
             };
-            if now.saturating_duration_since(last) < self.idle {
+            if now < ready {
                 break;
             }
-            let Some(bucket) = self.buckets.get(&ip) else {
-                break;
-            };
-            if bucket.balance(now, self.quota) < Duration::from_secs(self.quota.burst.into()) {
-                break;
-            }
-            self.oldest.pop_first();
+            self.reclaim.pop_first();
             self.buckets.remove(&ip);
             stats.sources.fetch_sub(1, Relaxed);
         }
@@ -137,7 +147,8 @@ impl Shard {
 
     fn take(&mut self, ip: IpAddr, now: Instant, stats: &RateLimitStats) -> Result<(), StatusCode> {
         if let Some(bucket) = self.buckets.get(&ip) {
-            self.oldest.remove(&(bucket.last, ip));
+            self.reclaim
+                .remove(&(bucket.reclaim_at(self.quota, self.idle), ip));
         } else {
             self.reap(now, stats);
             if self.buckets.len() >= self.capacity {
@@ -150,8 +161,10 @@ impl Shard {
             .buckets
             .entry(ip)
             .or_insert_with(|| Bucket::full(now, self.quota.burst));
-        self.oldest.insert((now, ip));
-        if !bucket.take(now, self.quota) {
+        let admitted = bucket.take(now, self.quota);
+        self.reclaim
+            .insert((bucket.reclaim_at(self.quota, self.idle), ip));
+        if !admitted {
             stats.per_ip.fetch_add(1, Relaxed);
             return Err(StatusCode::TOO_MANY_REQUESTS);
         }
@@ -202,7 +215,7 @@ impl Limits {
                     quota: source_quota(settings, GenerationId::FIRST),
                     idle: settings.per_ip_idle(),
                     buckets: HashMap::new(),
-                    oldest: BTreeSet::new(),
+                    reclaim: BTreeSet::new(),
                 })
             })
             .collect();
@@ -305,7 +318,7 @@ impl Default for LoginLimit {
                 },
                 idle: Duration::from_secs(60),
                 buckets: HashMap::new(),
-                oldest: BTreeSet::new(),
+                reclaim: BTreeSet::new(),
             }),
             stats: RateLimitStats::default(),
         }

@@ -42,6 +42,17 @@ async fn stale_generation_cannot_restore_previous_limits() {
 
 proptest! {
     #[test]
+    fn reclaim_time_never_rounds_down(rate in 1u32..100_001, burst in 1u32..100_001) {
+        let quota = Quota { generation: GenerationId::FIRST, rate, burst };
+        let now = Instant::now();
+        let bucket = Bucket::full(now, 0);
+        let ready = bucket.reclaim_at(quota, Duration::ZERO);
+        let full = Duration::from_secs(burst.into());
+        prop_assert_eq!(bucket.balance(ready, quota), full);
+        prop_assert!(bucket.balance(ready - Duration::from_nanos(1), quota) < full);
+    }
+
+    #[test]
     fn refill_uses_each_rate_only_for_its_own_interval(
         before in 0u64..5000, after in 0u64..5000,
         old_rate in 1u32..100, new_rate in 1u32..100,
@@ -66,20 +77,105 @@ proptest! {
         let mut shard = Shard {
             quota: Quota {generation: GenerationId::FIRST, rate: 1, burst: 3},
             idle: Duration::from_secs(1), capacity: 8,
-            buckets: HashMap::new(), oldest: BTreeSet::new(),
+            buckets: HashMap::new(), reclaim: BTreeSet::new(),
         };
         let mut now = Instant::now();
         for (id, delay) in inputs {
             now += Duration::from_millis(delay);
             let _ = shard.take(IpAddr::from([192,0,2,id]), now, &stats);
             prop_assert!(shard.buckets.len() <= shard.capacity);
-            prop_assert_eq!(shard.buckets.len(), shard.oldest.len());
+            prop_assert_eq!(shard.buckets.len(), shard.reclaim.len());
             prop_assert_eq!(shard.buckets.len(), stats.sources());
             for (ip,bucket) in &shard.buckets {
-                prop_assert!(shard.oldest.contains(&(bucket.last,*ip)));
+                let ready = bucket.reclaim_at(shard.quota, shard.idle);
+                prop_assert!(shard.reclaim.contains(&(ready,*ip)));
+                prop_assert!(ready >= bucket.last + shard.idle);
+                prop_assert_eq!(bucket.balance(ready, shard.quota), Duration::from_secs(3));
                 prop_assert!(bucket.credit <= Duration::from_secs(3));
             }
         }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn younger_full_source_is_reclaimed_before_older_indebted_source() {
+    let config = |idle, rate| {
+        settings(&format!(
+            "[http]\nper_ip_capacity=2\nper_ip_idle_secs={idle}\nper_ip_rate_per_sec={rate}\nper_ip_burst=8"
+        ))
+    };
+    let old = config(10, 1);
+    let limits = Limits::new(&old, Arc::default());
+    let first = GenerationId::FIRST;
+    let start = Instant::now();
+    for _ in 0..8 {
+        assert!(limits.source(local(), &old, first, start).is_ok());
+    }
+    tokio::time::advance(Duration::from_millis(100)).await;
+    assert!(
+        limits
+            .source(IpAddr::from([192, 0, 2, 1]), &old, first, start)
+            .is_ok()
+    );
+    let next = first.next().expect("下一世代");
+    let shorter = config(1, 1);
+    let at = Instant::now();
+    limits.publish(&shorter, next, at);
+    let new = IpAddr::from([192, 0, 2, 2]);
+    tokio::time::advance(Duration::from_millis(999)).await;
+    assert_eq!(
+        limits.source(new, &shorter, next, at),
+        Err(StatusCode::SERVICE_UNAVAILABLE)
+    );
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert!(limits.source(new, &shorter, next, at).is_ok());
+    assert!(limits.source(local(), &shorter, next, at).is_ok());
+    assert_eq!(
+        limits.source(local(), &shorter, next, at),
+        Err(StatusCode::TOO_MANY_REQUESTS)
+    );
+    assert_eq!(limits.stats.sources(), 2);
+}
+
+#[test]
+fn full_shards_rebuild_one_reclaim_entry_per_source_on_reload() {
+    for capacity in [512, 2048, 8192, 32768] {
+        let stats = RateLimitStats::default();
+        let mut shard = Shard {
+            capacity,
+            quota: Quota {
+                generation: GenerationId::FIRST,
+                rate: 16,
+                burst: 32,
+            },
+            idle: Duration::from_secs(300),
+            buckets: HashMap::new(),
+            reclaim: BTreeSet::new(),
+        };
+        let now = Instant::now();
+        for n in 0..capacity {
+            let ip = IpAddr::from(u32::try_from(n).expect("測試位址").to_be_bytes());
+            assert!(shard.take(ip, now, &stats).is_ok());
+        }
+        let mut durations = Vec::new();
+        for n in 0..10 {
+            let quota = Quota {
+                generation: shard.quota.generation.next().expect("新世代"),
+                rate: 8 + n,
+                burst: 32,
+            };
+            let begin = std::time::Instant::now();
+            shard.switch(now, quota, shard.idle);
+            durations.push(begin.elapsed());
+            assert_eq!(shard.reclaim.len(), capacity);
+            assert_eq!(stats.sources(), capacity);
+        }
+        durations.sort_unstable();
+        eprintln!(
+            "shard={capacity} reload median={:?} max={:?}",
+            durations.get(5),
+            durations.last()
+        );
     }
 }
 
