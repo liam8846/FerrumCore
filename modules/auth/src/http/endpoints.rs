@@ -1,5 +1,5 @@
 use ferrum_http::{
-    ApiError, CookiePolicy, CookieValue, Endpoint, HttpMethod, Reply, RequestContext, ServerError,
+    ApiError, CookiePolicy, CookieValue, Endpoint, Reply, RequestContext, ServerError, SessionRoute,
 };
 use secrecy::SecretString;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -56,57 +56,45 @@ enum Action {
 
 pub(super) fn build(state: &Arc<State>) -> Result<[Endpoint; 5], ServerError> {
     let shared = state.clone();
-    let login = Endpoint::public_json_with_context(
-        HttpMethod::Post,
-        "auth.login",
-        "/api/auth/login",
-        move |ctx, input| sign_in(shared.clone(), ctx, input),
-    )?
+    let (method, id, path) = SessionRoute::Login.contract();
+    let login = Endpoint::public_json_with_context(method, id, path, move |ctx, input| {
+        sign_in(shared.clone(), ctx, input)
+    })?
     .with_max_request_bytes(4096)?
     .with_cookie_policy(CookiePolicy::default().write(state.name.clone()))?;
-    let me = Endpoint::public_query(
-        HttpMethod::Get,
-        "auth.me",
-        "/api/auth/me",
-        |ctx| async move {
-            let principal = ctx.principal().ok_or_else(ApiError::unauthorized)?;
-            Ok(Reply::ok(Identity {
-                subject: principal.subject().to_owned(),
-                scopes: principal.scopes().iter().cloned().collect(),
-            }))
-        },
-    )?
+    let (method, id, path) = SessionRoute::Me.contract();
+    let me = Endpoint::public_query(method, id, path, |ctx| async move {
+        let principal = ctx.principal().ok_or_else(ApiError::unauthorized)?;
+        Ok(Reply::ok(Identity {
+            subject: principal.subject().to_owned(),
+            scopes: principal.scopes().iter().cloned().collect(),
+        }))
+    })?
     .with_min_response_bytes(IDENTITY_BYTES)?
     .require_auth()
     .with_cookie_policy(CookiePolicy::default().authenticate_with(state.name.clone()))?;
     Ok([
         login,
         me,
-        command(state, Action::Renew, "auth.renew", "/api/auth/renew")?,
-        command(state, Action::Logout, "auth.logout", "/api/auth/logout")?,
-        command(
-            state,
-            Action::LogoutAll,
-            "auth.logout_all",
-            "/api/auth/logout-all",
-        )?,
+        command(state, Action::Renew)?,
+        command(state, Action::Logout)?,
+        command(state, Action::LogoutAll)?,
     ])
 }
 
-fn command(
-    state: &Arc<State>,
-    action: Action,
-    id: &'static str,
-    path: &'static str,
-) -> Result<Endpoint, ServerError> {
+fn command(state: &Arc<State>, action: Action) -> Result<Endpoint, ServerError> {
+    let (method, id, path) = match action {
+        Action::Renew => SessionRoute::Renew,
+        Action::Logout => SessionRoute::Logout,
+        Action::LogoutAll => SessionRoute::LogoutAll,
+    }
+    .contract();
     let shared = state.clone();
-    let endpoint = Endpoint::public_json_with_context(
-        HttpMethod::Post,
-        id,
-        path,
-        move |ctx, _: SessionCommand| execute(shared.clone(), ctx, action),
-    )?
-    .with_max_request_bytes(1024)?;
+    let endpoint =
+        Endpoint::public_json_with_context(method, id, path, move |ctx, _: SessionCommand| {
+            execute(shared.clone(), ctx, action)
+        })?
+        .with_max_request_bytes(1024)?;
     let policy = CookiePolicy::default()
         .read(state.name.clone())
         .write(state.name.clone());

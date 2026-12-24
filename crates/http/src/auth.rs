@@ -8,6 +8,9 @@ use ferrum_kernel::MAX_PRINCIPAL_SCOPES;
 
 use crate::{ApiError, ClientInfo};
 
+mod namespace;
+pub use namespace::SessionRoute;
+
 #[cfg(test)]
 mod tests;
 

@@ -25,6 +25,7 @@ mod service;
 mod source;
 
 pub use admission::LoginLimit;
+pub use auth::SessionRoute;
 pub use auth::{
     AsyncAuthenticator, AuthHeaders, AuthRequirement, Authenticator, Principal, authenticator_fn,
 };

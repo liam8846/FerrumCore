@@ -675,15 +675,7 @@ where
 }
 
 fn valid_route(method: HttpMethod, id: &str, path: &str) -> bool {
-    valid_path(path)
-        || matches!(
-            (method, id, path),
-            (HttpMethod::Post, "auth.login", "/api/auth/login")
-                | (HttpMethod::Get, "auth.me", "/api/auth/me")
-                | (HttpMethod::Post, "auth.renew", "/api/auth/renew")
-                | (HttpMethod::Post, "auth.logout", "/api/auth/logout")
-                | (HttpMethod::Post, "auth.logout_all", "/api/auth/logout-all")
-        )
+    valid_path(path) || crate::SessionRoute::allows(method, id, path)
 }
 
 pub(crate) fn valid_path(path: &str) -> bool {
