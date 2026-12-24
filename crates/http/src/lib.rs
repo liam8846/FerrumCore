@@ -24,14 +24,17 @@ mod server;
 mod service;
 mod source;
 
+pub use admission::LoginLimit;
 pub use auth::{
     AsyncAuthenticator, AuthHeaders, AuthRequirement, Authenticator, Principal, authenticator_fn,
 };
 pub use context::{PathParams, QueryParams, Reply, RequestContext, ResponseHeader, SuccessStatus};
-pub use cookie::{CookieAuthenticator, CookieName, CookiePolicy, CookieValue};
+pub use cookie::{
+    AuthenticationContext, CookieAuthenticator, CookieName, CookiePolicy, CookieValue,
+};
 pub use endpoint::{Endpoint, HttpMethod};
 pub use error::{ApiError, ServerError};
-pub use ferrum_config::ModuleConfig;
+pub use ferrum_config::{ModuleConfig, Settings};
 pub use integration::{RateLimitStats, RequestEvent};
 pub use policy::ClientInfo;
 pub use routes::{Application, ModuleBundle};

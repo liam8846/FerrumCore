@@ -336,6 +336,7 @@ impl Reply<()> {
 /// 傳遞至端點處理器的唯讀請求上下文，包含關聯識別碼、可信來源、路徑與查詢參數、驗證主體及模組設定。
 #[derive(Clone, Debug)]
 pub struct RequestContext {
+    lifetime: crate::AuthenticationContext,
     cookies: RequestCookies,
     ids: Identifiers,
     client: ClientInfo,
@@ -346,6 +347,11 @@ pub struct RequestContext {
 }
 
 impl RequestContext {
+    /// 取得與驗證器共用的截止時間及取消通知。
+    pub fn lifetime(&self) -> &crate::AuthenticationContext {
+        &self.lifetime
+    }
+
     /// 取得端點明確宣告可讀的受管理 Cookie 值。
     pub fn cookie(&self, name: &CookieName) -> Option<&CookieValue> {
         self.cookies.get(name.as_str())
@@ -422,6 +428,7 @@ impl RequestContext {
 
 #[derive(Clone)]
 pub(crate) struct RequestMeta {
+    pub(crate) lifetime: crate::AuthenticationContext,
     pub(crate) cookies: RequestCookies,
     pub(crate) ids: Identifiers,
     pub(crate) client: ClientInfo,
@@ -435,6 +442,7 @@ pub(crate) struct RequestMeta {
 impl RequestMeta {
     pub(crate) fn into_context(self, params: PathParams) -> RequestContext {
         RequestContext {
+            lifetime: self.lifetime,
             cookies: self.cookies,
             ids: self.ids,
             client: self.client,

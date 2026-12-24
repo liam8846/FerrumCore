@@ -132,6 +132,12 @@ async fn run_with_options(
     let settings = timeout(Duration::from_secs(5), input.read())
         .await
         .map_err(|_| ServerError::Unstable)??;
+    if let Some(configure) = application.configure.take() {
+        application = configure(application, &settings, options.openapi)?;
+        if application.configure.is_some() {
+            return Err(ServerError::InvalidRoute);
+        }
+    }
     service::check(&application, &settings)?;
     if options.check || options.openapi {
         let routes = crate::routes::Routes::build(
@@ -220,12 +226,17 @@ async fn serve(
             service.drain_timeout,
         ))
     });
+    let mut maintenance = JoinSet::new();
+    if let Some(start) = service.maintenance.take() {
+        maintenance.spawn(start(stop.clone()));
+    }
     let monitors = service.monitors.clone();
     let observe = watch_monitors(monitors);
     let result = tokio::select! {
         biased;
         result=shutdown=>result.map_err(ServerError::Io),
         result=observe=>result,
+        _=maintenance.join_next(),if !maintenance.is_empty()=>Err(ServerError::Dependency),
         result=monitor(service,input)=>result,
         result=accept(&listener,loopback_only,gate,capacity,&mut connections,stop)=>result,
     };
@@ -233,11 +244,15 @@ async fn serve(
     drop(draining);
     event("server.draining", None);
     let deadline = Instant::now() + service.drain_timeout;
-    let (cleanup, drained, metrics_drained) = tokio::join!(
+    let (cleanup, drained, metrics_drained, maintained) = tokio::join!(
         service.shutdown(),
         drain_connections(&mut connections, deadline),
         drain_metrics(metrics_task),
+        timeout_at(deadline, maintenance.join_next()),
     );
+    if let Some(outcome) = maintained.map_err(|_| ServerError::Dependency)? {
+        outcome.map_err(|_| ServerError::State)??;
+    }
     drained?;
     metrics_drained?;
     cleanup?;

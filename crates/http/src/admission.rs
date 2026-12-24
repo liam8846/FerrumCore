@@ -28,6 +28,7 @@ use crate::problem::{Language, finalize};
 use crate::routes::Routes;
 
 mod limit;
+pub use limit::LoginLimit;
 pub(crate) mod route;
 #[cfg(test)]
 mod source_tests;
@@ -338,6 +339,13 @@ fn dispatch_outcome(
     cors: Option<CorsResponse>,
     https: bool,
 ) -> DispatchOutcome {
+    if response.status() == StatusCode::TOO_MANY_REQUESTS
+        && !response.headers().contains_key(header::RETRY_AFTER)
+    {
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, header::HeaderValue::from_static("1"));
+    }
     let name = response
         .extensions()
         .get::<RouteName>()

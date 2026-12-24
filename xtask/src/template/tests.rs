@@ -134,6 +134,7 @@ fn assert_cookie_defaults(output: &Path) -> io::Result<()> {
     ] {
         assert!(defaults.lines().any(|line| line == value), "{value}");
     }
+    assert!(defaults.contains("[modules.auth]\nenabled = false"));
     assert!(defaults.contains("per_ip_capacity = 16384"));
     assert!(defaults.contains("preflight_burst = 128"));
     assert!(output.join("framework/crates/config/README.md").is_file());
@@ -166,6 +167,11 @@ fn assert_deployment_files(root: &Path, output: &Path) -> io::Result<()> {
 fn assert_auth_files(root: &Path, output: &Path) -> io::Result<()> {
     let manifest = fs::read_to_string(output.join("Cargo.toml"))?;
     assert!(manifest.contains("framework/modules/auth"));
+    assert!(
+        output
+            .join("framework/modules/auth/src/http/endpoints.rs")
+            .is_file()
+    );
     for directory in ["modules/auth/.sqlx", "modules/auth/migrations"] {
         for entry in fs::read_dir(root.join(directory))? {
             let entry = entry?;

@@ -48,20 +48,37 @@ struct RuntimeDeps {
 
 fn assemble(deps: &RuntimeDeps) -> Result<Application, ServerError> {
     let application = Application::default();
+    #[cfg(feature = "openapi")]
+    let catalog = ferrum_openapi::Catalog::default();
+    #[cfg(all(feature = "example", feature = "openapi"))]
+    let mut catalog = catalog;
     #[cfg(feature = "example")]
     let application = {
         #[cfg(feature = "postgres")]
         let store = deps.database.clone();
         #[cfg(not(feature = "postgres"))]
         let store = ();
-        example::register(application, store)?
+        example::register(
+            application,
+            store,
+            #[cfg(feature = "openapi")]
+            &mut catalog,
+        )?
     };
     #[cfg(not(feature = "postgres"))]
     let _ = deps;
     #[cfg(all(feature = "postgres", not(feature = "example")))]
     let _ = &deps.database;
-    #[cfg(all(feature = "openapi", not(feature = "example")))]
-    let application = ferrum_openapi::Catalog::default().attach(application)?;
+    #[cfg(all(feature = "auth", feature = "openapi"))]
+    let application = ferrum_module_auth::SessionHttp::attach_openapi(
+        application,
+        deps.database.clone(),
+        catalog,
+    )?;
+    #[cfg(all(feature = "auth", not(feature = "openapi")))]
+    let application = ferrum_module_auth::SessionHttp::attach(application, deps.database.clone())?;
+    #[cfg(all(not(feature = "auth"), feature = "openapi"))]
+    let application = catalog.attach(application)?;
     Ok(application)
 }
 

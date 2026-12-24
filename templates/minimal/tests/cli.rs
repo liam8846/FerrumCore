@@ -51,3 +51,14 @@ fn unknown_configuration_does_not_disclose_the_raw_input() {
     assert!(diagnostic.contains("server.failed"));
     assert!(!diagnostic.contains("private-value"));
 }
+
+#[test]
+fn auth_requires_compiled_support_and_explicit_dependencies() -> std::io::Result<()> {
+    let output = command()
+        .arg("--check")
+        .env("FERRUM__MODULES__AUTH__ENABLED", "true")
+        .output()?;
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    Ok(())
+}

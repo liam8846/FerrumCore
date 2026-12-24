@@ -86,12 +86,24 @@ impl RoutePolicy {
                 return drain_rejected(request, admission.start, error.into_response()).await;
             }
         };
+        let (_guard, stop) = tokio::sync::watch::channel(());
+        let lifetime = crate::AuthenticationContext {
+            deadline: admission.deadline.into_std(),
+            stop,
+        };
         let principal = self
-            .authorize(authenticators, request.headers(), &admission, &cookies)
+            .authorize(
+                authenticators,
+                request.headers(),
+                &admission,
+                &cookies,
+                &lifetime,
+            )
             .await;
         let mut response = match principal {
             Ok(principal) => {
                 request.extensions_mut().insert(RequestMeta {
+                    lifetime,
                     cookies: self
                         .cookies
                         .as_ref()
@@ -139,6 +151,7 @@ impl RoutePolicy {
         headers: &HeaderMap,
         admission: &Admission,
         cookies: &RequestCookies,
+        lifetime: &crate::AuthenticationContext,
     ) -> Result<Option<Principal>, ApiError> {
         if self.auth == AuthRequirement::Public {
             return Ok(None);
@@ -155,7 +168,7 @@ impl RoutePolicy {
             if value.expose_secret().is_empty() {
                 return Err(ApiError::unauthorized());
             }
-            authenticator.authenticate(value, admission.client)
+            authenticator.authenticate_with_context(value, admission.client, lifetime.clone())
         } else {
             let authenticator = authenticators
                 .headers

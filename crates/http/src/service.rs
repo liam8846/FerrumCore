@@ -68,6 +68,7 @@ pub(crate) fn check(application: &Application, settings: &Settings) -> Result<()
 }
 
 pub(crate) struct Service {
+    pub(crate) maintenance: Option<crate::integration::Maintenance>,
     runtime: Runtime<Stateless, Routes>,
     endpoints: BTreeMap<ModuleId, Vec<Endpoint>>,
     validators: BTreeMap<ModuleId, ConfigValidator>,
@@ -97,6 +98,7 @@ impl Service {
             application.observer,
         ));
         let mut service = Self {
+            maintenance: application.maintenance,
             runtime,
             gate,
             endpoints: application.endpoints,

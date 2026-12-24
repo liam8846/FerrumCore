@@ -14,11 +14,17 @@ workspace = true
 
 [features]
 default = []
+http = ["postgres", "password", "dep:ferrumcore-http", "dep:serde", "tokio/macros"]
+openapi = ["http", "dep:ferrumcore-openapi", "dep:utoipa"]
 migration = ["dep:ferrumcore-migration"]
 postgres = ["migration", "dep:ferrumcore-db-postgres", "dep:sqlx", "dep:getrandom", "dep:tokio"]
 password = ["dep:argon2", "dep:getrandom", "dep:sha2", "dep:tokio"]
 
 [dependencies]
+ferrumcore-http = { workspace = true, optional = true }
+ferrumcore-openapi = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+utoipa = { workspace = true, optional = true }
 ferrumcore-migration = { workspace = true, optional = true }
 ferrumcore-db-postgres = { workspace = true, optional = true }
 sqlx = { workspace = true, optional = true }

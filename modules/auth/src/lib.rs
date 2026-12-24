@@ -8,6 +8,10 @@
 
 mod account;
 mod error;
+#[cfg(feature = "http")]
+mod http;
+#[cfg(feature = "http")]
+pub use http::SessionHttp;
 mod login;
 #[cfg(test)]
 mod memory;

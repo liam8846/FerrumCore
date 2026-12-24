@@ -333,7 +333,7 @@ impl Endpoint {
         Fut: Future<Output = Result<Reply<O>, ApiError>> + Send + 'static,
     {
         if id.parse::<CapabilityId>().is_err()
-            || !valid_path(path)
+            || !valid_route(method, id, path)
             || !matches!(method, HttpMethod::Get | HttpMethod::Delete)
         {
             return Err(ServerError::InvalidRoute);
@@ -374,7 +374,7 @@ impl Endpoint {
         Fut: Future<Output = Result<O, ApiError>> + Send + 'static,
     {
         if id.parse::<CapabilityId>().is_err()
-            || !valid_path(path)
+            || !valid_route(method, id, path)
             || !matches!(method, HttpMethod::Get | HttpMethod::Delete)
         {
             return Err(ServerError::InvalidRoute);
@@ -556,7 +556,7 @@ fn validate_json_route(
     path: &'static str,
 ) -> Result<(), ServerError> {
     if id.parse::<CapabilityId>().is_err()
-        || !valid_path(path)
+        || !valid_route(method, id, path)
         || !matches!(
             method,
             HttpMethod::Post | HttpMethod::Put | HttpMethod::Patch
@@ -654,6 +654,18 @@ where
         HttpMethod::Delete => Ok(delete(handler)),
         _ => Err(ServerError::InvalidRoute),
     }
+}
+
+fn valid_route(method: HttpMethod, id: &str, path: &str) -> bool {
+    valid_path(path)
+        || matches!(
+            (method, id, path),
+            (HttpMethod::Post, "auth.login", "/api/auth/login")
+                | (HttpMethod::Get, "auth.me", "/api/auth/me")
+                | (HttpMethod::Post, "auth.renew", "/api/auth/renew")
+                | (HttpMethod::Post, "auth.logout", "/api/auth/logout")
+                | (HttpMethod::Post, "auth.logout_all", "/api/auth/logout-all")
+        )
 }
 
 pub(crate) fn valid_path(path: &str) -> bool {

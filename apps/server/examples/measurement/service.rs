@@ -31,7 +31,13 @@ pub(super) async fn start(mode: &str) -> Result {
         "standard" | "diagnostic" => Some(ferrum_observability::install()?),
         _ => return Err("量測模式無效".into()),
     };
-    let mut app = example::register(Application::default(), example::Store::default())?;
+    let mut catalog = ferrum_openapi::Catalog::default();
+    let app = example::register(
+        Application::default(),
+        example::Store::default(),
+        &mut catalog,
+    )?;
+    let mut app = catalog.attach(app)?;
     let mut report = None;
     if logs.is_some() {
         let metrics = Arc::new(Prometheus::http(&mut Registry::new(25)?)?);

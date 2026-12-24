@@ -262,3 +262,59 @@ impl Application {
         Ok(self)
     }
 }
+
+pub(crate) type Configure = Box<
+    dyn FnOnce(Application, &ferrum_config::Settings, bool) -> Result<Application, ServerError>
+        + Send
+        + Sync,
+>;
+pub(crate) type Maintenance = Box<
+    dyn FnOnce(
+            tokio::sync::watch::Receiver<()>,
+        ) -> Pin<Box<dyn Future<Output = Result<(), ServerError>> + Send>>
+        + Send
+        + Sync,
+>;
+
+impl Application {
+    /// 以啟動時的同一份設定組裝需要重啟的模組。第三參數表示僅輸出契約。重複登錄會失敗。
+    ///
+    /// ```
+    /// let result=ferrum_http::Application::default().configure(|app,_,_|Ok(app));
+    /// assert!(result.is_ok());
+    /// ```
+    pub fn configure(
+        mut self,
+        configure: impl FnOnce(Self, &ferrum_config::Settings, bool) -> Result<Self, ServerError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Result<Self, ServerError> {
+        if self.configure.is_some() {
+            return Err(ServerError::InvalidRoute);
+        }
+        self.configure = Some(Box::new(configure));
+        Ok(self)
+    }
+
+    /// 登錄由伺服器監督的維護工作。關閉通知後須在排空期限內結束，提早退出視為依賴故障。
+    ///
+    /// ```
+    /// let result=ferrum_http::Application::default().maintenance(|mut stop|async move {
+    ///     let _=stop.changed().await;
+    ///     Ok(())
+    /// });
+    /// assert!(result.is_ok());
+    /// ```
+    pub fn maintenance<F, Fut>(mut self, work: F) -> Result<Self, ServerError>
+    where
+        F: FnOnce(tokio::sync::watch::Receiver<()>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), ServerError>> + Send + 'static,
+    {
+        if self.maintenance.is_some() {
+            return Err(ServerError::Dependency);
+        }
+        self.maintenance = Some(Box::new(move |stop| Box::pin(work(stop))));
+        Ok(self)
+    }
+}

@@ -414,6 +414,12 @@ fn validate_cookie_settings(
 
 fn diff_restart(old: &Settings, next: &Settings) -> Vec<&'static str> {
     let mut restart = Vec::new();
+    if diff_modules(old, next)
+        .iter()
+        .any(|id| id.as_str() == "auth")
+    {
+        restart.push("modules.auth");
+    }
     if old.bind != next.bind {
         restart.push("http.bind");
     }

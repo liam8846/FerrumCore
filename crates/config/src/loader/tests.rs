@@ -547,3 +547,15 @@ proptest! {
         prop_assert_eq!(actual.per_ip_burst(),burst.min(32));
     }
 }
+
+#[test]
+fn authentication_activation_and_policy_require_restart() -> Result<(), ConfigError> {
+    let parse = |raw: &str| Loader::default().toml(Source::DefaultFile, raw)?.load();
+    let disabled = parse("[modules.auth]\nenabled=false")?;
+    let active = parse("[modules.auth]\nenabled=true\nconcurrency=1")?;
+    let changed = parse("[modules.auth]\nenabled=true\nconcurrency=2")?;
+    assert_eq!(disabled.changes(&active).restart, ["modules.auth"]);
+    assert_eq!(active.changes(&disabled).restart, ["modules.auth"]);
+    assert_eq!(active.changes(&changed).restart, ["modules.auth"]);
+    Ok(())
+}

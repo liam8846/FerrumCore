@@ -65,6 +65,8 @@ impl ModuleBundle {
 
 /// 本機與反向代理服務的組裝清單。未登錄任何業務模組時只提供三個最低限度的公開探針。
 pub struct Application {
+    pub(crate) configure: Option<crate::integration::Configure>,
+    pub(crate) maintenance: Option<crate::integration::Maintenance>,
     pub(crate) registry: Registry,
     pub(crate) endpoints: BTreeMap<ModuleId, Vec<Endpoint>>,
     pub(crate) validators: BTreeMap<ModuleId, ConfigValidator>,
@@ -83,6 +85,8 @@ pub struct Application {
 impl Default for Application {
     fn default() -> Self {
         Self {
+            configure: None,
+            maintenance: None,
             registry: Registry::default(),
             endpoints: BTreeMap::new(),
             validators: BTreeMap::new(),

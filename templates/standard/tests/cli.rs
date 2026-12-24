@@ -40,6 +40,17 @@ fn unsupported_modes_and_missing_required_secrets_fail_before_listening() -> std
 }
 
 #[test]
+fn auth_requires_compiled_support_and_explicit_dependencies() -> std::io::Result<()> {
+    let output = command()
+        .arg("--check")
+        .env("FERRUM__MODULES__AUTH__ENABLED", "true")
+        .output()?;
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    Ok(())
+}
+
+#[test]
 fn metrics_need_an_explicit_mode_and_never_pollute_schema_output() -> std::io::Result<()> {
     let plain = command().arg("--check").output()?;
     assert!(!String::from_utf8_lossy(&plain.stdout).contains("ferrum_http_"));

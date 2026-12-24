@@ -529,15 +529,19 @@ dependencies = [
  "argon2",
  "ferrumcore-db-postgres",
  "ferrumcore-error",
+ "ferrumcore-http",
  "ferrumcore-kernel",
  "ferrumcore-migration",
+ "ferrumcore-openapi",
  "getrandom 0.4.4",
  "proptest",
  "secrecy",
+ "serde",
  "sha2",
  "sqlx",
  "thiserror",
  "tokio",
+ "utoipa",
 ]
 
 [[package]]

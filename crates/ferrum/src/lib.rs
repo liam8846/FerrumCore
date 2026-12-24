@@ -33,3 +33,17 @@ pub use ferrum_openapi as openapi;
 pub use ferrum_runtime as runtime;
 #[cfg(feature = "validation")]
 pub use ferrum_validation as validation;
+
+/// HTTP 認證與 Session Cookie 契約。實際業務模組由應用組裝。
+///
+/// ```
+/// let session = ferrum::auth::CookieName::new("__Host-session");
+/// assert!(session.is_ok());
+/// ```
+#[cfg(feature = "auth")]
+pub mod auth {
+    pub use ferrum_http::{
+        AuthHeaders, AuthRequirement, AuthenticationContext, Authenticator, CookieAuthenticator,
+        CookieName, CookiePolicy, CookieValue, LoginLimit, Principal, authenticator_fn,
+    };
+}

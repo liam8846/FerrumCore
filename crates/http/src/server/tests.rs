@@ -339,3 +339,24 @@ async fn concurrent_shutdown_and_drain_complete_within_single_budget() {
     .expect("併行排空須於期限內結束");
     result.expect("正常完成排空");
 }
+
+#[tokio::test]
+async fn maintenance_is_notified_and_drained_on_shutdown() -> Result<(), ServerError> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let (done, finished) = oneshot::channel();
+    let app = fixtures::application().maintenance(move |mut stop| async move {
+        let _ = stop.changed().await;
+        done.send(()).map_err(|_| ServerError::State)
+    })?;
+    let mut service = Service::start(app, fixtures::settings(ENABLED)).await?;
+    let input = Input {
+        file: "config/default.toml".into(),
+        environment: vec![],
+        port: None,
+    };
+    serve(listener, true, &mut service, Arc::new(input), None, async {
+        Ok(())
+    })
+    .await?;
+    finished.await.map_err(|_| ServerError::State)
+}

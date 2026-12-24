@@ -31,14 +31,16 @@ pub(super) type Store = Option<Arc<ferrum_db_postgres::Database>>;
 #[cfg(not(feature = "postgres"))]
 pub(super) type Store = ();
 
-pub(super) fn register(application: Application, store: Store) -> Result<Application, ServerError> {
+pub(super) fn register(
+    application: Application,
+    store: Store,
+    #[cfg(feature = "openapi")] catalog: &mut ferrum_openapi::Catalog,
+) -> Result<Application, ServerError> {
     let endpoint = endpoint(store)?;
     #[cfg(feature = "openapi")]
-    let application = {
-        let catalog = ferrum_openapi::Catalog::default();
-        let catalog = describe(catalog, &endpoint)?;
-        catalog.attach(application)?
-    };
+    catalog
+        .describe::<Input, Greeting>(&endpoint)
+        .map_err(|_| ServerError::InvalidRoute)?;
     let bundle = ModuleBundle::new(ferrum_module_example::descriptor()?, [endpoint])
         .with_config_validator(validate_config);
     application.register_module(bundle)
@@ -107,15 +109,4 @@ async fn persist_greeting(
             },
         )
         .await
-}
-
-#[cfg(feature = "openapi")]
-fn describe(
-    mut catalog: ferrum_openapi::Catalog,
-    endpoint: &Endpoint,
-) -> Result<ferrum_openapi::Catalog, ServerError> {
-    catalog
-        .describe::<Input, Greeting>(endpoint)
-        .map_err(|_| ServerError::InvalidRoute)?;
-    Ok(catalog)
 }

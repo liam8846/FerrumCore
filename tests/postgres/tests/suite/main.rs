@@ -8,6 +8,8 @@ mod failures;
 mod fixture;
 mod migrations;
 mod offline;
+#[cfg(feature = "containers")]
+mod session_http;
 mod transactions;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -20,6 +22,8 @@ async fn postgres_18_contracts() -> Result {
     let cluster = resource.cluster();
     #[cfg(not(feature = "containers"))]
     let cluster = fixture::Cluster::local()?;
+    #[cfg(feature = "containers")]
+    cluster.run("session_http", session_http::contracts).await?;
     cluster.run("auth", auth::contracts).await?;
     cluster.run("upgrade", migrations::upgrade).await?;
     cluster.run("concurrent", migrations::concurrent).await?;

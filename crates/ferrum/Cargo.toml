@@ -16,6 +16,7 @@ workspace = true
 
 [features]
 default = []
+auth = ["http"]
 config = ["dep:ferrumcore-config"]
 runtime = ["dep:ferrumcore-runtime"]
 validation = ["dep:ferrumcore-validation"]

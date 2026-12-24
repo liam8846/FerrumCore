@@ -21,3 +21,6 @@ preflight_burst = 128
 
 [modules.example]
 enabled = false
+
+[modules.auth]
+enabled = false

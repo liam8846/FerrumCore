@@ -514,3 +514,41 @@ fn request_cookie_budget_is_bounded() -> Result<(), Box<dyn std::error::Error>> 
     assert!(policy.parse(&headers).is_err());
     Ok(())
 }
+
+struct Legacy;
+
+impl CookieAuthenticator for Legacy {
+    fn authenticate<'a>(
+        &'a self,
+        value: &'a CookieValue,
+        _client: ClientInfo,
+    ) -> Pin<Box<dyn Future<Output = Result<Principal, ApiError>> + Send + 'a>> {
+        Box::pin(async move {
+            if value.expose_secret() != "fixture" {
+                return Err(ApiError::unauthorized());
+            }
+            Principal::new("legacy", [])
+        })
+    }
+}
+
+#[tokio::test]
+async fn legacy_verifier_and_context_share_a_bounded_lifetime() -> Result<(), ApiError> {
+    let client = crate::policy::resolve_client(local(), &HeaderMap::new(), &[]);
+    let value = CookieValue::new("fixture")?;
+    let (owner, stop) = tokio::sync::watch::channel(());
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    let context = AuthenticationContext { deadline, stop };
+    let user = Legacy
+        .authenticate_with_context(&value, client, context.clone())
+        .await?;
+    assert_eq!(user.subject(), "legacy");
+    assert_eq!(context.deadline(), deadline);
+    drop(owner);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), context.cancelled())
+            .await
+            .is_ok()
+    );
+    Ok(())
+}

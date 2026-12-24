@@ -1,0 +1,192 @@
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Instant;
+
+use ferrum_db_postgres::Database;
+use ferrum_http::{
+    ApiError, Application, AuthenticationContext, ClientInfo, CookieAuthenticator, CookieName,
+    CookieValue, Endpoint, LoginLimit, Principal, ServerError, Settings,
+};
+use serde::Deserialize;
+
+use crate::{Argon2id, AuthError, PostgresStore, SessionStore};
+
+mod endpoints;
+mod token;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Options {
+    concurrency: usize,
+    blocked_sha256: Vec<String>,
+}
+
+struct State {
+    database: Option<Arc<Database>>,
+    passwords: Argon2id,
+    limit: LoginLimit,
+    name: CookieName,
+}
+
+/// 選配的 PostgreSQL 工作階段端點，只有啟用認證模組才初始化。
+pub struct SessionHttp;
+
+impl SessionHttp {
+    /// 啟動時檢查設定與服務池。僅輸出 OpenAPI 時可省略資料庫。
+    /// 組裝者另須掛載相同遷移計畫的相容性檢查。
+    ///
+    /// ```
+    /// let app=ferrum_http::Application::default();
+    /// assert!(ferrum_module_auth::SessionHttp::attach(app,None).is_ok());
+    /// ```
+    pub fn attach(
+        app: Application,
+        database: Option<Arc<Database>>,
+    ) -> Result<Application, ServerError> {
+        app.configure(move |app, settings, document| {
+            install(app, settings, database, document, |_| Ok(()))
+        })
+    }
+
+    /// 合併既有契約與已啟用的工作階段端點。重複的驗證器、契約或操作會拒絕啟動。
+    ///
+    /// ```
+    /// let app=ferrum_http::Application::default();
+    /// assert!(ferrum_module_auth::SessionHttp::attach_openapi(app,None,Default::default()).is_ok());
+    /// ```
+    #[cfg(feature = "openapi")]
+    pub fn attach_openapi(
+        app: Application,
+        database: Option<Arc<Database>>,
+        mut catalog: ferrum_openapi::Catalog,
+    ) -> Result<Application, ServerError> {
+        app.configure(move |app, settings, document| {
+            let app = install(app, settings, database, document, |routes| {
+                endpoints::describe(&mut catalog, routes)
+            })?;
+            catalog.attach(app)
+        })
+    }
+}
+
+fn install(
+    mut app: Application,
+    settings: &Settings,
+    database: Option<Arc<Database>>,
+    document: bool,
+    describe: impl FnOnce(&[Endpoint; 5]) -> Result<(), ServerError>,
+) -> Result<Application, ServerError> {
+    let module = crate::descriptor()?;
+    if !settings.enabled().any(|id| id == module.id()) {
+        return Ok(app);
+    }
+    if !settings.cookies_enabled() || settings.trusted_proxies().is_empty() {
+        return Err(ServerError::Dependency);
+    }
+    let options = settings
+        .module_config::<Options>(module.id())?
+        .ok_or(ServerError::Dependency)?;
+    let blocked = options
+        .blocked_sha256
+        .iter()
+        .map(|s| token::decode(s).ok_or(ServerError::Dependency))
+        .collect::<Result<_, _>>()?;
+    let passwords =
+        Argon2id::new(options.concurrency, blocked).map_err(|_| ServerError::Dependency)?;
+    if !document {
+        let db = database.clone().ok_or(ServerError::Dependency)?;
+        app = app.maintenance(move |mut stop| async move {
+            PostgresStore::new(&db)
+                .run_cleanup(async move {
+                    let _ = stop.changed().await;
+                })
+                .await
+                .map_err(|_| ServerError::Dependency)
+        })?;
+    }
+    let state = Arc::new(State {
+        database,
+        passwords,
+        limit: LoginLimit::default(),
+        name: CookieName::new("__Host-session").map_err(|_| ServerError::InvalidRoute)?,
+    });
+    let routes = endpoints::build(&state)?;
+    describe(&routes)?;
+    app.cookie_authenticator(Verifier(state))?
+        .register(module, routes)
+}
+
+fn failure(error: AuthError) -> ApiError {
+    match error {
+        AuthError::Denied | AuthError::InvalidName => ApiError::unauthorized(),
+        _ => ApiError::from_error(&AuthError::Unavailable),
+    }
+}
+
+impl State {
+    fn store(&self) -> Result<PostgresStore<'_>, ApiError> {
+        self.database
+            .as_deref()
+            .map(PostgresStore::new)
+            .ok_or_else(|| failure(AuthError::Unavailable))
+    }
+
+    async fn principal(
+        &self,
+        value: &CookieValue,
+        client: ClientInfo,
+        deadline: Instant,
+    ) -> Result<Principal, ApiError> {
+        if !client.is_https() {
+            return Err(ApiError::forbidden());
+        }
+        let digest = token::digest(value).ok_or_else(ApiError::unauthorized)?;
+        let store = self.store()?;
+        let session = store.validate(&digest, deadline).await.map_err(failure)?;
+        let permissions = store
+            .permissions(session.owner, deadline)
+            .await
+            .map_err(failure)?;
+        Principal::new(
+            session.owner.account.0.to_string(),
+            permissions.into_iter().map(|p| p.as_str().to_owned()),
+        )
+    }
+}
+
+struct Verifier(Arc<State>);
+
+impl CookieAuthenticator for Verifier {
+    fn authenticate<'a>(
+        &'a self,
+        value: &'a CookieValue,
+        client: ClientInfo,
+    ) -> Pin<Box<dyn Future<Output = Result<Principal, ApiError>> + Send + 'a>> {
+        Box::pin(async move {
+            let db = self
+                .0
+                .database
+                .as_ref()
+                .ok_or_else(|| failure(AuthError::Unavailable))?;
+            self.0
+                .principal(value, client, db.operation_deadline().into_std())
+                .await
+        })
+    }
+
+    fn authenticate_with_context<'a>(
+        &'a self,
+        value: &'a CookieValue,
+        client: ClientInfo,
+        context: AuthenticationContext,
+    ) -> Pin<Box<dyn Future<Output = Result<Principal, ApiError>> + Send + 'a>> {
+        Box::pin(async move {
+            tokio::select! {
+                biased;
+                ()=context.cancelled()=>Err(failure(AuthError::ResultUnknown)),
+                result=self.0.principal(value,client,context.deadline())=>result,
+            }
+        })
+    }
+}

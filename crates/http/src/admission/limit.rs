@@ -229,3 +229,61 @@ impl Limits {
         self.stats.proxy_fallback.fetch_add(1, Relaxed);
     }
 }
+
+/// 單一登入操作共用的來源桶。每秒補一枚，突發五次，容量用盡時拒絕新來源。
+pub struct LoginLimit {
+    shard: Mutex<Shard>,
+    stats: RateLimitStats,
+}
+
+impl Default for LoginLimit {
+    fn default() -> Self {
+        Self {
+            shard: Mutex::new(Shard {
+                capacity: 16384,
+                quota: Quota {
+                    generation: GenerationId::FIRST,
+                    rate: 1,
+                    burst: 5,
+                },
+                idle: Duration::from_secs(60),
+                buckets: HashMap::new(),
+                oldest: BTreeSet::new(),
+            }),
+            stats: RateLimitStats::default(),
+        }
+    }
+}
+
+impl LoginLimit {
+    /// 僅接受框架解析的可信來源。超額回傳 429，無法記帳時回傳 503。
+    ///
+    /// ```
+    /// # fn example(client:ferrum_http::ClientInfo) {
+    /// assert!(ferrum_http::LoginLimit::default().admit(client).is_ok());
+    /// # }
+    /// ```
+    pub fn admit(&self, client: crate::ClientInfo) -> Result<(), crate::ApiError> {
+        let unavailable = || {
+            crate::ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ferrum_error::error_code!("http.unavailable"),
+            )
+        };
+        self.shard
+            .lock()
+            .map_err(|_| unavailable())?
+            .take(
+                client.client_ip().to_canonical(),
+                Instant::now(),
+                &self.stats,
+            )
+            .map_err(|status| {
+                if status == StatusCode::TOO_MANY_REQUESTS {
+                    crate::ApiError::new(status, ferrum_error::error_code!("http.rate_limited"))
+                } else {
+                    unavailable()
+                }
+            })
+    }
+}

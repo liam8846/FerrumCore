@@ -76,7 +76,7 @@ pub(super) fn benchmark(root: &Path, mode: &str) -> io::Result<bool> {
 
 pub(super) fn contracts(root: &Path) -> io::Result<bool> {
     if !verify_cookie_contracts(root)?
-        || !build(root, "target", &["--features", "example,openapi"])?
+        || !build(root, "target", &["--features", "example,auth,openapi"])?
     {
         return Ok(false);
     }
@@ -101,6 +101,53 @@ pub(super) fn contracts(root: &Path) -> io::Result<bool> {
         let path = folder.join(format!("{}-{label}.json", env!("CARGO_PKG_VERSION")));
         fs::write(path, &output.stdout)?;
     }
+    auth_contract(root, &folder)
+}
+
+fn auth_contract(root: &Path, folder: &Path) -> io::Result<bool> {
+    let work = folder.join("auth");
+    fs::create_dir_all(work.join("config"))?;
+    let settings = format!(
+        "version=1\n[http]\ncookies_enabled=true\ntrusted_proxies=['127.0.0.1/32']\n[modules.auth]\nenabled=true\nconcurrency=2\nblocked_sha256=['{}']\n[modules.example]\nenabled=true\n",
+        "0".repeat(64)
+    );
+    fs::write(work.join("config/default.toml"), settings)?;
+    let mut command = Command::new(root.join("target/debug").join(binary("ferrumcore-server")));
+    isolated(&mut command);
+    let output = command.current_dir(work).arg("--openapi").output()?;
+    if !output.status.success() {
+        io::stderr().write_all(&output.stderr)?;
+        return Ok(false);
+    }
+    let doc: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    let paths = doc
+        .get("paths")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| io::Error::other("缺少操作"))?;
+    if paths.len() != 6 || !paths.contains_key("/api/v1/greet") {
+        return Ok(false);
+    }
+    for action in ["login", "renew", "me", "logout", "logout-all"] {
+        let method = if action == "me" { "get" } else { "post" };
+        let operation = paths
+            .get(&format!("/api/auth/{action}"))
+            .and_then(|path| path.get(method))
+            .ok_or_else(|| io::Error::other("缺少認證端點"))?;
+        let credential = operation
+            .pointer("/security/0/cookieAuth___Host-session")
+            .is_some();
+        if credential != matches!(action, "me" | "renew" | "logout-all")
+            || (method == "post"
+                && (!operation.to_string().contains("X-CSRF-Protection")
+                    || !operation.to_string().contains("Set-Cookie")))
+        {
+            return Ok(false);
+        }
+    }
+    fs::write(
+        folder.join(format!("{}-auth.json", env!("CARGO_PKG_VERSION"))),
+        output.stdout,
+    )?;
     Ok(true)
 }
 
