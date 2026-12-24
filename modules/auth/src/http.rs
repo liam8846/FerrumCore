@@ -10,7 +10,7 @@ use ferrum_http::{
 };
 use serde::Deserialize;
 
-use crate::{Argon2id, AuthError, PostgresStore, SessionStore};
+use crate::{Argon2id, AuthError, PostgresStore};
 
 mod endpoints;
 mod token;
@@ -196,13 +196,24 @@ impl State {
         value: &CookieValue,
         client: ClientInfo,
         deadline: Instant,
+        context: Option<&AuthenticationContext>,
     ) -> Result<Principal, ApiError> {
         if !client.is_https() {
             return Err(ApiError::forbidden());
         }
         let digest = token::digest(value).ok_or_else(ApiError::unauthorized)?;
         let store = self.store()?;
-        let session = store.validate(&digest, deadline).await.map_err(failure)?;
+        let session = store
+            .validate_observed(&digest, deadline, || {
+                if let Some(ctx) = context {
+                    ctx.mark_mutation(ferrum_error::error_code!("auth.result_unknown"));
+                }
+            })
+            .await
+            .map_err(failure)?;
+        if let Some(ctx) = context {
+            ctx.confirm_mutation();
+        }
         let permissions = store
             .permissions(session.owner, deadline)
             .await
@@ -229,7 +240,7 @@ impl CookieAuthenticator for Verifier {
                 .as_ref()
                 .ok_or_else(|| failure(AuthError::Unavailable))?;
             self.0
-                .principal(value, client, db.operation_deadline().into_std())
+                .principal(value, client, db.operation_deadline().into_std(), None)
                 .await
         })
     }
@@ -244,7 +255,7 @@ impl CookieAuthenticator for Verifier {
             tokio::select! {
                 biased;
                 ()=context.cancelled()=>Err(failure(AuthError::ResultUnknown)),
-                result=self.0.principal(value,client,context.deadline())=>result,
+                result=self.0.principal(value,client,context.deadline(),Some(&context))=>result,
             }
         })
     }

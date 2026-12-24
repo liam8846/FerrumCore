@@ -341,11 +341,43 @@ pub(crate) fn invalid_cookie_output() -> ApiError {
 /// 驗證與後續操作共用的請求生命週期。離開路由或取消請求時通知持有者。
 #[derive(Clone, Debug)]
 pub struct AuthenticationContext {
+    pub(crate) mutation: crate::context::Mutation,
     pub(crate) deadline: std::time::Instant,
     pub(crate) stop: tokio::sync::watch::Receiver<()>,
 }
 
 impl AuthenticationContext {
+    /// 在驗證交易首次可能寫入前登記錯誤碼。未確認前逾時或取消須先查證。
+    /// 同一次驗證的寫入須依序完成，不得覆蓋未確認的異動。
+    ///
+    /// ```
+    /// # fn example(ctx: &ferrum_http::AuthenticationContext) {
+    /// ctx.mark_mutation(ferrum_error::error_code!("auth.result_unknown"));
+    /// # }
+    /// ```
+    pub fn mark_mutation(&self, code: ferrum_error::ErrorCode) {
+        self.mutation
+            .authentication
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert(code);
+    }
+
+    /// 僅在驗證交易已確認完成時解除標記，不影響端點登記的異動。
+    ///
+    /// ```
+    /// # fn example(ctx: &ferrum_http::AuthenticationContext) {
+    /// ctx.confirm_mutation();
+    /// # }
+    /// ```
+    pub fn confirm_mutation(&self) {
+        self.mutation
+            .authentication
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+    }
+
     /// 父請求的絕對截止時間，子操作不得延長。
     pub fn deadline(&self) -> std::time::Instant {
         self.deadline

@@ -347,7 +347,24 @@ pub struct RequestContext {
     module_config: Option<Arc<ModuleConfig>>,
 }
 
-pub(crate) type Mutation = Arc<std::sync::OnceLock<ferrum_error::ErrorCode>>;
+pub(crate) type Mutation = Arc<MutationState>;
+
+#[derive(Debug, Default)]
+pub(crate) struct MutationState {
+    pub(crate) handler: std::sync::OnceLock<ferrum_error::ErrorCode>,
+    pub(crate) authentication: std::sync::Mutex<Option<ferrum_error::ErrorCode>>,
+}
+
+impl MutationState {
+    pub(crate) fn pending(&self) -> Option<ferrum_error::ErrorCode> {
+        self.handler.get().copied().or_else(|| {
+            *self
+                .authentication
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        })
+    }
+}
 
 impl RequestContext {
     /// 在可能提交寫入前登記結果未明的錯誤碼。僅首次登記有效，
@@ -359,7 +376,7 @@ impl RequestContext {
     /// # }
     /// ```
     pub fn mark_mutation(&self, code: ferrum_error::ErrorCode) {
-        let _ = self.mutation.set(code);
+        let _ = self.mutation.handler.set(code);
     }
 
     /// 取得與驗證器共用的截止時間及取消通知。

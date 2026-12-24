@@ -132,16 +132,18 @@ pub(super) async fn revoke_all(conn: &mut PgConnection, account: i64) -> Result<
     Ok(())
 }
 
-impl SessionStore for PostgresStore<'_> {
-    async fn validate(
+impl PostgresStore<'_> {
+    pub(crate) async fn validate_observed(
         &self,
         digest: &SessionDigest,
         deadline: Instant,
+        before_write: impl FnOnce() + Send,
     ) -> Result<Session, AuthError> {
-        self.transaction(deadline, async |conn| {
+        self.transaction(deadline, async move |conn| {
             let (mut session, now) = current(conn, digest).await?;
             let used = time(now)?;
             if session.activity_due(used) {
+                before_write();
                 sqlx::query!(
                     "UPDATE ferrum_auth.sessions SET last_used=$2 WHERE id=$1",
                     number(session.id.0)?,
@@ -155,6 +157,16 @@ impl SessionStore for PostgresStore<'_> {
             Ok(session)
         })
         .await
+    }
+}
+
+impl SessionStore for PostgresStore<'_> {
+    async fn validate(
+        &self,
+        digest: &SessionDigest,
+        deadline: Instant,
+    ) -> Result<Session, AuthError> {
+        self.validate_observed(digest, deadline, || {}).await
     }
 
     async fn rotate(

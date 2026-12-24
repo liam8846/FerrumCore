@@ -89,6 +89,7 @@ impl RoutePolicy {
         };
         let (_guard, stop) = tokio::sync::watch::channel(());
         let lifetime = crate::AuthenticationContext {
+            mutation: admission.mutation.clone(),
             deadline: admission.deadline.into_std(),
             stop,
         };
@@ -180,6 +181,9 @@ impl RoutePolicy {
             authenticator.authenticate(&auth_headers, admission.client)
         };
         let principal = timeout_at(admission.deadline, task).await.map_err(|_| {
+            if let Some(code) = admission.mutation.pending() {
+                return ApiError::new(StatusCode::SERVICE_UNAVAILABLE, code);
+            }
             ApiError::new(
                 StatusCode::GATEWAY_TIMEOUT,
                 ferrum_error::error_code!("http.timeout"),

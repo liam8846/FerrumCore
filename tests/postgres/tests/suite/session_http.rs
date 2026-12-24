@@ -16,6 +16,7 @@ use super::{
     fixture::{Fixture, deadline},
 };
 
+mod confirmation;
 mod mutations;
 
 const INPUT: &str = "synthetic-credential-for-session-tests";
@@ -63,10 +64,9 @@ fn binary() -> Result<PathBuf> {
         .join(format!("ferrumcore-server{}", std::env::consts::EXE_SUFFIX)))
 }
 
-async fn start(fixture: &Fixture<'_>) -> Result<Server> {
-    let program = tokio::task::spawn_blocking(|| binary().map_err(|_| "無法建置伺服器")).await??;
+async fn start(fixture: &Fixture<'_>, database_port: u16, program: &Path) -> Result<Server> {
     let dir = &fixture.cluster.directory;
-    let work = dir.join("http");
+    let work = dir.join(format!("http-{database_port}"));
     fs::create_dir_all(work.join("config"))?;
     let settings = format!(
         "version=1\n[http]\ncookies_enabled=true\nmax_response_bytes=4333\ntrusted_proxies=['127.0.0.1/32']\n[modules.auth]\nenabled=true\nconcurrency=2\nblocked_sha256=['{}']\n",
@@ -88,7 +88,7 @@ async fn start(fixture: &Fixture<'_>) -> Result<Server> {
         .env("FERRUM_POSTGRES", "required")
         .env("FERRUM_METRICS", "http")
         .env("FERRUM_METRICS_BIND", metrics.to_string())
-        .env("FERRUM_DB_PORT", fixture.cluster.port.to_string())
+        .env("FERRUM_DB_PORT", database_port.to_string())
         .env("FERRUM_DB_NAME", &fixture.name)
         .env("FERRUM_DB_CA_FILE", dir.join("ca.crt"))
         .env("FERRUM_DB_SERVICE_PASSWORD_FILE", dir.join("service.pass"))
@@ -263,9 +263,15 @@ pub(super) async fn contracts(fixture: &Fixture<'_>) -> Result {
         .await?
         .ok_or("缺少帳號")?
         .version;
-    let server = start(fixture).await?;
+    let program = tokio::task::spawn_blocking(|| binary().map_err(|_| "無法建置伺服器")).await??;
+    let server = start(fixture, fixture.cluster.port, &program).await?;
     timeout(Duration::from_secs(45), flow(&server, &store, owner)).await??;
     timeout(Duration::from_secs(30), mutations::check(fixture, &server)).await??;
+    timeout(
+        Duration::from_secs(50),
+        confirmation::check(fixture, &program),
+    )
+    .await??;
     timeout(Duration::from_secs(30), recover(fixture, &server)).await??;
     db.close().await?;
     Ok(())

@@ -6,6 +6,7 @@ use axum::response::Response;
 use proptest::prelude::*;
 
 use super::*;
+mod mutation;
 use crate::fixtures::{ENABLED, descriptor, ids, json, local, settings};
 use crate::service::Service;
 use crate::{
@@ -538,7 +539,11 @@ async fn legacy_verifier_and_context_share_a_bounded_lifetime() -> Result<(), Ap
     let value = CookieValue::new("fixture")?;
     let (owner, stop) = tokio::sync::watch::channel(());
     let deadline = std::time::Instant::now() + Duration::from_secs(1);
-    let context = AuthenticationContext { deadline, stop };
+    let context = AuthenticationContext {
+        deadline,
+        stop,
+        mutation: Default::default(),
+    };
     let user = Legacy
         .authenticate_with_context(&value, client, context.clone())
         .await?;

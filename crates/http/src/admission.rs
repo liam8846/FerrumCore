@@ -287,9 +287,9 @@ impl Gate {
             ()=lease.cancelled()=>Err(StatusCode::SERVICE_UNAVAILABLE),
             result=work=>result,
         };
-        match (outcome, mutation.get()) {
+        match (outcome, mutation.pending()) {
             (Err(_), Some(code)) => {
-                Ok(crate::ApiError::new(StatusCode::SERVICE_UNAVAILABLE, *code).into_response())
+                Ok(crate::ApiError::new(StatusCode::SERVICE_UNAVAILABLE, code).into_response())
             }
             (result, _) => result,
         }
