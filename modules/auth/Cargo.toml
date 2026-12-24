@@ -1,0 +1,31 @@
+[package]
+name = "ferrumcore-module-auth"
+description = "帳號與工作階段契約及選配的 Argon2id 密碼服務"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "ferrum_module_auth"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+password = ["dep:argon2", "dep:getrandom", "dep:sha2", "dep:tokio"]
+
+[dependencies]
+ferrumcore-error.workspace = true
+ferrumcore-kernel.workspace = true
+secrecy.workspace = true
+thiserror.workspace = true
+argon2 = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+proptest.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "test-util"] }

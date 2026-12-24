@@ -30,6 +30,7 @@ const PRIVATE: &[&str] = &[
     "xtask",
     "ferrumcore-server",
     "ferrumcore-migrator",
+    "ferrumcore-module-auth",
     "ferrumcore-module-example",
 ];
 const REPOSITORY: &str = "https://github.com/liam8846/FerrumCore";
