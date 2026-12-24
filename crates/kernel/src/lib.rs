@@ -23,3 +23,6 @@ pub use descriptor::ModuleDescriptor;
 pub use error::KernelError;
 pub use id::{CapabilityId, ModuleId};
 pub use lifecycle::{GenerationId, ModuleState};
+
+/// 單一已驗證主體的權限項數上限。儲存與授權端均須拒絕超額資料，不得截斷。
+pub const MAX_PRINCIPAL_SCOPES: usize = 64;

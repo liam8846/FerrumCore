@@ -4,6 +4,7 @@ use std::pin::Pin;
 
 use axum::http::{HeaderMap, StatusCode};
 use ferrum_error::error_code;
+use ferrum_kernel::MAX_PRINCIPAL_SCOPES;
 
 use crate::{ApiError, ClientInfo};
 
@@ -13,7 +14,6 @@ mod tests;
 const MAX_AUTH_HEADERS: usize = 16;
 const MAX_AUTH_VALUE_LEN: usize = 4096;
 const MAX_SUBJECT_LEN: usize = 128;
-const MAX_SCOPES: usize = 64;
 const MAX_SCOPE_LEN: usize = 64;
 
 /// 端點所需的存取驗證層級。預設為公開，不接受隱含降級。
@@ -60,7 +60,7 @@ impl Principal {
         }
         let mut collected = BTreeSet::new();
         for scope in scopes {
-            if !valid_scope(&scope) || collected.len() >= MAX_SCOPES {
+            if !valid_scope(&scope) || collected.len() >= MAX_PRINCIPAL_SCOPES {
                 return Err(ApiError::new(
                     StatusCode::UNAUTHORIZED,
                     error_code!("http.unauthorized"),

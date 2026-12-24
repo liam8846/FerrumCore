@@ -33,6 +33,7 @@ cat >/tmp/backend <<'EOF'
 EOF
 
 caddy run --config /tmp/backend --adapter caddyfile >/tmp/backend.log 2>&1 &
+backend=$!
 for i in $(seq 1 50); do
 	grep -q 'serving initial configuration' /tmp/backend.log && break
 	sleep 0.1
@@ -68,12 +69,15 @@ for i in $(seq 1 31); do
 done
 request "$a" /api/blocked 429
 grep -qi '^retry-after: 1[[:space:]]*$' /tmp/headers
-grep -qi '^content-type: application/problem+json' /tmp/headers
-grep -qi '^cache-control: no-store' /tmp/headers
-grep -qi '^strict-transport-security:' /tmp/headers
-grep -qi '^x-content-type-options: nosniff' /tmp/headers
-grep -qi '^x-frame-options: DENY' /tmp/headers
-grep -qi '^referrer-policy: no-referrer' /tmp/headers
+problem_headers() {
+	grep -qi '^content-type: application/problem+json' /tmp/headers
+	grep -qi '^cache-control: no-store' /tmp/headers
+	grep -qi '^strict-transport-security:' /tmp/headers
+	grep -qi '^x-content-type-options: nosniff' /tmp/headers
+	grep -qi '^x-frame-options: DENY' /tmp/headers
+	grep -qi '^referrer-policy: no-referrer' /tmp/headers
+}
+problem_headers
 grep -Eq '"type":"urn:ferrum:problem:http.rate_limited","title":"[^"]+","status":429,"code":"http.rate_limited","trace_id":"[a-f0-9-]{36}"' /tmp/body
 request "$a" /api/blocked 429 OPTIONS
 request "$b" /api/echo 200
@@ -86,3 +90,17 @@ test "$(grep -c '/api/echo' /tmp/access.json)" -eq 34
 if grep -q 'remote_ip' /tmp/edge.log || grep -q '/api/blocked' /tmp/access.json; then exit 1; fi
 test "$(grep -c '/health/ready' /tmp/access.json)" -ge 2
 echo '通過 HTTPS、來源隔離、轉送標頭、預檢、探針封鎖、429 與視窗恢復驗證'
+
+upstream_error() {
+	request "$b" /api/echo "$1"
+	problem_headers
+	grep -Eq '^\{"type":"urn:ferrum:problem:http.upstream_failed","title":"[^"]+","status":'"$1"',"code":"http.upstream_failed","trace_id":"[a-f0-9-]{36}"\}$' /tmp/body
+	if grep -qi '^set-cookie:' /tmp/headers; then exit 1; fi
+}
+
+kill -TERM "$backend"
+wait "$backend" || true
+upstream_error 502
+sleep 11
+upstream_error 503
+echo '通過上游中斷與健康檢查失敗的錯誤契約驗證'

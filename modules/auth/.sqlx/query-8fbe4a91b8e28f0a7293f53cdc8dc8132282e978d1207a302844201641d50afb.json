@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT p.permission AS \"permission?\" FROM ferrum_auth.accounts a\n                LEFT JOIN ferrum_auth.permissions p ON a.id=p.account_id\n                WHERE a.id=$1 AND a.revision=$2 AND NOT a.disabled ORDER BY p.permission LIMIT 129",
+  "query": "SELECT p.permission AS \"permission?\" FROM ferrum_auth.accounts a\n                LEFT JOIN ferrum_auth.permissions p ON a.id=p.account_id\n                WHERE a.id=$1 AND a.revision=$2 AND NOT a.disabled ORDER BY p.permission LIMIT $3",
   "describe": {
     "columns": [
       {
@@ -18,6 +18,7 @@
     "parameters": {
       "Left": [
         "Int8",
+        "Int8",
         "Int8"
       ]
     },
@@ -25,5 +26,5 @@
       false
     ]
   },
-  "hash": "04915382f6fb69938d44792374e527bd0621f057a6c20ba86a5f85cf9a294e70"
+  "hash": "8fbe4a91b8e28f0a7293f53cdc8dc8132282e978d1207a302844201641d50afb"
 }

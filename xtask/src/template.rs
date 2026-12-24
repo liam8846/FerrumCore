@@ -120,6 +120,8 @@ fn standard(root: &Path, input: &Path, output: &Path, framework: &Path) -> io::R
         "deploy/Caddyfile",
         "deploy/Caddy.Dockerfile",
         "deploy/test-caddy.sh",
+        "deploy/compose.restart.yaml",
+        "deploy/test-restart.sh",
         "config/caddy.toml.example",
     ] {
         copy_file(input, output, name)?;

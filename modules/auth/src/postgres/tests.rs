@@ -19,3 +19,35 @@ proptest! {
         prop_assert_eq!(raw.parse::<Permission>().is_ok(),valid);
     }
 }
+
+#[test]
+fn cleanup_never_resubmits_a_possible_write() {
+    for error in [AuthError::ResultUnknown, AuthError::Unavailable] {
+        assert!(matches!(
+            cleanup_outcome(false, Err(error)),
+            Ok(Cleanup::Deferred)
+        ));
+        assert!(matches!(cleanup_outcome(true, Err(error)), Err(e) if e == error));
+    }
+    assert!(matches!(
+        cleanup_outcome(false, Err(AuthError::Denied)),
+        Err(AuthError::Denied)
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn cleanup_backoff_is_capped_resets_and_stops_during_wait() -> Result<(), AuthError> {
+    let start = tokio::time::Instant::now();
+    let mut attempts = Vec::new();
+    schedule_cleanup(tokio::time::sleep(Duration::from_secs(95)), || {
+        attempts.push(start.elapsed().as_secs());
+        std::future::ready(Ok(if attempts.len() == 7 {
+            Cleanup::Completed
+        } else {
+            Cleanup::Deferred
+        }))
+    })
+    .await?;
+    assert_eq!(attempts, [1, 3, 7, 15, 31, 61, 91, 92, 94]);
+    Ok(())
+}

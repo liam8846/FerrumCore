@@ -153,6 +153,8 @@ fn assert_deployment_files(root: &Path, output: &Path) -> io::Result<()> {
         "deploy/Caddyfile",
         "deploy/Caddy.Dockerfile",
         "deploy/test-caddy.sh",
+        "deploy/compose.restart.yaml",
+        "deploy/test-restart.sh",
         "config/caddy.toml.example",
     ] {
         assert_eq!(

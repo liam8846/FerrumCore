@@ -1,6 +1,6 @@
 use ferrum_db_postgres::Role;
 use ferrum_module_auth::{
-    AccountStore, AccountVersion, Argon2id, Password, PasswordService, PostgresStore,
+    AccountStore, AccountVersion, Argon2id, AuthError, Password, PasswordService, PostgresStore,
 };
 use secrecy::SecretString;
 use std::fs;
@@ -239,6 +239,7 @@ pub(super) async fn contracts(fixture: &Fixture<'_>) -> Result {
         .version;
     let server = start(fixture).await?;
     timeout(Duration::from_secs(45), flow(&server, &store, owner)).await??;
+    timeout(Duration::from_secs(30), recover(fixture, &server)).await??;
     db.close().await?;
     Ok(())
 }
@@ -321,8 +322,20 @@ async fn boundary(server: &Server) -> Result {
 async fn permissions(server: &Server, store: &PostgresStore<'_>, owner: AccountVersion) -> Result {
     let before = server.sign_in().await?;
     let key = before.credential()?;
+    let mut scopes = vec!["report.read".parse()?];
+    for index in 1..=64 {
+        scopes.push(format!("scope.{index}").parse()?);
+    }
+    assert!(matches!(
+        store
+            .replace_permissions(owner, &scopes, deadline().into_std())
+            .await,
+        Err(AuthError::InvalidRecord)
+    ));
+    server.session("me", key).await?.expect_status(200);
+    scopes.pop();
     store
-        .replace_permissions(owner, &["report.read".parse()?], deadline().into_std())
+        .replace_permissions(owner, &scopes, deadline().into_std())
         .await?;
     server.session("me", key).await?.expect_status(401);
     let left = server.sign_in().await?;
@@ -332,7 +345,49 @@ async fn permissions(server: &Server, store: &PostgresStore<'_>, owner: AccountV
     let me = server.session("me", one).await?;
     me.expect_status(200);
     assert!(me.body.contains("report.read") && !me.body.contains("test.identity"));
+    assert_eq!(me.body.matches("scope.").count(), 63);
     server.session("logout-all", one).await?.cleared();
     server.session("me", two).await?.expect_status(401);
+    Ok(())
+}
+
+async fn recover(fixture: &Fixture<'_>, server: &Server) -> Result {
+    let mut admin = fixture.admin().await?;
+    let session = server.sign_in().await?;
+    let key = session.credential()?;
+    server.session("me", key).await?.expect_status(200);
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "REVOKE CONNECT ON DATABASE {} FROM ferrum_service",
+        fixture.name
+    )))
+    .execute(&mut admin)
+    .await?;
+    sqlx::query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=current_database() AND usename='ferrum_service'")
+        .execute(&mut admin).await?;
+    sleep(Duration::from_secs(4)).await;
+    server.session("me", key).await?.expect_status(503);
+    sqlx::query("INSERT INTO ferrum_auth.operations(id,expires) VALUES ($1,now())")
+        .bind([0_u8; 16].as_slice())
+        .execute(&mut admin)
+        .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "GRANT CONNECT ON DATABASE {} TO ferrum_service",
+        fixture.name
+    )))
+    .execute(&mut admin)
+    .await?;
+    while sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT FROM ferrum_auth.operations WHERE id=$1)",
+    )
+    .bind([0_u8; 16].as_slice())
+    .fetch_one(&mut admin)
+    .await?
+    {
+        sleep(Duration::from_millis(200)).await;
+    }
+    server.session("me", key).await?.expect_status(200);
+    sqlx::query("INSERT INTO ferrum_auth.permissions(account_id,permission) SELECT id,'legacy.extra' FROM ferrum_auth.accounts")
+        .execute(&mut admin).await?;
+    server.session("me", key).await?.expect_status(401);
     Ok(())
 }

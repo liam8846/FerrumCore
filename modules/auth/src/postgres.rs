@@ -152,7 +152,7 @@ impl<'a> PostgresStore<'a> {
     }
 
     /// 每秒最多執行一批清理，由呼叫端持有並等待此工作。收到停機訊號後排空當前批次。
-    /// 任何儲存錯誤都會停止工作，禁止自動重送未明交易。
+    /// 尚未開始寫入就失去連線時，排程退避至最多 30 秒。寫入後失敗立即停止，禁止重送未明交易。
     ///
     /// ```
     /// # async fn example(store: &ferrum_module_auth::PostgresStore<'_>) {
@@ -160,15 +160,13 @@ impl<'a> PostgresStore<'a> {
     /// # }
     /// ```
     pub async fn run_cleanup(&self, shutdown: impl Future<Output = ()>) -> Result<(), AuthError> {
-        let mut shutdown = std::pin::pin!(shutdown);
-        while tokio::time::timeout(Duration::from_secs(1), &mut shutdown)
-            .await
-            .is_err()
-        {
-            self.cleanup(self.db.operation_deadline().into_std())
-                .await?;
-        }
-        Ok(())
+        schedule_cleanup(shutdown, || async {
+            let mut started = false;
+            let deadline = self.db.operation_deadline().into_std();
+            let result = self.cleanup_once(deadline, &mut started).await;
+            cleanup_outcome(started, result)
+        })
+        .await
     }
 
     /// 單次最多各清理 128 筆失效工作階段及過期查證紀錄。呼叫端可取消或停止排程。
@@ -180,8 +178,14 @@ impl<'a> PostgresStore<'a> {
     /// # }
     /// ```
     pub async fn cleanup(&self, deadline: Instant) -> Result<u64, AuthError> {
+        let mut started = false;
+        self.cleanup_once(deadline, &mut started).await
+    }
+
+    async fn cleanup_once(&self, deadline: Instant, started: &mut bool) -> Result<u64, AuthError> {
         self.transaction(deadline, async |conn| {
             let now = clock(conn).await?;
+            *started = true;
             let sessions = sqlx::query!(
                 "DELETE FROM ferrum_auth.sessions WHERE id IN
                 (SELECT id FROM ferrum_auth.sessions WHERE cleanup_at <= $1
@@ -203,6 +207,35 @@ impl<'a> PostgresStore<'a> {
         })
         .await
     }
+}
+
+enum Cleanup {
+    Completed,
+    Deferred,
+}
+
+fn cleanup_outcome(started: bool, result: Result<u64, AuthError>) -> Result<Cleanup, AuthError> {
+    match result {
+        Ok(_) => Ok(Cleanup::Completed),
+        Err(AuthError::Unavailable | AuthError::ResultUnknown) if !started => Ok(Cleanup::Deferred),
+        Err(error) => Err(error),
+    }
+}
+
+async fn schedule_cleanup<F: Future<Output = Result<Cleanup, AuthError>>>(
+    shutdown: impl Future<Output = ()>,
+    mut batch: impl FnMut() -> F,
+) -> Result<(), AuthError> {
+    let mut shutdown = std::pin::pin!(shutdown);
+    let interval = Duration::from_secs(1);
+    let mut delay = interval;
+    while tokio::time::timeout(delay, &mut shutdown).await.is_err() {
+        delay = match batch().await? {
+            Cleanup::Completed => interval,
+            Cleanup::Deferred => (delay * 2).min(Duration::from_secs(30)),
+        };
+    }
+    Ok(())
 }
 
 fn database(error: PostgresError) -> AuthError {

@@ -1,3 +1,4 @@
+use ferrum_kernel::MAX_PRINCIPAL_SCOPES;
 use secrecy::SecretString;
 
 use super::{
@@ -166,7 +167,7 @@ async fn save(
 }
 
 impl PostgresStore<'_> {
-    /// 受信任的管理操作。原子替換至多 128 項權限、提升版本並撤銷所有工作階段。版本失效時拒絕。
+    /// 受信任的管理操作。原子替換至多 64 項權限、提升版本並撤銷所有工作階段。版本失效時拒絕。
     ///
     /// ```
     /// # async fn example(store: &ferrum_module_auth::PostgresStore<'_>, owner: ferrum_module_auth::AccountVersion, until: std::time::Instant) {
@@ -179,7 +180,7 @@ impl PostgresStore<'_> {
         permissions: &[Permission],
         deadline: Instant,
     ) -> Result<(), AuthError> {
-        if permissions.len() > 128 {
+        if permissions.len() > MAX_PRINCIPAL_SCOPES {
             return Err(AuthError::InvalidRecord);
         }
         let names: Vec<_> = permissions.iter().map(|p| p.0.clone()).collect();
@@ -208,14 +209,25 @@ impl PostgresStore<'_> {
         expected: AccountVersion,
         deadline: Instant,
     ) -> Result<Vec<Permission>, AuthError> {
-        self.transaction(deadline,async |conn|{
-            let names=sqlx::query_scalar!(r#"SELECT p.permission AS "permission?" FROM ferrum_auth.accounts a
+        let limit =
+            i64::try_from(MAX_PRINCIPAL_SCOPES + 1).map_err(|_| AuthError::Configuration)?;
+        self.transaction(deadline, async |conn| {
+            let names = sqlx::query_scalar!(
+                r#"SELECT p.permission AS "permission?" FROM ferrum_auth.accounts a
                 LEFT JOIN ferrum_auth.permissions p ON a.id=p.account_id
-                WHERE a.id=$1 AND a.revision=$2 AND NOT a.disabled ORDER BY p.permission LIMIT 129"#,
-                number(expected.account.0)?,number(expected.revision)?)
-                .fetch_all(conn).await.map_err(query)?;
-            if names.is_empty() || names.len()>128{return Err(AuthError::Denied);}
-            names.into_iter().flatten().map(|s|s.parse()).collect()
-        }).await
+                WHERE a.id=$1 AND a.revision=$2 AND NOT a.disabled ORDER BY p.permission LIMIT $3"#,
+                number(expected.account.0)?,
+                number(expected.revision)?,
+                limit
+            )
+            .fetch_all(conn)
+            .await
+            .map_err(query)?;
+            if names.is_empty() || names.len() > MAX_PRINCIPAL_SCOPES {
+                return Err(AuthError::Denied);
+            }
+            names.into_iter().flatten().map(|s| s.parse()).collect()
+        })
+        .await
     }
 }
