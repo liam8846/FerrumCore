@@ -124,7 +124,11 @@ fn auth_contract(root: &Path, folder: &Path) -> io::Result<bool> {
         .get("paths")
         .and_then(serde_json::Value::as_object)
         .ok_or_else(|| io::Error::other("缺少操作"))?;
-    if paths.len() != 6 || !paths.contains_key("/api/v1/greet") {
+    if paths.len() != 6
+        || !paths.contains_key("/api/v1/greet")
+        || doc.pointer("/components/securitySchemes/cookieAuth___Host-session")
+            != Some(&serde_json::json!({"type":"apiKey","in":"cookie","name":"__Host-session"}))
+    {
         return Ok(false);
     }
     for action in ["login", "renew", "me", "logout", "logout-all"] {
@@ -133,30 +137,7 @@ fn auth_contract(root: &Path, folder: &Path) -> io::Result<bool> {
             .get(&format!("/api/auth/{action}"))
             .and_then(|path| path.get(method))
             .ok_or_else(|| io::Error::other("缺少認證端點"))?;
-        let credential = operation
-            .pointer("/security/0/cookieAuth___Host-session")
-            .is_some();
-        for status in [400, 401, 403, 429, 503, 504] {
-            if status == 401 && action == "logout" {
-                continue;
-            }
-            let schema = format!(
-                "/responses/{status}/content/application~1problem+json/schema/properties/status/enum"
-            );
-            if operation.pointer(&schema) != Some(&serde_json::json!([status])) {
-                return Ok(false);
-            }
-        }
-        if operation.pointer("/responses/200").is_none()
-            || (!credential && operation.get("security") != Some(&serde_json::json!([])))
-        {
-            return Ok(false);
-        }
-        if credential != matches!(action, "me" | "renew" | "logout-all")
-            || (method == "post"
-                && (!operation.to_string().contains("X-CSRF-Protection")
-                    || !operation.to_string().contains("Set-Cookie")))
-        {
+        if !auth_operation(operation, action) {
             return Ok(false);
         }
     }
@@ -232,23 +213,87 @@ fn matches_contract(doc: &str, enabled: bool) -> bool {
         && post.get("responses").is_some_and(problem_responses)
 }
 
-fn problem_responses(responses: &serde_json::Value) -> bool {
-    [400, 403, 404, 405, 408, 413, 415, 422, 429, 500, 503, 504]
-        .into_iter()
-        .all(|status| {
-            let Some(schema) = responses.pointer(&format!(
-                "/{status}/content/application~1problem+json/schema"
-            )) else {
-                return false;
-            };
-            let Some(required) = schema.get("required").and_then(serde_json::Value::as_array)
-            else {
-                return false;
-            };
-            schema.pointer("/properties/status/enum") == Some(&serde_json::json!([status]))
-                && (status != 422 || required.iter().any(|field| field == "errors"))
-                && ["type", "title", "status", "code", "trace_id"]
-                    .iter()
-                    .all(|name| required.iter().any(|key| key.as_str() == Some(*name)))
+const TRACE_PATTERN: &str =
+    "^([0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$";
+
+fn auth_operation(op: &serde_json::Value, action: &str) -> bool {
+    use serde_json::{Value, json};
+    let Some(responses) = op.get("responses") else {
+        return false;
+    };
+    let protected = matches!(action, "me" | "renew" | "logout-all");
+    let security = if protected {
+        json!([{"cookieAuth___Host-session":[]}])
+    } else {
+        json!([])
+    };
+    if op.get("security") != Some(&security)
+        || !problem_responses(responses)
+        || responses.pointer("/200/headers/Cache-Control/schema/enum") != Some(&json!(["no-store"]))
+        || (if action == "logout" {
+            responses.get("401").is_some()
+        } else {
+            !problem_schema(responses, 401)
         })
+    {
+        return false;
+    }
+    if action == "me" {
+        return responses.pointer("/200/headers/Set-Cookie").is_none();
+    }
+    responses.pointer("/200/headers/Set-Cookie/schema/type") == Some(&json!("string"))
+        && op
+            .get("parameters")
+            .and_then(Value::as_array)
+            .is_some_and(|headers| {
+                headers.iter().any(|h| {
+                    h.get("name") == Some(&json!("X-CSRF-Protection"))
+                        && h.get("in") == Some(&json!("header"))
+                        && h.get("required") == Some(&Value::Bool(true))
+                        && h.pointer("/schema/type") == Some(&json!("string"))
+                        && h.pointer("/schema/enum") == Some(&json!(["1"]))
+                })
+            })
+}
+
+fn problem_responses(responses: &serde_json::Value) -> bool {
+    [
+        400, 403, 404, 405, 408, 413, 415, 422, 429, 500, 502, 503, 504,
+    ]
+    .into_iter()
+    .all(|status| problem_schema(responses, status))
+}
+
+fn problem_schema(responses: &serde_json::Value, status: u16) -> bool {
+    use serde_json::{Value, json};
+    let Some(schema) = responses.pointer(&format!(
+        "/{status}/content/application~1problem+json/schema"
+    )) else {
+        return false;
+    };
+    let Some(required) = schema.get("required").and_then(Value::as_array) else {
+        return false;
+    };
+    schema.get("type") == Some(&json!("object"))
+        && schema.pointer("/properties/status/enum") == Some(&json!([status]))
+        && schema.pointer("/properties/trace_id/pattern") == Some(&json!(TRACE_PATTERN))
+        && schema.pointer("/properties/type/format") == Some(&json!("uri"))
+        && ["type", "title", "status", "code", "trace_id"]
+            .iter()
+            .all(|name| {
+                let kind = if *name == "status" {
+                    "integer"
+                } else {
+                    "string"
+                };
+                required.contains(&json!(name))
+                    && schema.pointer(&format!("/properties/{name}/type")) == Some(&json!(kind))
+            })
+        && (status != 422
+            || (required.contains(&json!("errors"))
+                && schema.pointer("/properties/errors/type") == Some(&json!("array"))
+                && schema.pointer("/properties/errors/minItems") == Some(&json!(1))
+                && schema.pointer("/properties/errors/maxItems") == Some(&json!(16))
+                && schema.pointer("/properties/errors/items/required")
+                    == Some(&json!(["path", "code"]))))
 }

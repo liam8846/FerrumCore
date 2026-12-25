@@ -63,7 +63,9 @@ fn base_operation(
     if auth != AuthRequirement::Public {
         responses.insert("401".to_owned(), problem(401));
     }
-    for status in [400, 403, 404, 405, 408, 413, 415, 422, 429, 500, 503, 504] {
+    for status in [
+        400, 403, 404, 405, 408, 413, 415, 422, 429, 500, 502, 503, 504,
+    ] {
         responses.insert(status.to_string(), problem(status));
     }
     let mut map = Map::new();
@@ -114,7 +116,7 @@ pub(super) fn problem(status: u16) -> Value {
                 "title":{"type":"string"},
                 "status":{"type":"integer","enum":[status]},
                 "code":{"type":"string"},
-                "trace_id":{"type":"string","pattern":"^[0-9a-f]{32}$"},
+                "trace_id":{"type":"string","pattern":"^([0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"},
                 "errors":{"type":"array","minItems":1,"maxItems":16,"items":{
                     "type":"object","required":["path","code"],
                     "properties":{

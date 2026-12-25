@@ -1,6 +1,6 @@
 const { spawn } = require("node:child_process");
 
-module.exports = function client({ name, ca, user, pass, secrets, verify, docker }) {
+module.exports = function client({ name, ca, user, pass, secrets, verify, docker, contract }) {
   let ordinal = 0;
   function curl(action, key = "", opt = {}) {
     const method = action === "me" || action.startsWith("/") ? "GET" : "POST";
@@ -57,7 +57,7 @@ module.exports = function client({ name, ca, user, pass, secrets, verify, docker
         const [st, proto, time] = raw.trim().split("\n").pop().split(" ");
         const [head, resp = ""] = raw.split("\r\n\r\n");
         const cookie = head.match(/^set-cookie: ([^\r\n]+)/im)?.[1];
-        resolve({ status: Number(st), proto, ms: Math.round(Number(time) * 1000), head, resp, cookie });
+        resolve({ action, method, status: Number(st), proto, ms: Math.round(Number(time) * 1000), head, resp, cookie });
       });
     });
   }
@@ -113,12 +113,27 @@ module.exports = function client({ name, ca, user, pass, secrets, verify, docker
     return codes;
   }
 
+  function checkProblem(r, data) {
+    if (r.action.startsWith("/")) return;
+    const op = contract().paths["/api/auth/" + r.action][r.method.toLowerCase()];
+    const schema = op.responses[r.status].content["application/problem+json"].schema;
+    for (const field of schema.required) {
+      const spec = schema.properties[field];
+      const value = data[field];
+      const valid = spec.type === "integer" ? Number.isInteger(value)
+        : spec.type === "array" ? Array.isArray(value) : typeof value === spec.type;
+      verify(valid && (!spec.enum || spec.enum.includes(value)), "problem " + field);
+      if (spec.pattern) verify(new RegExp(spec.pattern).test(value), "problem pattern " + field);
+    }
+  }
+
   function problem(r, status) {
     expect(r, status, "outage");
     const data = JSON.parse(r.resp.slice(0, r.resp.lastIndexOf("\n")));
+    checkProblem(r, data);
     verify(
       data.status === status &&
-        /^[a-f0-9]{32}$|^[a-f0-9-]{36}$/.test(data.trace_id) &&
+        /^([0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.test(data.trace_id) &&
         data.type &&
         data.code &&
         data.title,

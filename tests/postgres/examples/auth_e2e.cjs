@@ -165,7 +165,9 @@ const { curl, request, expect, token, burst, problem } = require("./caddy/client
   secrets,
   verify,
   docker,
+  contract: () => contract,
 });
+let contract;
 async function ready() {
   await until(
     () => {
@@ -185,6 +187,13 @@ async function main() {
   prepareNetwork();
   fs.mkdirSync(file("config"));
   set(config());
+  const exported = spawnSync(binary, ["--openapi"], {
+    cwd: work, env: windows ? { SystemRoot: env.SystemRoot } : {}, encoding: "utf8",
+    windowsHide: true, timeout: 15000,
+  });
+  verify(exported.status === 0, "OpenAPI export");
+  contract = JSON.parse(exported.stdout);
+  console.log("PASS exported auth error schemas");
   const listener = net.createServer();
   await new Promise((r) => listener.listen(0, bind, r));
   port = listener.address().port;
