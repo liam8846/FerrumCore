@@ -16,7 +16,7 @@ auth = ["auth-storage", "ferrumcore-module-auth/http"]
 auth-storage = ["postgres", "dep:ferrumcore-module-auth"]
 postgres = ["dep:ferrumcore-db-postgres", "dep:ferrumcore-error", "dep:ferrumcore-health", "dep:ferrumcore-migration", "ferrumcore-module-example?/migration"]
 metrics = ["dep:ferrumcore-metrics"]
-openapi = ["dep:ferrumcore-openapi", "dep:utoipa", "ferrumcore-module-auth?/openapi"]
+openapi = ["dep:ferrumcore-openapi", "dep:utoipa", "ferrumcore-module-auth?/schema"]
 
 [dependencies]
 ferrumcore-db-postgres = { workspace = true, optional = true }

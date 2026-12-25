@@ -17,7 +17,7 @@ pub(super) fn check(root: &Path) -> io::Result<bool> {
         "templates/standard/Cargo.toml",
         TESTS,
     ] {
-        let graph = tree(root, manifest, None)?;
+        let graph = tree(root, manifest, None, None)?;
         let packages = validate(&graph, manifest == TESTS)?;
         let needs_db = manifest != "templates/minimal/Cargo.toml";
         if packages.contains(DATABASE) != needs_db
@@ -34,7 +34,7 @@ pub(super) fn check(root: &Path) -> io::Result<bool> {
         ("templates/minimal/Cargo.toml", "ferrumcore-minimal"),
         ("templates/standard/Cargo.toml", "ferrumcore-standard"),
     ] {
-        let graph = tree(root, manifest, Some(package))?;
+        let graph = tree(root, manifest, Some(package), None)?;
         let packages = validate(&graph, false)?;
         for optional in [
             DATABASE,
@@ -51,10 +51,48 @@ pub(super) fn check(root: &Path) -> io::Result<bool> {
             }
         }
     }
-    Ok(passed)
+    Ok(passed && auth_features(root)?)
 }
 
-fn tree(root: &Path, manifest: &str, app: Option<&str>) -> io::Result<String> {
+fn auth_features(root: &Path) -> io::Result<bool> {
+    for (manifest, name) in [
+        ("Cargo.toml", "ferrumcore-server"),
+        ("templates/standard/Cargo.toml", "ferrumcore-standard"),
+    ] {
+        for (features, storage, password, schema) in [
+            ("auth-storage", true, false, false),
+            ("openapi", false, false, true),
+            ("auth-storage,openapi", true, false, true),
+            ("auth", true, true, false),
+            ("auth,openapi", true, true, true),
+        ] {
+            let graph = tree(root, manifest, Some(name), Some(features))?;
+            let packages = validate(&graph, false)?;
+            for (dependency, expected) in [
+                ("ferrumcore-module-auth", storage),
+                (DATABASE, storage),
+                ("argon2", password),
+                ("ferrumcore-openapi", schema),
+            ] {
+                if packages.contains(dependency) != expected {
+                    writeln!(
+                        io::stderr(),
+                        "FC-DEP-005 {name} {features} 的 {dependency} 依賴不符預期"
+                    )?;
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn tree(
+    root: &Path,
+    manifest: &str,
+    app: Option<&str>,
+    features: Option<&str>,
+) -> io::Result<String> {
     let mut command = Command::new("cargo");
     command.current_dir(root).args([
         "tree",
@@ -69,6 +107,9 @@ fn tree(root: &Path, manifest: &str, app: Option<&str>) -> io::Result<String> {
         Some(name) => command.args(["--package", name, "--edges=normal,build"]),
         None => command.args(["--workspace", "--all-features", "--edges=normal,build,dev"]),
     };
+    if let Some(features) = features {
+        command.args(["--no-default-features", "--features", features]);
+    }
     let result = command.output()?;
     if !result.status.success() {
         io::stderr().write_all(&result.stderr)?;

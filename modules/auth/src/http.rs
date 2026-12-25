@@ -93,7 +93,7 @@ impl SessionHttp {
     /// let app=ferrum_http::Application::default();
     /// assert!(ferrum_module_auth::SessionHttp::attach_openapi(app,None,Default::default()).is_ok());
     /// ```
-    #[cfg(feature = "openapi")]
+    #[cfg(feature = "schema")]
     pub fn attach_openapi(
         app: Application,
         database: Option<Arc<Database>>,
@@ -107,7 +107,7 @@ impl SessionHttp {
     /// ```
     /// assert!(ferrum_module_auth::SessionHttp::attach_openapi_observed(Default::default(),None,Default::default(),Default::default()).is_ok());
     /// ```
-    #[cfg(feature = "openapi")]
+    #[cfg(feature = "schema")]
     pub fn attach_openapi_observed(
         app: Application,
         database: Option<Arc<Database>>,

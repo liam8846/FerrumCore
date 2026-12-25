@@ -13,12 +13,12 @@ use crate::{AuthError, OperationId, Password, PostgresStore, Session, SessionSto
 mod tests;
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 struct LoginInput {
     username: String,
     #[serde(deserialize_with = "secret")]
-    #[cfg_attr(feature="openapi",schema(value_type=String,write_only))]
+    #[cfg_attr(feature="schema",schema(value_type=String,write_only))]
     password: SecretString,
 }
 
@@ -27,18 +27,18 @@ fn secret<'de, D: Deserializer<'de>>(input: D) -> Result<SecretString, D::Error>
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 struct SessionCommand {}
 
 #[derive(Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 struct SessionResult {
     ok: bool,
 }
 
 #[derive(Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 struct Identity {
     subject: String,
     scopes: Vec<String>,
@@ -107,7 +107,7 @@ fn command(state: &Arc<State>, action: Action) -> Result<Endpoint, ServerError> 
     }
 }
 
-#[cfg(feature = "openapi")]
+#[cfg(feature = "schema")]
 pub(super) fn describe(
     catalog: &mut ferrum_openapi::Catalog,
     routes: &[Endpoint; 5],
