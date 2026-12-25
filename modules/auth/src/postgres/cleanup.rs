@@ -1,5 +1,35 @@
-use super::*;
+use super::{
+    AuthError, Duration, ErrorCategory, FerrumError, PgConnection, PostgresError, SystemTime,
+    UNIX_EPOCH, database,
+};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Batch {
+    pub(super) deleted: u64,
+    pub(super) full: bool,
+    pub(super) lag: Duration,
+}
+
+pub(super) async fn batch(
+    conn: &mut PgConnection,
+    sessions: u64,
+    operations: u64,
+) -> Result<Batch, PostgresError> {
+    let lag = sqlx::query_scalar!(
+        r#"SELECT greatest(0, floor(extract(epoch FROM statement_timestamp()) - least(
+        (SELECT cleanup_at / 1000000.0 FROM ferrum_auth.sessions ORDER BY cleanup_at,id LIMIT 1),
+        (SELECT extract(epoch FROM expires) FROM ferrum_auth.operations ORDER BY expires,id LIMIT 1)
+    )))::bigint AS "lag!""#
+    )
+    .fetch_one(conn)
+    .await?;
+    Ok(Batch {
+        deleted: sessions + operations,
+        full: sessions == 128 || operations == 128,
+        lag: Duration::from_secs(lag.unsigned_abs()),
+    })
+}
 
 pub(super) fn classify(error: PostgresError) -> AuthError {
     match error.metadata().category() {
@@ -11,6 +41,9 @@ pub(super) fn classify(error: PostgresError) -> AuthError {
 /// 單一服務的清理排程累積統計。各欄位獨立讀取，不包含資料庫內容。
 #[derive(Default)]
 pub struct CleanupStats {
+    full_streak: AtomicU64,
+    oldest: AtomicU64,
+    elapsed: AtomicU64,
     runs: AtomicU64,
     failures: AtomicU64,
     deferred: AtomicU64,
@@ -23,6 +56,19 @@ pub struct CleanupStats {
 }
 
 impl CleanupStats {
+    /// 最近一次成功清理後仍待刪除的最舊資料超期秒數，未滿一秒或無積壓時為零。
+    pub fn oldest_overdue_seconds(&self) -> u64 {
+        self.oldest.load(Relaxed)
+    }
+    /// 連續成功清理中至少一張表達到批次上限的次數，未取得鎖或退避不計入。
+    pub fn full_streak(&self) -> u64 {
+        self.full_streak.load(Relaxed)
+    }
+    /// 最近一次成功清理的耗時，單位為微秒，包含連線借用與提交。
+    pub fn last_duration_micros(&self) -> u64 {
+        self.elapsed.load(Relaxed)
+    }
+
     /// 其他副本持有清理鎖而略過的批次數，不計入成功或失敗次數。
     pub fn contended(&self) -> u64 {
         self.contended.load(Relaxed)
@@ -68,8 +114,18 @@ impl CleanupStats {
         self.runs.fetch_add(1, Relaxed);
         self.backoff.store(0, Relaxed);
     }
-    pub(super) fn success(&self, count: u64) {
-        self.deleted.fetch_add(count, Relaxed);
+    pub(super) fn success(&self, batch: Batch, elapsed: Duration) {
+        self.deleted.fetch_add(batch.deleted, Relaxed);
+        self.elapsed.store(
+            u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX),
+            Relaxed,
+        );
+        self.oldest.store(batch.lag.as_secs(), Relaxed);
+        if batch.full {
+            self.full_streak.fetch_add(1, Relaxed);
+        } else {
+            self.full_streak.store(0, Relaxed);
+        }
         if let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) {
             self.last_success.store(now.as_secs(), Relaxed);
         }

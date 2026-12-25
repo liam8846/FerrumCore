@@ -112,6 +112,29 @@ pub(super) async fn measure(
         a.finish(owner, LoginDecision::Issue(key.clone()), until())
             .await?;
     }
+    let mut normal = Vec::new();
+    let mut contended = Vec::new();
+    let rounds = if cfg!(debug_assertions) { 1 } else { 100 };
+    for _ in 0..rounds {
+        let (baseline, elapsed) = compare(fixture, a, b).await?;
+        normal.push(baseline);
+        contended.push(elapsed);
+    }
+    if rounds >= 100 {
+        super::super::report("validate.baseline", normal);
+        super::super::report("validate.same_account_hold_50ms", contended);
+    }
+    a.revoke_all(&first, until()).await?;
+    Ok(())
+}
+
+async fn compare(
+    fixture: &Fixture<'_>,
+    a: &PostgresStore<'_>,
+    b: &PostgresStore<'_>,
+) -> Result<(Duration, Duration)> {
+    let first = digest(76);
+    let second = digest(77);
     let start = Instant::now();
     b.validate(&second, until()).await?;
     let baseline = start.elapsed();
@@ -136,16 +159,17 @@ pub(super) async fn measure(
         let (result, released) = tokio::join!(b.validate(&second, until()), release);
         released?;
         result?;
-        eprintln!(
-            "PostgreSQL {} validate baseline={baseline:?} same_account_wait={:?} hold=50ms",
-            fixture.cluster.version,
-            start.elapsed()
-        );
-        Ok::<_, Box<dyn std::error::Error>>(())
+        let elapsed = start.elapsed();
+        if cfg!(debug_assertions) {
+            eprintln!(
+                "PostgreSQL {} validate baseline={baseline:?} same_account_wait={elapsed:?} hold=50ms",
+                fixture.cluster.version
+            );
+        }
+        Ok::<_, Box<dyn std::error::Error>>(elapsed)
     };
     let (result, measured) = tokio::join!(a.validate(&first, until()), contention);
-    measured?;
+    let elapsed = measured?;
     result?;
-    a.revoke_all(&first, until()).await?;
-    Ok(())
+    Ok((baseline, elapsed))
 }

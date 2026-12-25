@@ -184,13 +184,53 @@ jobs:
           docker compose version
           openssl version
           node --check tests/postgres/examples/auth_e2e.cjs
-          cargo xtask auth-e2e | tee target/auth-e2e.jsonl
+          node --check tests/postgres/examples/caddy/delivery.cjs
+          node --check tests/postgres/examples/caddy/client.cjs
+          cargo xtask auth-e2e 2> target/auth-e2e.log | tee target/auth-e2e.jsonl
+          grep -E '^(PASS Caddy discarded TLS replies|graceful drain locked request|PASS isolation, disabled route)' target/auth-e2e.log > target/auth-lifecycle.log
+          grep -q '^PASS Caddy discarded TLS replies' target/auth-lifecycle.log
+          grep -q 'graceful drain exit=0' target/auth-lifecycle.log
           grep -Fx '{"step":"auth-e2e","status":"PASS"}' target/auth-e2e.jsonl
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: auth-e2e-${{ github.sha }}
-          path: target/auth-e2e.jsonl
+          path: |
+            target/auth-e2e.jsonl
+            target/auth-lifecycle.log
+          if-no-files-found: error
+
+  auth-benchmark:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 量測一般與單核心配額下的認證、熱重載及帳號鎖等待
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target
+          cpu=$(awk '/Cpus_allowed_list/ {print $2}' /proc/self/status | cut -d, -f1 | cut -d- -f1)
+          for mode in normal single; do
+            runner=()
+            if [[ "$mode" == single ]]; then
+              runner=(taskset -c "$cpu")
+            fi
+            "${runner[@]}" cargo xtask auth-benchmark 2> "target/$mode.log" | tee "target/auth-$mode.jsonl"
+            grep -Fx '{"step":"auth-benchmark","status":"PASS"}' "target/auth-$mode.jsonl"
+            grep -E '^(timing|validate|reload)\..* us p50=[0-9]+ p95=[0-9]+ p99=[0-9]+$' "target/$mode.log" > "target/auth-$mode.txt"
+            test "$(wc -l < "target/auth-$mode.txt")" -eq 13
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: auth-benchmark-${{ github.sha }}
+          path: |
+            target/auth-normal.*
+            target/auth-single.*
           if-no-files-found: error
 
   postgres:

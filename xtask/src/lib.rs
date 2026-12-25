@@ -148,6 +148,10 @@ const POSTGRES_BUILD: &[Step] = &[
 ];
 const CADDY: &[Step] = &[("caddy", "caddy")];
 const AUTH_E2E: &[Step] = &[("auth-e2e", "auth-e2e")];
+const AUTH_BENCHMARK: &[Step] = &[(
+    "auth-benchmark",
+    "cargo test --locked --release --manifest-path tests/postgres/Cargo.toml --target-dir target/pg-suite --test suite postgres_18_contracts -- --exact --nocapture",
+)];
 const POSTGRES: &[Step] = &[
     ("postgres-fetch", "cargo fetch --locked"),
     (
@@ -175,6 +179,7 @@ fn plan(task: &str) -> Option<Vec<Step>> {
         "audit" => Some(AUDIT.to_vec()),
         "templates" => Some(TEMPLATES.to_vec()),
         "caddy" => Some(CADDY.to_vec()),
+        "auth-benchmark" => Some(AUTH_BENCHMARK.to_vec()),
         "auth-e2e" => Some(AUTH_E2E.to_vec()),
         "postgres" => Some(POSTGRES.to_vec()),
         "postgres-local" => Some(POSTGRES_LOCAL.to_vec()),
@@ -336,7 +341,7 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> io::Result<Exi
     else {
         writeln!(
             io::stderr(),
-            "用法 cargo xtask <doctor|check|fmt|lint|test|docs|contracts|audit|templates|template|new-module|dev-db|benchmark|pipeline|soak|coverage|caddy|auth-e2e|postgres-build|postgres|postgres-local|release-plan|verify>"
+            "用法 cargo xtask <doctor|check|fmt|lint|test|docs|contracts|audit|templates|template|new-module|dev-db|benchmark|pipeline|soak|coverage|caddy|auth-e2e|auth-benchmark|postgres-build|postgres|postgres-local|release-plan|verify>"
         )?;
         return Ok(ExitCode::from(2));
     };

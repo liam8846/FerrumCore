@@ -22,7 +22,7 @@ pub(super) async fn measure(fixture: &Fixture<'_>, server: &Server) -> Result {
         .await?;
         assert_eq!(created.rows_affected(), 1);
     }
-    let rounds = if cfg!(debug_assertions) { 1 } else { 100 };
+    let rounds = if cfg!(debug_assertions) { 1 } else { 200 };
     for parallel in [false, true] {
         let mut samples = CASES.map(|name| (name, Vec::with_capacity(rounds)));
         for round in 0..rounds {
@@ -51,7 +51,7 @@ pub(super) async fn measure(fixture: &Fixture<'_>, server: &Server) -> Result {
         }
         if rounds >= 100 {
             for (name, values) in samples {
-                report(name, parallel, values);
+                super::super::report(&format!("{name} parallel={parallel}"), values);
             }
         }
     }
@@ -68,21 +68,4 @@ async fn sample(server: &Server, name: &str, client: usize) -> Result<Duration> 
     assert!(response.body.contains("http.unauthorized"));
     assert!(!response.body.contains(name));
     Ok(elapsed)
-}
-
-fn report(name: &str, parallel: bool, mut values: Vec<Duration>) {
-    values.sort_unstable();
-    let n = values.len();
-    let percentile = |p: usize| {
-        values
-            .get((n * p).div_ceil(100) - 1)
-            .expect("百筆樣本")
-            .as_micros()
-    };
-    eprintln!(
-        "{name} parallel={parallel} n={n} us p50={} p95={} p99={}",
-        percentile(50),
-        percentile(95),
-        percentile(99)
-    );
 }

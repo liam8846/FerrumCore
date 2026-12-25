@@ -19,6 +19,7 @@ use super::{
 mod confirmation;
 mod maintenance;
 mod mutations;
+mod reload;
 mod timing;
 
 const INPUT: &str = "synthetic-credential-for-session-tests";
@@ -282,7 +283,10 @@ pub(super) async fn contracts(fixture: &Fixture<'_>) -> Result {
         confirmation::check(fixture, &program),
     )
     .await??;
-    timeout(Duration::from_secs(180), timing::measure(fixture, &server)).await??;
+    timeout(Duration::from_secs(480), timing::measure(fixture, &server)).await??;
+    if !cfg!(debug_assertions) {
+        timeout(Duration::from_secs(120), reload::measure(&server)).await??;
+    }
     timeout(Duration::from_secs(30), recover(fixture, &server)).await??;
     timeout(
         Duration::from_secs(30),

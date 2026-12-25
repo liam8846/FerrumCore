@@ -1,6 +1,24 @@
 //! PostgreSQL 16 至 18 測試叢集，每個案例使用新建且不共用的資料庫。
 #![forbid(unsafe_code)]
 
+fn report(name: &str, mut values: Vec<std::time::Duration>) {
+    values.sort_unstable();
+    let n = values.len();
+    assert!(n >= 100);
+    let percentile = |p: usize| {
+        values
+            .get((n * p).div_ceil(100) - 1)
+            .expect("足夠樣本")
+            .as_micros()
+    };
+    eprintln!(
+        "{name} n={n} us p50={} p95={} p99={}",
+        percentile(50),
+        percentile(95),
+        percentile(99)
+    );
+}
+
 mod auth;
 #[cfg(feature = "containers")]
 mod container;

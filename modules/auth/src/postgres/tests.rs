@@ -91,7 +91,10 @@ async fn cleanup_backoff_is_capped_resets_and_stops_during_wait() -> Result<(), 
     schedule_cleanup(tokio::time::sleep(Duration::from_secs(95)), &stats, || {
         attempts.push(start.elapsed().as_secs());
         std::future::ready(Ok(if attempts.len() == 7 {
-            Cleanup::Completed(12)
+            Cleanup::Completed(Batch {
+                deleted: 12,
+                ..Batch::default()
+            })
         } else {
             Cleanup::Deferred
         }))
@@ -110,4 +113,32 @@ async fn cleanup_backoff_is_capped_resets_and_stops_during_wait() -> Result<(), 
     assert!(stats.last_success() > 0);
     assert_eq!(attempts, [1, 3, 7, 15, 31, 61, 91, 92, 94]);
     Ok(())
+}
+
+#[test]
+fn committed_batch_publishes_lag_and_resets_full_streak() {
+    let stats = CleanupStats::default();
+    for n in 1..=2 {
+        stats.success(
+            Batch {
+                deleted: 128,
+                full: true,
+                lag: Duration::from_secs(37),
+            },
+            Duration::from_millis(9),
+        );
+        stats.skip();
+        assert_eq!(stats.full_streak(), n);
+        assert_eq!(stats.oldest_overdue_seconds(), 37);
+        assert_eq!(stats.last_duration_micros(), 9000);
+    }
+    stats.success(Batch::default(), Duration::from_millis(1));
+    assert_eq!(
+        (
+            stats.full_streak(),
+            stats.oldest_overdue_seconds(),
+            stats.deleted()
+        ),
+        (0, 0, 256)
+    );
 }

@@ -28,6 +28,7 @@ fn standalone_commands_match_the_verified_steps() {
         ("templates", TEMPLATES),
         ("caddy", CADDY),
         ("auth-e2e", AUTH_E2E),
+        ("auth-benchmark", AUTH_BENCHMARK),
         ("postgres", POSTGRES),
         ("postgres-local", POSTGRES_LOCAL),
         ("postgres-build", POSTGRES_BUILD),
@@ -69,6 +70,7 @@ fn verification_never_rewrites_sources() {
             .chain(POSTGRES_LOCAL)
             .chain(CADDY)
             .chain(AUTH_E2E)
+            .chain(AUTH_BENCHMARK)
             .all(|item| !steps.contains(item))
     );
     assert!(POSTGRES.iter().any(|(_,command)|command.contains("--all-features") && !command.contains("--no-run")));

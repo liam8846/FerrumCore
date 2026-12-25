@@ -9,6 +9,7 @@ use crate::{AccountId, AccountVersion, AuthError, login::check};
 
 mod accounts;
 mod cleanup;
+use cleanup::Batch;
 pub use cleanup::CleanupStats;
 mod sessions;
 #[cfg(test)]
@@ -197,14 +198,14 @@ impl<'a> PostgresStore<'a> {
         Ok(self
             .cleanup_once(deadline, &mut started)
             .await?
-            .unwrap_or_default())
+            .map_or(0, |batch| batch.deleted))
     }
 
     async fn cleanup_once(
         &self,
         deadline: Instant,
         started: &mut bool,
-    ) -> Result<Option<u64>, AuthError> {
+    ) -> Result<Option<Batch>, AuthError> {
         check(deadline)?;
         self.db
             .try_transaction(Isolation::ReadCommitted, deadline.into(), async |conn| {
@@ -233,10 +234,12 @@ impl<'a> PostgresStore<'a> {
                 (SELECT id FROM ferrum_auth.operations WHERE expires <= statement_timestamp()
                  ORDER BY expires,id LIMIT 128)"
                 )
-                .execute(conn)
+                .execute(&mut *conn)
                 .await
                 .map_err(PostgresError::from)?;
-                Ok::<_, PostgresError>(Some(sessions.rows_affected() + operations.rows_affected()))
+                cleanup::batch(conn, sessions.rows_affected(), operations.rows_affected())
+                    .await
+                    .map(Some)
             })
             .await
             .map_err(|error| match error {
@@ -253,17 +256,17 @@ impl<'a> PostgresStore<'a> {
 }
 
 enum Cleanup {
-    Completed(u64),
+    Completed(Batch),
     Contended,
     Deferred,
 }
 
 fn cleanup_outcome(
     started: bool,
-    result: Result<Option<u64>, AuthError>,
+    result: Result<Option<Batch>, AuthError>,
 ) -> Result<Cleanup, AuthError> {
     match result {
-        Ok(Some(count)) => Ok(Cleanup::Completed(count)),
+        Ok(Some(batch)) => Ok(Cleanup::Completed(batch)),
         Ok(None) => Ok(Cleanup::Contended),
         Err(AuthError::Unavailable | AuthError::ResultUnknown) if !started => Ok(Cleanup::Deferred),
         Err(error) => Err(error),
@@ -280,9 +283,10 @@ async fn schedule_cleanup<F: Future<Output = Result<Cleanup, AuthError>>>(
     let mut delay = interval;
     while tokio::time::timeout(delay, &mut shutdown).await.is_err() {
         stats.start();
+        let start = Instant::now();
         delay = match batch().await {
-            Ok(Cleanup::Completed(count)) => {
-                stats.success(count);
+            Ok(Cleanup::Completed(batch)) => {
+                stats.success(batch, start.elapsed());
                 interval
             }
             Ok(Cleanup::Contended) => {

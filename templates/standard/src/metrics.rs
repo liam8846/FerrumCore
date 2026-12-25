@@ -53,14 +53,15 @@ impl Report {
         ]
         .into_iter();
         #[cfg(feature = "auth")]
-        let http = http.chain(self.auth_samples());
+        let http = http
+            .chain(self.login_samples())
+            .chain(self.cleanup_samples());
         http
     }
 
     #[cfg(feature = "auth")]
-    fn auth_samples(&self) -> [Sample; 13] {
+    fn login_samples(&self) -> [Sample; 4] {
         let login = self.auth.login();
-        let cleanup = self.auth.cleanup();
         [
             (
                 "ferrum_auth_login_sources",
@@ -82,6 +83,13 @@ impl Report {
                 "密碼驗證容量不足次數",
                 self.auth.verification_busy(),
             ),
+        ]
+    }
+
+    #[cfg(feature = "auth")]
+    fn cleanup_samples(&self) -> [Sample; 12] {
+        let cleanup = self.auth.cleanup();
+        [
             (
                 "ferrum_auth_cleanup_runs_total",
                 "開始的清理批次數",
@@ -116,6 +124,21 @@ impl Report {
                 "ferrum_auth_cleanup_backoff_seconds",
                 "目前清理退避秒數",
                 cleanup.backoff(),
+            ),
+            (
+                "ferrum_auth_cleanup_oldest_overdue_seconds",
+                "最近成功清理後最舊積壓的超期秒數",
+                cleanup.oldest_overdue_seconds(),
+            ),
+            (
+                "ferrum_auth_cleanup_full_streak_batches",
+                "連續達批次上限的成功清理次數",
+                cleanup.full_streak(),
+            ),
+            (
+                "ferrum_auth_cleanup_duration_microseconds",
+                "最近成功清理的耗時微秒數",
+                cleanup.last_duration_micros(),
             ),
             (
                 "ferrum_auth_cleanup_unknown_total",
@@ -196,7 +219,7 @@ pub(super) fn install(
     } else {
         None
     };
-    let mut registry = Registry::new(25 + 6 + if cfg!(feature = "auth") { 13 } else { 0 })
+    let mut registry = Registry::new(25 + 6 + if cfg!(feature = "auth") { 16 } else { 0 })
         .map_err(|_| ServerError::State)?;
     let report = Arc::new(Report {
         requests: Prometheus::http(&mut registry).map_err(|_| ServerError::State)?,

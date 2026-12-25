@@ -37,7 +37,7 @@ pub enum Kind {
     Count,
     /// 當前作業數，單一時間點跨實例加總。
     InFlight,
-    /// 無標籤的即時來源桶數或秒數，採樣時讀取當下值。
+    /// 無標籤的即時來源桶數、批次數、秒數或微秒數，採樣時讀取當下值。
     Gauge,
     /// 秒數直方圖。依序列出有限上界，額外保留正無限、總和及樣本數。
     Seconds(&'static [u32]),
@@ -102,7 +102,9 @@ impl Definition {
             Kind::InFlight if self.name.ends_with("_in_flight") => 1,
             Kind::Gauge
                 if self.labels == Labels::None
-                    && (self.name.ends_with("_sources") || self.name.ends_with("_seconds")) =>
+                    && ["_sources", "_seconds", "_microseconds", "_batches"]
+                        .iter()
+                        .any(|unit| self.name.ends_with(unit)) =>
             {
                 1
             }
