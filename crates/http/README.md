@@ -20,9 +20,17 @@ fn main() {
 
 [FerrumCore 專案](https://github.com/liam8846/FerrumCore)
 
+## 來源 IP 限流
+
+升級後預設每個來源每秒補充 16 個權杖，最多累積 32 個。來源超額不會扣除每實例共用的 128/s、突發 256 額度。通過 Host 與 Origin 驗證後先扣來源額度，再解析查詢或處理預檢。CORS 預檢另扣共用預檢桶，預設每秒 64、突發 128。共用桶拒絕時不退還來源權杖。僅精確的 `/health/startup`、`/health/live`、`/health/ready` 路徑豁免。
+
+各連線共用解析後的來源 IP。僅信任核准代理，轉送資料無效時使用對端。IPv4 映射位址與對應 IPv4 共用，原生 IPv6 按完整位址區分。共用 NAT 的使用者會共用額度，多副本則分別計數。部署前請按實際流量調整。
+
+限流回傳 429 與 `Retry-After: 1`，每個桶每秒至少補充一個權杖。來源表按雜湊分片，單片滿載可在總量達上限前對新來源回傳 503。新增來源時每次最多回收同片四個閒置且補滿的桶。透過 `Application::rate_limit_stats()` 讀取來源數、各類拒絕和代理回退次數。詳細設定見[設定套件](../config/README.md)。
+
 ## Cookie Session 與 Refresh Cookie
 
-使用 `CookieName::new("__Host-session")` 建立完整名稱，並以 `CookiePolicy` 宣告各端點的讀取、寫入及主要驗證憑證。將 `Endpoint::require_auth()` 或 `require_scope(...)` 與主要 Cookie 憑證搭配，即由 `Application::cookie_authenticator` 驗證。混合模式讓一般 API 沿用 Bearer，並為更新端點指定獨立的 Refresh Cookie。應用負責驗證有效期、輪替及撤銷憑證。
+使用 `CookieName::new("__Host-session")` 建立完整名稱，並以 `CookiePolicy` 宣告各端點的讀取、寫入及主要驗證憑證。將 `Endpoint::require_auth()` 或 `require_scope(...)` 與主要 Cookie 憑證搭配，即由 `Application::cookie_authenticator` 驗證。混合模式讓一般 API 沿用 Bearer，並為更新端點指定獨立的 Refresh Cookie。驗證器可覆寫 `authenticate_with_context` 取得請求截止時間與取消通知，既有閉包可沿用。`RequestContext::lifetime` 提供相同資訊。可用內建 auth 模組管理有效期、輪替與撤銷憑證。
 
 `RequestContext::cookie` 只提供端點宣告可讀的值。`Reply::with_cookie` 簽發，`Reply::clear_cookie` 清除。`ApiError::clear_cookie` 須在非安全方法通過 HTTPS 及 CSRF 檢查，且端點可寫入該名稱。每個回應最多 4 筆變更，各用獨立的 `Set-Cookie` 欄位。受管理名稱在同一欄位或跨欄位重複時回傳 `400`。
 

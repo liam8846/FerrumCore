@@ -80,9 +80,27 @@ FerrumCore/
 
 反向代理使用的 `allowed_hosts`、`trusted_proxies` 與 CORS 來源白名單可在 TOML 設定。設定範例見 [config/caddy.toml.example](config/caddy.toml.example)。
 
+### 選配本機帳密與 Session
+
+伺服器使用 `--features auth` 及 `FERRUM_POSTGRES=required`。請先用遷移工具的 `--no-default-features --features auth-storage -- --plan` 核對計畫。若已部署 example，兩端的 Feature 都須一併包含 `example`。使用分離的遷移角色完成遷移，再以服務角色執行 `--check`。沒有預設帳號或公開註冊端點。
+
+在既有 `[http]` 啟用 `cookies_enabled`、設定可信反代與正確主機，保留 `cookie_same_site = "strict"`。在 `[modules.auth]` 設定 `enabled = true`、`concurrency = 2`，並以 `blocked_sha256` 字串陣列提供非空的本機弱密碼清單，每項為 64 字元小寫十六進位 SHA-256 摘要。整份 TOML 限 64 KiB。啟停與變更認證設定須重啟。未編入或依賴不完整時拒絕啟動。
+
+所有端點都要求可信 HTTPS。POST 請用 `application/json` 並傳送符合政策的 `Origin` 及 `X-CSRF-Protection: 1`。登入由每個程序按來源 IP 再限流，每秒補一枚、突發五次，最多記錄 16,384 個來源。
+
+| 操作 | 行為 |
+| --- | --- |
+| `POST /api/auth/login` | JSON 欄位 `username`、`password`。成功後寫入 `__Host-session`。 |
+| `GET /api/auth/me` | 回傳 `subject` 與 `scopes`，不含登入名稱或憑證。 |
+| `POST /api/auth/renew` | 傳送 `{}`。輪替並保留原絕對期限。並行失敗不清除 Cookie。 |
+| `POST /api/auth/logout` | 傳送 `{}`。撤銷當前工作階段並清除 Cookie，已失效或缺少 Cookie 也可清除。 |
+| `POST /api/auth/logout-all` | 傳送 `{}`。驗證後撤銷該帳號所有工作階段並清除 Cookie。 |
+
+Cookie 使用 32 位元組安全亂數的小寫十六進位編碼，設定 `Path=/; Secure; HttpOnly` 且無 Domain。主庫只保存傳輸值的 SHA-256 摘要。工作階段閒置 30 分鐘或累計 12 小時失效。回應不包含憑證本文。錯誤帳密與冷卻均回覆 401，來源超額回覆 429，儲存或密碼工作容量不足回覆 503。
+
 ## Cookie Session 與混合模式
 
-Cookie 預設停用。要加入 Cookie 路由，先請應用註冊 `Application::cookie_authenticator`，再透過 `Endpoint::with_cookie_policy` 宣告端點的 `CookieName`、驗證來源與讀寫權限。公開登入端點可只宣告寫入。純 Cookie Session 讓日常 API 驗證 Session Cookie。混合模式讓日常 API 沿用短期 Bearer，並只在登入、更新與登出端點處理 Refresh Cookie。Session 儲存、輪替、撤銷和登入仍由應用管理。
+Cookie 預設停用。要加入 Cookie 路由，先請應用註冊 `Application::cookie_authenticator`，再透過 `Endpoint::with_cookie_policy` 宣告端點的 `CookieName`、驗證來源與讀寫權限。公開登入端點可只宣告寫入。純 Cookie Session 讓日常 API 驗證 Session Cookie。混合模式讓日常 API 沿用短期 Bearer，並只在登入、更新與登出端點處理 Refresh Cookie。可選用 [auth 模組](modules/auth/README.md) 的 PostgreSQL 工作階段與 Argon2id 登入流程，或自行實作驗證器。
 
 啟用時設定 `http.cookies_enabled = true`，讓 `http.allowed_hosts` 包含外部主機名稱，並讓 `http.trusted_proxies` 只包含實際的反代對端。由同一個 HTTPS 來源提供前端與 `/api/*`。本機也使用 HTTPS 反代及受信任的開發 CA，例如讓本機 Caddy 提供 `https://localhost` 並保留原始 Host（包含非預設連接埠）。跨來源時明確設定 HTTPS `http.allowed_origins` 和 `http.allow_credentials = true`，前端使用 `credentials: "include"`。跨站部署另需 `http.cookie_same_site = "none"`，憑證能否傳送仍取決於瀏覽器的第三方 Cookie 政策。
 
@@ -178,7 +196,7 @@ cargo run --locked -p ferrumcore-server --features example,openapi -- --openapi
 
 | 指令 | 驗證範圍 |
 | --- | --- |
-| `cargo xtask contracts` | 驗證啟用與停用範例模組時的 OpenAPI 契約，輸出至 `target/contracts/`。 |
+| `cargo xtask contracts` | 驗證預設、範例與認證組合的 OpenAPI 契約，輸出至 `target/contracts/`。 |
 | `cargo xtask test` | 執行工作區預設與全功能測試，以及全功能 doctest。 |
 | `cargo xtask postgres` | 啟動隔離的 TLS 容器，驗證 PostgreSQL、交易、權限與遷移。 |
 | `cargo xtask templates` | 驗證兩種模板的格式、Lint、功能組合、測試與依賴稽核。 |
@@ -218,6 +236,24 @@ cargo build --locked --release -p ferrumcore-migrator
 | `FERRUM_HEALTH_HOST` | Caddy 內部檢查 `/health/ready` 時使用的 Host，須列於後端的 `http.allowed_hosts`。 |
 
 設定 `http.trusted_proxies` 時，只納入實際 Caddy 對端的 IP 網段。正式環境開始接流量前，先執行設定檢查與內網就緒探針。
+
+### 建置及驗證邊緣限流
+
+從專案根目錄執行下列 PowerShell 指令。建置使用固定摘要的 Caddy 2.11.9 映像和 [mholt/caddy-ratelimit](https://github.com/mholt/caddy-ratelimit/tree/5625512f24f6f59d6f64fb3aafe5eecff0b286db)。官方預設執行檔缺少 `http.handlers.rate_limit`，無法直接載入此設定。
+
+```powershell
+docker build -f deploy/Caddy.Dockerfile -t ferrumcore-caddy:local deploy
+docker run --rm --network none ferrumcore-caddy:local caddy list-modules --versions
+Get-Content -Raw -Encoding utf8 deploy/test-caddy.sh | docker run -i --rm --network none --entrypoint sh ferrumcore-caddy:local -c 'tr -d "\r" | sh -e'
+```
+
+測試容器使用臨時本機 CA、兩個回環來源與模擬後端，無須發布連接埠。一般 API 與 OPTIONS 預檢共用每個直接來源 IP 每滑動一秒 32 筆的額度，超額由邊緣回傳 429、`Retry-After: 1` 及 Problem JSON。跨來源用戶端可能只看到瀏覽器的 CORS 錯誤。後端另依 `config/caddy.toml.example` 限制每 IP 每秒補充 16 筆、突發 32 筆。邊緣與後端分開計數。
+
+Caddy 自行產生的 5xx 回應保留原狀態，使用 `http.upstream_failed`、Problem JSON 與安全標頭。後端回傳的 Problem JSON 維持原樣。資料庫短暫斷線期間拒絕受保護操作，服務恢復並通過就緒探針後才重新接收代理流量。
+
+使用 Docker Compose 且後端服務名為 `server` 時，可在原有 Compose 檔案後疊加 `-f deploy/compose.restart.yaml`，由容器引擎在異常退出時退避重啟，最多 5 次。超過上限須由維運人員確認依賴及交易結果。執行 `sh deploy/test-restart.sh` 可用本機 `ferrumcore-caddy:local` 映像的隔離測試程序驗證重啟政策。
+
+每個 Caddy 實例獨立計數，外掛每 5 秒清理閒置項目，活躍 IP 數量會影響記憶體需求。共用 NAT 或前置 CDN 的用戶會共用額度。此設定假定 Caddy 直接面對用戶，忽略用戶提供的轉送來源。跨容器部署時，請將 `FERRUM_UPSTREAM` 設為私有網路內可達的服務位址，後端只信任實際反代對端，避免公開後端連接埠。
 
 ### 監控與生命週期
 

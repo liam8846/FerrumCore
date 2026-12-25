@@ -44,14 +44,50 @@ cargo run --locked
 
 搭配 [deploy/Caddyfile](deploy/Caddyfile) 與 [config/caddy.toml.example](config/caddy.toml.example) 於邊緣層終止公開 HTTPS TLS、封鎖 `/health/*` 外露並加上安全標頭；部署時設定 `$FERRUM_DOMAIN`、`$FERRUM_UPSTREAM`（預設 `127.0.0.1:3000`）與 `$FERRUM_HEALTH_HOST`。
 
+### 建置及驗證邊緣限流
+
+從專案根目錄執行下列 PowerShell 指令。建置使用固定摘要的 Caddy 2.11.9 映像和 [mholt/caddy-ratelimit](https://github.com/mholt/caddy-ratelimit/tree/5625512f24f6f59d6f64fb3aafe5eecff0b286db)。官方預設執行檔缺少 `http.handlers.rate_limit`，無法直接載入此設定。
+
+```powershell
+docker build -f deploy/Caddy.Dockerfile -t ferrumcore-caddy:local deploy
+docker run --rm --network none ferrumcore-caddy:local caddy list-modules --versions
+Get-Content -Raw -Encoding utf8 deploy/test-caddy.sh | docker run -i --rm --network none --entrypoint sh ferrumcore-caddy:local -c 'tr -d "\r" | sh -e'
+```
+
+測試容器使用臨時本機 CA、兩個回環來源與模擬後端，無須發布連接埠。一般 API 與 OPTIONS 預檢共用每個直接來源 IP 每滑動一秒 32 筆的額度，超額由邊緣回傳 429、`Retry-After: 1` 及 Problem JSON。跨來源用戶端可能只看到瀏覽器的 CORS 錯誤。後端另依 `config/caddy.toml.example` 限制每 IP 每秒補充 16 筆、突發 32 筆。邊緣與後端分開計數。
+
+Caddy 自行產生的 5xx 回應保留原狀態，使用 `http.upstream_failed`、Problem JSON 與安全標頭。後端回傳的 Problem JSON 維持原樣。資料庫短暫斷線期間拒絕受保護操作，服務恢復並通過就緒探針後才重新接收代理流量。
+
+使用 Docker Compose 且後端服務名為 `server` 時，可在原有 Compose 檔案後疊加 `-f deploy/compose.restart.yaml`，由容器引擎在異常退出時退避重啟，最多 5 次。超過上限須由維運人員確認依賴及交易結果。執行 `sh deploy/test-restart.sh` 可用本機 `ferrumcore-caddy:local` 映像的隔離測試程序驗證重啟政策。
+
+每個 Caddy 實例獨立計數，外掛每 5 秒清理閒置項目，活躍 IP 數量會影響記憶體需求。共用 NAT 或前置 CDN 的用戶會共用額度。此設定假定 Caddy 直接面對用戶，忽略用戶提供的轉送來源。跨容器部署時，請將 `FERRUM_UPSTREAM` 設為私有網路內可達的服務位址，後端只信任實際反代對端，避免公開後端連接埠。
+
 ## 授權
 
 模板可選用 MIT 或 Apache-2.0（見根目錄 `LICENSE-MIT` 與 `LICENSE-APACHE`）。
 
 ## Cookie Session 與混合模式
 
-Cookie 預設停用。以 `Endpoint::with_cookie_policy` 宣告各端點可讀、可寫及主要驗證的 `CookieName`，並透過 `Application::cookie_authenticator` 註冊驗證器。純 Cookie Session 以 Cookie 驗證日常 API。混合模式保留短期 Bearer，並在登入、更新和登出端點處理 Refresh Cookie。登入、儲存、期限、輪替和撤銷由應用管理。
+Cookie 預設停用。以 `Endpoint::with_cookie_policy` 宣告各端點可讀、可寫及主要驗證的 `CookieName`，並透過 `Application::cookie_authenticator` 註冊驗證器。純 Cookie Session 以 Cookie 驗證日常 API。混合模式保留短期 Bearer，並在登入、更新和登出端點處理 Refresh Cookie。可使用內建 auth 模組處理登入、期限、輪替與撤銷。
 
 設定 `http.cookies_enabled = true`，讓 `http.allowed_hosts` 包含外部主機名稱，並將實際反代對端列入 `http.trusted_proxies`。由同一 HTTPS 來源提供前端與 `/api/*`。本機也使用 HTTPS 反代及受信任的開發 CA，例如讓本機 Caddy 提供 `https://localhost` 並轉送完整 Host。跨來源須設定明確的 HTTPS `http.allowed_origins` 與 `http.allow_credentials = true`，且前端須使用 `credentials: "include"`。跨站另需設定 `http.cookie_same_site = "none"`，實際傳送仍受瀏覽器的第三方 Cookie 政策約束。
 
 Cookie 路由的非安全方法，包括首次登入，須攜帶核准的 `Origin` 與 `X-CSRF-Protection: 1`。透過 `Reply::with_cookie` 或 `Reply::clear_cookie` 回傳變更。反代須原樣轉送每筆 `Set-Cookie` 與 `Cache-Control: no-store`。可使用 `--check` 驗證設定。
+
+### 選配本機帳密與 Session
+
+伺服器使用 `--features auth` 及 `FERRUM_POSTGRES=required`。請先用遷移工具的 `--no-default-features --features auth-storage -- --plan` 核對計畫。若已部署 example，兩端的 Feature 都須一併包含 `example`。使用分離的遷移角色完成遷移，再以服務角色執行 `--check`。沒有預設帳號或公開註冊端點。
+
+在既有 `[http]` 啟用 `cookies_enabled`、設定可信反代與正確主機，保留 `cookie_same_site = "strict"`。在 `[modules.auth]` 設定 `enabled = true`、`concurrency = 2`，並以 `blocked_sha256` 字串陣列提供非空的本機弱密碼清單，每項為 64 字元小寫十六進位 SHA-256 摘要。整份 TOML 限 64 KiB。啟停與變更認證設定須重啟。未編入或依賴不完整時拒絕啟動。
+
+所有端點都要求可信 HTTPS。POST 請用 `application/json` 並傳送符合政策的 `Origin` 及 `X-CSRF-Protection: 1`。登入由每個程序按來源 IP 再限流，每秒補一枚、突發五次，最多記錄 16,384 個來源。
+
+| 操作 | 行為 |
+| --- | --- |
+| `POST /api/auth/login` | JSON 欄位 `username`、`password`。成功後寫入 `__Host-session`。 |
+| `GET /api/auth/me` | 回傳 `subject` 與 `scopes`，不含登入名稱或憑證。 |
+| `POST /api/auth/renew` | 傳送 `{}`。輪替並保留原絕對期限。並行失敗不清除 Cookie。 |
+| `POST /api/auth/logout` | 傳送 `{}`。撤銷當前工作階段並清除 Cookie，已失效或缺少 Cookie 也可清除。 |
+| `POST /api/auth/logout-all` | 傳送 `{}`。驗證後撤銷該帳號所有工作階段並清除 Cookie。 |
+
+Cookie 使用 32 位元組安全亂數的小寫十六進位編碼，設定 `Path=/; Secure; HttpOnly` 且無 Domain。主庫只保存傳輸值的 SHA-256 摘要。工作階段閒置 30 分鐘或累計 12 小時失效。回應不包含憑證本文。錯誤帳密與冷卻均回覆 401，來源超額回覆 429，儲存或密碼工作容量不足回覆 503。
