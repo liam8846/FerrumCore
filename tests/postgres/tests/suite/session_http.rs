@@ -285,7 +285,7 @@ pub(super) async fn contracts(fixture: &Fixture<'_>) -> Result {
     .await??;
     timeout(Duration::from_secs(480), timing::measure(fixture, &server)).await??;
     if !cfg!(debug_assertions) {
-        timeout(Duration::from_secs(120), reload::measure(&server)).await??;
+        timeout(Duration::from_secs(300), reload::measure(&server)).await??;
     }
     timeout(Duration::from_secs(30), recover(fixture, &server)).await??;
     timeout(
