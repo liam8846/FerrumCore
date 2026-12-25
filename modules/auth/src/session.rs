@@ -31,6 +31,20 @@ pub(crate) const REVOCATION_WINDOW: Duration = Duration::from_secs(300);
 pub(crate) const RETIRED_LIMIT: u16 = 64;
 
 impl Session {
+    const LIFETIME: Duration = Duration::from_secs(43_200);
+
+    #[cfg(any(feature = "postgres", test))]
+    pub(crate) fn cookie_age(&self, now: SystemTime) -> Result<Duration, AuthError> {
+        let elapsed = now
+            .duration_since(self.created)
+            .map_err(|_| AuthError::Denied)?;
+        let seconds = Self::LIFETIME.saturating_sub(elapsed).as_secs();
+        if seconds == 0 {
+            return Err(AuthError::Denied);
+        }
+        Ok(Duration::from_secs(seconds))
+    }
+
     #[cfg(any(feature = "postgres", test))]
     pub(crate) fn activity_due(&self, now: SystemTime) -> bool {
         now.duration_since(self.last_used)
@@ -58,7 +72,7 @@ impl Session {
             && self.last_used >= self.created
             && now
                 .duration_since(self.created)
-                .is_ok_and(|age| age < Duration::from_secs(43_200))
+                .is_ok_and(|age| age < Self::LIFETIME)
             && now
                 .duration_since(self.last_used)
                 .is_ok_and(|age| age < Duration::from_secs(1_800))
@@ -77,6 +91,7 @@ pub trait SessionStore: Send + Sync {
     ) -> impl Future<Output = Result<Session, AuthError>> + Send;
 
     /// 原子消耗舊摘要並遞增世代，並行輪替只能一次成功。保留原始絕對期限。
+    /// 剩餘絕對期限不足一整秒時拒絕輪替並保留原憑證。
     /// 五分鐘內已保留 64 個撤銷關聯時回傳 Busy，不得提前覆蓋。
     fn rotate(
         &self,

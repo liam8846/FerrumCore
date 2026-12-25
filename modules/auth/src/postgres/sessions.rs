@@ -180,6 +180,7 @@ impl SessionStore for PostgresStore<'_> {
         }
         self.mutate(deadline,async move |conn|{
             let (mut session,now)=current(conn,old).await?;
+            session.cookie_age(time(now)?)?;
             ensure_fresh(conn, &new).await?;
             retire(conn, session, old).await?;
             let generation=sqlx::query_scalar!("UPDATE ferrum_auth.sessions SET digest=$1,generation=generation+1,last_used=$2

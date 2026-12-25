@@ -238,11 +238,42 @@ async fn expiry(fixture: &Fixture<'_>, store: &PostgresStore<'_>, owner: Account
         .execute(&mut admin).await?;
     assert_eq!(store.cleanup(until()).await?, 132);
     assert_eq!(store.cleanup(until()).await?, 2);
+    final_fraction(&mut admin, store).await?;
     store.revoke_all(&digest(15), until()).await?;
     assert!(matches!(
         store.validate(&digest(14), until()).await,
         Err(AuthError::Denied)
     ));
+    Ok(())
+}
+
+async fn final_fraction(admin: &mut sqlx::PgConnection, store: &PostgresStore<'_>) -> Result {
+    sqlx::query(
+        "UPDATE ferrum_auth.sessions
+        SET created=(extract(epoch FROM clock_timestamp())*1000000)::bigint-43199100000
+        WHERE digest=$1",
+    )
+    .bind(digest(13).0.as_slice())
+    .execute(&mut *admin)
+    .await?;
+    let op = OperationId::generate()?;
+    assert!(matches!(
+        store
+            .tracked(op)
+            .rotate(&digest(13), digest(16), until())
+            .await,
+        Err(AuthError::Denied)
+    ));
+    assert!(!store.committed(op, until()).await?);
+    let unchanged: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM ferrum_auth.sessions
+        WHERE digest=$1 AND generation=1 AND revoked IS NULL)
+        AND NOT EXISTS(SELECT FROM ferrum_auth.retired_tokens WHERE digest=$1)",
+    )
+    .bind(digest(13).0.as_slice())
+    .fetch_one(admin)
+    .await?;
+    assert!(unchanged);
     Ok(())
 }
 

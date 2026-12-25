@@ -26,7 +26,7 @@ pub(crate) struct Admission {
     pub(crate) ids: Identifiers,
     pub(crate) client: ClientInfo,
     pub(crate) query: QueryParams,
-    pub(crate) start: Instant,
+    pub(crate) drain_until: Instant,
     pub(crate) deadline: Instant,
     pub(crate) origin: OriginPolicy,
     pub(crate) allow_credentials: bool,
@@ -75,7 +75,7 @@ impl RoutePolicy {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         };
         if exceeds_limit(request.headers(), self.request_limit) {
-            return reject_length(request, admission.start).await;
+            return reject_length(request, admission.drain_until).await;
         }
         let unsafe_method = !matches!(
             *request.method(),
@@ -84,7 +84,7 @@ impl RoutePolicy {
         let cookies = match self.request_cookies(request.headers(), &admission, unsafe_method) {
             Ok(cookies) => cookies,
             Err(error) => {
-                return drain_rejected(request, admission.start, error.into_response()).await;
+                return drain_rejected(request, admission.drain_until, error.into_response()).await;
             }
         };
         let (_guard, stop) = tokio::sync::watch::channel(());
@@ -121,7 +121,9 @@ impl RoutePolicy {
                 });
                 next.run(request).await
             }
-            Err(error) => drain_rejected(request, admission.start, error.into_response()).await,
+            Err(error) => {
+                drain_rejected(request, admission.drain_until, error.into_response()).await
+            }
         };
         self.commit_cookies(&mut response, unsafe_method);
         response.extensions_mut().insert(RouteName(self.name));
@@ -244,12 +246,12 @@ pub(crate) async fn fallback(request: Request<Body>, limit: usize, status: Statu
     let Some(admission) = request.extensions().get::<Admission>() else {
         return response;
     };
-    let start = admission.start;
+    let drain_until = admission.drain_until;
     if exceeds_limit(request.headers(), limit) {
-        return reject_length(request, start).await;
+        return reject_length(request, drain_until).await;
     }
     if status == StatusCode::NOT_FOUND {
-        let mut response = drain_rejected(request, start, response).await;
+        let mut response = drain_rejected(request, drain_until, response).await;
         response
             .extensions_mut()
             .insert(RouteName("http.unmatched"));
@@ -262,19 +264,19 @@ fn exceeds_limit(headers: &HeaderMap, limit: usize) -> bool {
     matches!(content_length(headers), Ok(Some(size)) if size > limit as u64)
 }
 
-async fn reject_length(request: Request<Body>, start: Instant) -> Response {
+async fn reject_length(request: Request<Body>, drain_until: Instant) -> Response {
     let response = StatusCode::PAYLOAD_TOO_LARGE.into_response();
-    let mut response = drain_rejected(request, start, response).await;
+    let mut response = drain_rejected(request, drain_until, response).await;
     response.extensions_mut().insert(BodyLimitRejected);
     response
 }
 
 async fn drain_rejected(
     request: Request<Body>,
-    start: Instant,
+    drain_until: Instant,
     mut response: Response,
 ) -> Response {
-    if !request.body().is_end_stream() && drain_limited(request, start).await {
+    if !request.body().is_end_stream() && drain_limited(request, drain_until).await {
         response.extensions_mut().insert(BodyConsumed);
     }
     response

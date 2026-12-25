@@ -39,6 +39,7 @@ use route::{Admission, RouteName};
 mod tests;
 
 struct DispatchContext {
+    deadline: Instant,
     ids: Identifiers,
     client: ClientInfo,
     query: QueryParams,
@@ -204,6 +205,7 @@ impl Gate {
             .reader
             .acquire()
             .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, false))?;
+        let deadline = start + lease.data().settings.request_timeout();
         let (client, origin_policy) = request_origin(&request, peer_ip, &lease.data().settings)?;
         let https = client.is_https();
         let allow_credentials = https && lease.data().settings.allow_credentials();
@@ -218,7 +220,7 @@ impl Gate {
         };
         let preflight = matches!(origin_policy, OriginPolicy::Preflight(_));
         if let Err(status) = self.check_source(request.uri().path(), client, preflight, &lease) {
-            drain_on_reject(request, start, body_pending).await;
+            drain_on_reject(request, drain_until(start, deadline), body_pending).await;
             return Ok(dispatch_outcome(rejection(status), cors, https));
         }
         if let OriginPolicy::Preflight(origin) = origin_policy {
@@ -239,6 +241,7 @@ impl Gate {
                     body_pending,
                     &mut lease,
                     DispatchContext {
+                        deadline,
                         ids,
                         client,
                         query,
@@ -263,17 +266,17 @@ impl Gate {
     ) -> Result<Response, StatusCode> {
         let routes = lease.data();
         if let Err(status) = self.check_admission(lease, &request) {
-            drain_on_reject(request, start, body_pending).await;
+            drain_on_reject(request, drain_until(start, ctx.deadline), body_pending).await;
             return Ok(rejection(status));
         }
-        let deadline = start + routes.settings.request_timeout();
+        let deadline = ctx.deadline;
         let mutation = crate::context::Mutation::default();
         request.extensions_mut().insert(Admission {
             mutation: mutation.clone(),
             ids: ctx.ids,
             client: ctx.client,
             query: ctx.query,
-            start,
+            drain_until: drain_until(start, deadline),
             deadline,
             origin: ctx.origin,
             allow_credentials: ctx.allow_credentials,
@@ -495,25 +498,26 @@ fn allowed_cors_header(name: &str, credentials: bool) -> bool {
         || (credentials && name.eq_ignore_ascii_case(CSRF_HEADER))
 }
 
-async fn drain_on_reject(request: Request<Body>, start: Instant, body_pending: &mut bool) {
+fn drain_until(start: Instant, deadline: Instant) -> Instant {
+    deadline.min(start + Duration::from_millis(10))
+}
+
+async fn drain_on_reject(request: Request<Body>, until: Instant, body_pending: &mut bool) {
     if *body_pending {
-        *body_pending = !drain_limited(request, start).await;
+        *body_pending = !drain_limited(request, until).await;
     }
 }
 
-async fn drain_limited(request: Request<Body>, start: Instant) -> bool {
+async fn drain_limited(request: Request<Body>, until: Instant) -> bool {
     const LIMIT: usize = 1024;
-    if request.headers().contains_key(header::EXPECT)
+    if Instant::now() >= until
+        || request.headers().contains_key(header::EXPECT)
         || !matches!(request.body().size_hint().upper(), Some(size) if size <= LIMIT as u64)
     {
         return false;
     }
     matches!(
-        timeout_at(
-            start + Duration::from_millis(10),
-            axum::body::to_bytes(request.into_body(), LIMIT),
-        )
-        .await,
+        timeout_at(until, axum::body::to_bytes(request.into_body(), LIMIT)).await,
         Ok(Ok(_))
     )
 }

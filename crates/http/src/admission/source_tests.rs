@@ -2,6 +2,55 @@ use super::*;
 use crate::fixtures::{ENABLED, PATH, application, ids, json, local, post, probe, settings, start};
 use crate::service::Service;
 
+struct SmallPending;
+
+impl hyper::body::Body for SmallPending {
+    type Data = hyper::body::Bytes;
+    type Error = std::convert::Infallible;
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        hyper::body::SizeHint::with_exact(1)
+    }
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+        std::task::Poll::Pending
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn rejected_bodies_respect_the_earlier_deadline() {
+    for ms in [1, 5, 10, 5000] {
+        for quota in ["per_ip_burst", "rate_limit_burst", "preflight_burst"] {
+            let service = start(&format!("runtime.request_timeout='{ms}ms'\n[http]\nallowed_origins=['https://app.example.com']\n{quota}=1\n{ENABLED}")).await;
+            let request = if quota == "preflight_burst" {
+                preflight
+            } else {
+                echo
+            };
+            let gate = &service.gate;
+            assert!(
+                gate.respond(request(), ids(), local())
+                    .await
+                    .status()
+                    .is_success()
+            );
+            let pending = request().map(|_| Body::new(SmallPending));
+            let now = Instant::now();
+            let result = gate.respond(pending, ids(), local()).await;
+            assert_eq!(result.status(), 429);
+            assert!(result.headers().contains_key(header::CONNECTION));
+            assert_eq!(now.elapsed(), Duration::from_millis(ms.min(10)));
+            let drained = gate.respond(request(), ids(), local()).await;
+            assert_eq!(drained.status(), 429);
+            assert!(!drained.headers().contains_key(header::CONNECTION));
+        }
+    }
+    assert!(!drain_limited(echo(), Instant::now()).await);
+}
+
 fn echo() -> Request<Body> {
     post(r#"{"value":1}"#)
 }

@@ -48,6 +48,35 @@ fn time(db: &Memory, secs: u64) {
         Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs));
 }
 #[tokio::test]
+async fn rotation_requires_a_whole_second_without_consuming_the_old_key() -> Result<(), AuthError> {
+    for micros in [0, 1, 999_000, 1_000_000, 1_500_000] {
+        let (db, owner) = setup().await?;
+        let issued = issue(&db, owner, 1).await?;
+        let now = issued.created + Duration::from_secs(43_200) - Duration::from_micros(micros);
+        {
+            let mut state = db.state.lock().expect("測試儲存");
+            state.now = Some(now);
+            state
+                .sessions
+                .get_mut(&digest(1))
+                .expect("原憑證")
+                .last_used = now;
+        }
+        let result = db.rotate(&digest(1), digest(2), deadline()).await;
+        if micros >= 1_000_000 {
+            assert_eq!(result?.cookie_age(now)?, Duration::from_secs(1));
+        } else {
+            assert!(matches!(result, Err(AuthError::Denied)));
+            let state = db.state.lock().expect("測試儲存");
+            assert!(state.sessions.contains_key(&digest(1)));
+            assert!(!state.sessions.contains_key(&digest(2)));
+            assert!(state.retired.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn validation_coalesces_activity_but_rotation_always_refreshes_it() -> Result<(), AuthError> {
     let (db, owner) = setup().await?;
     let issued = issue(&db, owner, 1).await?;

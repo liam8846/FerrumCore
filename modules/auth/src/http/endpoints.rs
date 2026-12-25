@@ -273,17 +273,6 @@ fn issue(
     value: CookieValue,
     session: Session,
 ) -> Result<Reply<SessionResult>, ApiError> {
-    let elapsed = session
-        .last_used
-        .duration_since(session.created)
-        .map_err(|_| ApiError::unauthorized())?;
-    let remaining = Duration::from_secs(43200).saturating_sub(elapsed).as_secs();
-    if remaining == 0 {
-        return Err(ApiError::unauthorized());
-    }
-    Reply::ok(SessionResult { ok: true }).with_cookie(
-        state.name.clone(),
-        value,
-        Duration::from_secs(remaining),
-    )
+    let remaining = session.cookie_age(session.last_used).map_err(failure)?;
+    Reply::ok(SessionResult { ok: true }).with_cookie(state.name.clone(), value, remaining)
 }

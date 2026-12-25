@@ -218,6 +218,7 @@ impl SessionStore for Memory {
     ) -> Result<Session, AuthError> {
         self.transaction(deadline, |state, now| {
             let mut session = state.current(old, now)?;
+            session.cookie_age(now)?;
             session.last_used = now;
             if state.sessions.contains_key(&new) || state.retired.contains_key(&new) {
                 return Err(AuthError::Conflict);
