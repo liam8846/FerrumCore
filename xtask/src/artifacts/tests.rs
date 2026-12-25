@@ -44,7 +44,10 @@ fn incomplete_problem_responses_never_pass() {
         let schema = serde_json::json!({"type":"object","required":required,"properties":{
             "type":{"type":"string","format":"uri"},"title":{"type":"string"},"code":{"type":"string"},
             "trace_id":{"type":"string","pattern":TRACE_PATTERN},"status":{"type":"integer","enum":[status]},
-            "errors":{"type":"array","minItems":1,"maxItems":16,"items":{"required":["path","code"]}}
+            "errors":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","required":["path","code"],"properties":{
+                "path":{"type":"string","maxLength":128},
+                "code":{"type":"string","enum":["validation.required","validation.invalid_structure","validation.invalid"]}
+            }}}
         }});
         responses.insert(
             status.to_string(),
@@ -52,9 +55,14 @@ fn incomplete_problem_responses_never_pass() {
         );
     }
     let mut document = serde_json::Value::Object(responses);
+    document.get_mut("429").and_then(serde_json::Value::as_object_mut).expect("限流回應").insert("headers".into(),serde_json::json!({"Retry-After":{"required":true,"schema":{"type":"integer","minimum":0}}}));
     assert!(problem_responses(&document));
     for path in [
         "/502",
+        "/429/headers/Retry-After",
+        "/429/headers/Retry-After/schema/type",
+        "/422/content/application~1problem+json/schema/properties/errors/items/properties/path/maxLength",
+        "/422/content/application~1problem+json/schema/properties/errors/items/properties/code/enum",
         "/503/content/application~1problem+json/schema/properties/title/type",
         "/429/content/application~1problem+json/schema/properties/trace_id/pattern",
     ] {

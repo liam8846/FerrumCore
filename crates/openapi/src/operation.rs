@@ -107,7 +107,7 @@ pub(super) fn problem(status: u16) -> Value {
     if status == 422 {
         required.push("errors");
     }
-    json!({
+    let mut response = json!({
         "description":"RFC 9457 問題詳情",
         "content":{"application/problem+json":{"schema":{
             "type":"object","required":required,
@@ -127,7 +127,18 @@ pub(super) fn problem(status: u16) -> Value {
                 "truncated":{"type":"boolean"}
             }
         }}}
-    })
+    });
+    if status == 429
+        && let Some(fields) = response.as_object_mut()
+    {
+        fields.insert(
+            "headers".into(),
+            json!({"Retry-After":{
+                "description":"重試前至少等待的秒數。","schema":{"type":"integer","minimum":0}
+            }}),
+        );
+    }
+    response
 }
 
 pub(super) fn for_endpoint(
@@ -164,16 +175,18 @@ pub(super) fn for_endpoint(
             .ok_or(ContractError::Invalid)?;
         for (status, response) in responses {
             let fields = response.as_object_mut().ok_or(ContractError::Invalid)?;
-            fields.insert(
-                "headers".into(),
-                cookie_response_headers(status, policy.can_write()),
-            );
+            let headers = fields
+                .entry("headers")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or(ContractError::Invalid)?;
+            headers.extend(cookie_response_headers(status, policy.can_write()));
         }
     }
     serde_json::from_value(operation).map_err(|_| ContractError::Invalid)
 }
 
-fn cookie_response_headers(status: &str, writable: bool) -> Value {
+fn cookie_response_headers(status: &str, writable: bool) -> Map<String, Value> {
     let mut headers = Map::new();
     headers.insert(
         "Cache-Control".into(),
@@ -193,7 +206,7 @@ fn cookie_response_headers(status: &str, writable: bool) -> Value {
             json!({"description": description, "schema": {"type": "string"}}),
         );
     }
-    Value::Object(headers)
+    headers
 }
 
 fn cookie_scheme(name: &CookieName) -> String {
@@ -246,11 +259,12 @@ pub(super) fn encode(
     if document.paths.paths.len() != expected_paths || ops != expected_operations {
         return Err(ContractError::Mismatch);
     }
-    let json = document.to_json().map_err(|_| ContractError::Invalid)?;
+    let mut value = serde_json::to_value(document).map_err(|_| ContractError::Invalid)?;
+    require_retry_header(&mut value)?;
+    let json = serde_json::to_string(&value).map_err(|_| ContractError::Invalid)?;
     if json.len() > 2 * 1024 * 1024 {
         return Err(ContractError::Capacity);
     }
-    let value: Value = serde_json::from_str(&json).map_err(|_| ContractError::Invalid)?;
     if !value
         .get("openapi")
         .and_then(Value::as_str)
@@ -260,6 +274,27 @@ pub(super) fn encode(
         return Err(ContractError::Invalid);
     }
     Ok(json)
+}
+
+/// 補上 utoipa 的 Header 型別未保留的必填欄位。
+fn require_retry_header(document: &mut Value) -> Result<(), ContractError> {
+    let paths = document
+        .get_mut("paths")
+        .and_then(Value::as_object_mut)
+        .ok_or(ContractError::Invalid)?;
+    for item in paths.values_mut() {
+        let operations = item.as_object_mut().ok_or(ContractError::Invalid)?;
+        for operation in operations.values_mut() {
+            if let Some(response) = operation.pointer_mut("/responses/429") {
+                let header = response
+                    .pointer_mut("/headers/Retry-After")
+                    .and_then(Value::as_object_mut)
+                    .ok_or(ContractError::Invalid)?;
+                header.insert("required".into(), Value::Bool(true));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn resolves(root: &Value, node: &Value) -> bool {

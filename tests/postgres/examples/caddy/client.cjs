@@ -14,7 +14,7 @@ module.exports = function client({ name, ca, user, pass, secrets, verify, docker
     if (opt.csrf !== false) headers.push("X-CSRF-Protection: 1");
     if (key) headers.push("Cookie: " + key);
     const body =
-      action === "login" ? JSON.stringify({ username: user, password: opt.bad ? "bad" : pass }) : "{}";
+      action === "login" && !opt.invalid ? JSON.stringify({ username: opt.control ? "drill.control" : user, password: opt.bad ? "bad" : pass }) : "{}";
     const args = [
       "exec",
       "-i",
@@ -57,7 +57,13 @@ module.exports = function client({ name, ca, user, pass, secrets, verify, docker
         const [st, proto, time] = raw.trim().split("\n").pop().split(" ");
         const [head, resp = ""] = raw.split("\r\n\r\n");
         const cookie = head.match(/^set-cookie: ([^\r\n]+)/im)?.[1];
-        resolve({ action, method, status: Number(st), proto, ms: Math.round(Number(time) * 1000), head, resp, cookie });
+        const response = { action, method, status: Number(st), proto, ms: Math.round(Number(time) * 1000), head, resp, cookie };
+        try {
+          if (response.status >= 400) problem(response, response.status);
+          resolve(response);
+        } catch (error) {
+          reject(error);
+        }
       });
     });
   }
@@ -116,20 +122,41 @@ module.exports = function client({ name, ca, user, pass, secrets, verify, docker
   function checkProblem(r, data) {
     if (r.action.startsWith("/")) return;
     const op = contract().paths["/api/auth/" + r.action][r.method.toLowerCase()];
-    const schema = op.responses[r.status].content["application/problem+json"].schema;
-    for (const field of schema.required) {
-      const spec = schema.properties[field];
-      const value = data[field];
-      const valid = spec.type === "integer" ? Number.isInteger(value)
-        : spec.type === "array" ? Array.isArray(value) : typeof value === spec.type;
-      verify(valid && (!spec.enum || spec.enum.includes(value)), "problem " + field);
-      if (spec.pattern) verify(new RegExp(spec.pattern).test(value), "problem pattern " + field);
+    const response = op.responses[r.status];
+    verify(response, "missing error contract " + r.status);
+    validate(response.content["application/problem+json"].schema, data);
+    if (r.status === 429) {
+      const retry = response.headers["Retry-After"];
+      const headers = r.head.split("\r\n").filter(v => /^retry-after:/i.test(v));
+      verify(retry.required && headers.length === 1 && /^retry-after: 1$/i.test(headers[0]), "retry delay");
+      validate(retry.schema, Number(headers[0].split(":")[1]));
+    }
+  }
+
+  function validate(spec, value) {
+    if (spec.type === "object") {
+      verify(value && typeof value === "object" && !Array.isArray(value), "problem object");
+      for (const field of spec.required) verify(Object.hasOwn(value, field), "missing " + field);
+      for (const [field, child] of Object.entries(spec.properties))
+        if (Object.hasOwn(value, field)) validate(child, value[field]);
+    } else if (spec.type === "array") {
+      verify(Array.isArray(value) && value.length >= spec.minItems && value.length <= spec.maxItems, "problem array");
+      for (const item of value) validate(spec.items, item);
+    } else {
+      verify(spec.type === "integer" ? Number.isInteger(value) : typeof value === spec.type, "problem type");
+      if (spec.minimum !== undefined) verify(value >= spec.minimum, "problem minimum");
+      if (spec.enum) verify(spec.enum.includes(value), "problem enum");
+      if (spec.maxLength) verify([...value].length <= spec.maxLength, "problem length");
+      if (spec.pattern) verify(new RegExp(spec.pattern).test(value), "problem pattern");
+      if (spec.format === "uri") verify(URL.canParse(value), "problem URI");
     }
   }
 
   function problem(r, status) {
     expect(r, status, "outage");
-    const data = JSON.parse(r.resp.slice(0, r.resp.lastIndexOf("\n")));
+    let data;
+    try { data = JSON.parse(r.resp.slice(0, r.resp.lastIndexOf("\n"))); }
+    catch { throw new Error("invalid problem JSON"); }
     checkProblem(r, data);
     verify(
       data.status === status &&

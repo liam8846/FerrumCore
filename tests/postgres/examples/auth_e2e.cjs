@@ -34,7 +34,7 @@ let child,
   active = false;
 const user = "drill.user",
   pass = fs.readFileSync(0, "utf8"),
-  secrets = [user, pass, "__Host-session=", "$argon2id$"];
+  secrets = [user, "drill.control", pass, "__Host-session=", "$argon2id$"];
 const env = { FERRUM_POSTGRES: "required" };
 if (windows) env.SystemRoot = process.env.SystemRoot;
 for (const k of ["PORT", "NAME", "SERVICE_PASSWORD_FILE", "CA_FILE"])
@@ -215,9 +215,18 @@ async function main() {
   await require("./caddy/delivery.cjs")({
     name, ca: docker(["exec", name, "cat", ca]), user, pass, pg, verify, token, curl, request,
   });
+  await pause(2200);
   await exercise();
 }
 async function exercise() {
+  const invalid = await request("login", "", 422, { invalid: true, ip: 29 });
+  const data = JSON.parse(invalid.resp.slice(0, invalid.resp.lastIndexOf("\n")));
+  const field = data.errors[0];
+  for (const errors of [[], Array(17).fill(field), [null], [{ ...field, path: "x".repeat(129) }], [{ ...field, code: "unknown" }]]) {
+    const resp = JSON.stringify({ ...data, errors }) + "\n";
+    require("node:assert/strict").throws(() => problem({ ...invalid, resp }, 422), /problem/);
+  }
+  console.log("PASS 422 validation fields and bounds");
   for (const p of ["/health/live", "/health/startup", "/unknown"]) await request(p, "", 404);
   for (const options of [{ csrf: false }, { origin: false }, { origin: "https://evil.invalid" }])
     await request("login", "", 403, options);

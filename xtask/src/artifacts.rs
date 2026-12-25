@@ -274,6 +274,13 @@ fn problem_schema(responses: &serde_json::Value, status: u16) -> bool {
     let Some(required) = schema.get("required").and_then(Value::as_array) else {
         return false;
     };
+    if status == 429
+        && (responses.pointer("/429/headers/Retry-After/required") != Some(&Value::Bool(true))
+            || responses.pointer("/429/headers/Retry-After/schema")
+                != Some(&json!({"type":"integer","minimum":0})))
+    {
+        return false;
+    }
     schema.get("type") == Some(&json!("object"))
         && schema.pointer("/properties/status/enum") == Some(&json!([status]))
         && schema.pointer("/properties/trace_id/pattern") == Some(&json!(TRACE_PATTERN))
@@ -289,11 +296,23 @@ fn problem_schema(responses: &serde_json::Value, status: u16) -> bool {
                 required.contains(&json!(name))
                     && schema.pointer(&format!("/properties/{name}/type")) == Some(&json!(kind))
             })
-        && (status != 422
-            || (required.contains(&json!("errors"))
-                && schema.pointer("/properties/errors/type") == Some(&json!("array"))
-                && schema.pointer("/properties/errors/minItems") == Some(&json!(1))
-                && schema.pointer("/properties/errors/maxItems") == Some(&json!(16))
-                && schema.pointer("/properties/errors/items/required")
-                    == Some(&json!(["path", "code"]))))
+        && (status != 422 || (required.contains(&json!("errors")) && validation_items(schema)))
+}
+
+fn validation_items(schema: &serde_json::Value) -> bool {
+    use serde_json::json;
+    let Some(errors) = schema.pointer("/properties/errors") else {
+        return false;
+    };
+    errors.get("type") == Some(&json!("array"))
+        && errors.get("minItems") == Some(&json!(1))
+        && errors.get("maxItems") == Some(&json!(16))
+        && errors.pointer("/items/type") == Some(&json!("object"))
+        && errors.pointer("/items/required") == Some(&json!(["path", "code"]))
+        && errors.pointer("/items/properties/path")
+            == Some(&json!({"type":"string","maxLength":128}))
+        && errors.pointer("/items/properties/code")
+            == Some(
+                &json!({"type":"string","enum":["validation.required","validation.invalid_structure","validation.invalid"]}),
+            )
 }
