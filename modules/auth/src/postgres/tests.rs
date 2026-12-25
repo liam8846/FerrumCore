@@ -27,6 +27,7 @@ async fn skipped_batch_does_not_report_deletion_or_success() -> Result<(), AuthE
         tokio::time::sleep(Duration::from_millis(2500)),
         &stats,
         || std::future::ready(cleanup_outcome(false, Ok(None))),
+        || std::future::ready(None),
     )
     .await?;
     assert_eq!((stats.runs(), stats.contended()), (2, 2));
@@ -47,9 +48,12 @@ async fn fatal_cleanup_errors_stop_and_preserve_the_cause() {
     for error in [AuthError::Configuration, AuthError::ResultUnknown] {
         let stats = CleanupStats::default();
         assert_eq!(
-            schedule_cleanup(std::future::pending(), &stats, || std::future::ready(Err(
-                error
-            )))
+            schedule_cleanup(
+                std::future::pending(),
+                &stats,
+                || std::future::ready(Err(error)),
+                || std::future::ready(None)
+            )
             .await,
             Err(error)
         );
@@ -88,17 +92,22 @@ async fn cleanup_backoff_is_capped_resets_and_stops_during_wait() -> Result<(), 
     let start = tokio::time::Instant::now();
     let mut attempts = Vec::new();
     let stats = CleanupStats::default();
-    schedule_cleanup(tokio::time::sleep(Duration::from_secs(95)), &stats, || {
-        attempts.push(start.elapsed().as_secs());
-        std::future::ready(Ok(if attempts.len() == 7 {
-            Cleanup::Completed(Batch {
-                deleted: 12,
-                ..Batch::default()
-            })
-        } else {
-            Cleanup::Deferred
-        }))
-    })
+    schedule_cleanup(
+        tokio::time::sleep(Duration::from_secs(95)),
+        &stats,
+        || {
+            attempts.push(start.elapsed().as_secs());
+            std::future::ready(Ok(if attempts.len() == 7 {
+                Cleanup::Completed(Batch {
+                    deleted: 12,
+                    ..Batch::default()
+                })
+            } else {
+                Cleanup::Deferred
+            }))
+        },
+        || std::future::ready(Some(Duration::ZERO)),
+    )
     .await?;
     assert_eq!(
         (
@@ -123,16 +132,17 @@ fn committed_batch_publishes_lag_and_resets_full_streak() {
             Batch {
                 deleted: 128,
                 full: true,
-                lag: Duration::from_secs(37),
             },
             Duration::from_millis(9),
         );
+        stats.observe(Some(Duration::from_secs(37)));
         stats.skip();
         assert_eq!(stats.full_streak(), n);
         assert_eq!(stats.oldest_overdue_seconds(), 37);
         assert_eq!(stats.last_duration_micros(), 9000);
     }
     stats.success(Batch::default(), Duration::from_millis(1));
+    stats.observe(Some(Duration::ZERO));
     assert_eq!(
         (
             stats.full_streak(),
@@ -141,4 +151,32 @@ fn committed_batch_publishes_lag_and_resets_full_streak() {
         ),
         (0, 0, 256)
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_sample_preserves_committed_batches_and_last_observation() -> Result<(), AuthError> {
+    let stats = CleanupStats::default();
+    let mut samples = 0;
+    schedule_cleanup(
+        tokio::time::sleep(Duration::from_millis(12500)),
+        &stats,
+        || {
+            std::future::ready(Ok(Cleanup::Completed(Batch {
+                deleted: 1,
+                full: false,
+            })))
+        },
+        || {
+            samples += 1;
+            std::future::ready((samples == 1).then_some(Duration::from_secs(7)))
+        },
+    )
+    .await?;
+    assert_eq!((stats.deleted(), stats.failures(), samples), (12, 0, 2));
+    assert_eq!(
+        (stats.oldest_overdue_seconds(), stats.sample_failures()),
+        (7, 1)
+    );
+    assert!(stats.sampled_at() > 0);
+    Ok(())
 }

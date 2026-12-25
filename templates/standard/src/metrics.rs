@@ -87,7 +87,7 @@ impl Report {
     }
 
     #[cfg(feature = "auth")]
-    fn cleanup_samples(&self) -> [Sample; 12] {
+    fn cleanup_samples(&self) -> [Sample; 14] {
         let cleanup = self.auth.cleanup();
         [
             (
@@ -127,8 +127,18 @@ impl Report {
             ),
             (
                 "ferrum_auth_cleanup_oldest_overdue_seconds",
-                "最近成功清理後最舊積壓的超期秒數",
+                "最近成功觀測的最舊積壓超期秒數",
                 cleanup.oldest_overdue_seconds(),
+            ),
+            (
+                "ferrum_auth_cleanup_sample_timestamp_seconds",
+                "此副本最近成功觀測積壓的 Unix 秒數，跨副本取最新樣本",
+                cleanup.sampled_at(),
+            ),
+            (
+                "ferrum_auth_cleanup_sample_failures_total",
+                "此副本積壓觀測失敗次數",
+                cleanup.sample_failures(),
             ),
             (
                 "ferrum_auth_cleanup_full_streak_batches",
@@ -219,7 +229,7 @@ pub(super) fn install(
     } else {
         None
     };
-    let mut registry = Registry::new(25 + 6 + if cfg!(feature = "auth") { 16 } else { 0 })
+    let mut registry = Registry::new(25 + 6 + if cfg!(feature = "auth") { 18 } else { 0 })
         .map_err(|_| ServerError::State)?;
     let report = Arc::new(Report {
         requests: Prometheus::http(&mut registry).map_err(|_| ServerError::State)?,

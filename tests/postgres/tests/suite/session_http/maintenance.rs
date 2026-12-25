@@ -3,14 +3,11 @@ use super::*;
 pub(super) async fn check(fixture: &Fixture<'_>, mut server: Server, program: &Path) -> Result {
     let mut admin = fixture.admin().await?;
     backlog(&mut admin, &server).await?;
+    sample_failure(&mut admin, &server).await?;
     sqlx::query("SELECT pg_advisory_lock(1178949965, 2)")
         .execute(&mut admin)
         .await?;
-    let metric_name = "ferrum_auth_cleanup_contended_total";
-    let baseline = metric(&server.statistics().await?, metric_name)?;
-    while metric(&server.statistics().await?, metric_name)? == baseline {
-        sleep(Duration::from_millis(100)).await;
-    }
+    skipped_sample(&server).await?;
     sqlx::query("REVOKE DELETE ON ferrum_auth.operations FROM ferrum_service")
         .execute(&mut admin)
         .await?;
@@ -64,6 +61,29 @@ pub(super) async fn check(fixture: &Fixture<'_>, mut server: Server, program: &P
     Ok(())
 }
 
+async fn skipped_sample(server: &Server) -> Result {
+    let metric_name = "ferrum_auth_cleanup_contended_total";
+    let baseline = metric(&server.statistics().await?, metric_name)?;
+    while metric(&server.statistics().await?, metric_name)? == baseline {
+        sleep(Duration::from_millis(100)).await;
+    }
+    let skipped = server.statistics().await?;
+    let timestamp = metric(&skipped, "ferrum_auth_cleanup_sample_timestamp_seconds")?;
+    assert!(timestamp > 0);
+    let count = metric(&skipped, metric_name)?;
+    while metric(&server.statistics().await?, metric_name)? == count {
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        metric(
+            &server.statistics().await?,
+            "ferrum_auth_cleanup_sample_timestamp_seconds"
+        )?,
+        timestamp
+    );
+    Ok(())
+}
+
 async fn backlog(admin: &mut sqlx::PgConnection, server: &Server) -> Result {
     sqlx::query(
         "INSERT INTO ferrum_auth.operations(id,expires)
@@ -87,4 +107,40 @@ async fn backlog(admin: &mut sqlx::PgConnection, server: &Server) -> Result {
         }
         sleep(Duration::from_millis(100)).await;
     }
+}
+
+async fn sample_failure(admin: &mut sqlx::PgConnection, server: &Server) -> Result {
+    let initial = server.statistics().await?;
+    let deleted = metric(&initial, "ferrum_auth_cleanup_deleted_total")?;
+    let samples = "ferrum_auth_cleanup_sample_timestamp_seconds";
+    let previous = metric(&initial, samples)?;
+    let failures = "ferrum_auth_cleanup_sample_failures_total";
+    let before = metric(&initial, failures)?;
+    sqlx::query(
+        "INSERT INTO ferrum_auth.operations(id,expires)
+        SELECT decode(lpad(to_hex(i),32,'0'),'hex'),'-infinity'::timestamptz
+        FROM generate_series(1,257) i",
+    )
+    .execute(&mut *admin)
+    .await?;
+    loop {
+        let raw = server.statistics().await?;
+        if metric(&raw, failures)? > before {
+            assert_eq!(metric(&raw, samples)?, previous);
+            assert!(metric(&raw, "ferrum_auth_cleanup_deleted_total")? >= deleted + 128);
+            assert_eq!(metric(&raw, "ferrum_auth_cleanup_failures_total")?, 0);
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    while metric(&server.statistics().await?, samples)? <= previous {
+        sleep(Duration::from_millis(100)).await;
+    }
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ferrum_auth.operations WHERE expires='-infinity'")
+            .fetch_one(admin)
+            .await?;
+    assert_eq!(remaining, 0);
+    eprintln!("通過觀測失敗保留有效樣本、清理提交與後續觀測恢復");
+    Ok(())
 }

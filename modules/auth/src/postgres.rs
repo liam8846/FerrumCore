@@ -176,12 +176,17 @@ impl<'a> PostgresStore<'a> {
         shutdown: impl Future<Output = ()>,
         stats: &CleanupStats,
     ) -> Result<(), AuthError> {
-        schedule_cleanup(shutdown, stats, || async {
-            let mut started = false;
-            let deadline = self.db.operation_deadline().into_std();
-            let result = self.cleanup_once(deadline, &mut started).await;
-            cleanup_outcome(started, result)
-        })
+        schedule_cleanup(
+            shutdown,
+            stats,
+            || async {
+                let mut started = false;
+                let deadline = self.db.operation_deadline().into_std();
+                let result = self.cleanup_once(deadline, &mut started).await;
+                cleanup_outcome(started, result)
+            },
+            || cleanup::sample(self.db),
+        )
         .await
     }
 
@@ -237,9 +242,10 @@ impl<'a> PostgresStore<'a> {
                 .execute(&mut *conn)
                 .await
                 .map_err(PostgresError::from)?;
-                cleanup::batch(conn, sessions.rows_affected(), operations.rows_affected())
-                    .await
-                    .map(Some)
+                Ok(Some(Batch {
+                    deleted: sessions.rows_affected() + operations.rows_affected(),
+                    full: sessions.rows_affected() == 128 || operations.rows_affected() == 128,
+                }))
             })
             .await
             .map_err(|error| match error {
@@ -273,20 +279,32 @@ fn cleanup_outcome(
     }
 }
 
-async fn schedule_cleanup<F: Future<Output = Result<Cleanup, AuthError>>>(
+async fn schedule_cleanup<
+    F: Future<Output = Result<Cleanup, AuthError>>,
+    S: Future<Output = Option<Duration>>,
+>(
     shutdown: impl Future<Output = ()>,
     stats: &CleanupStats,
     mut batch: impl FnMut() -> F,
+    mut sample: impl FnMut() -> S,
 ) -> Result<(), AuthError> {
     let mut shutdown = std::pin::pin!(shutdown);
     let interval = Duration::from_secs(1);
     let mut delay = interval;
+    let mut next_sample = tokio::time::Instant::now();
+    let mut was_full = false;
     while tokio::time::timeout(delay, &mut shutdown).await.is_err() {
         stats.start();
         let start = Instant::now();
         delay = match batch().await {
             Ok(Cleanup::Completed(batch)) => {
+                let full = batch.full;
                 stats.success(batch, start.elapsed());
+                if full != was_full || tokio::time::Instant::now() >= next_sample {
+                    stats.observe(sample().await);
+                    next_sample = tokio::time::Instant::now() + Duration::from_secs(10);
+                }
+                was_full = full;
                 interval
             }
             Ok(Cleanup::Contended) => {

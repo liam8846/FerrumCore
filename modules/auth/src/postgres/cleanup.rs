@@ -1,5 +1,5 @@
 use super::{
-    AuthError, Duration, ErrorCategory, FerrumError, PgConnection, PostgresError, SystemTime,
+    AuthError, Database, Duration, ErrorCategory, FerrumError, PostgresError, SystemTime,
     UNIX_EPOCH, database,
 };
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -8,27 +8,26 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 pub(super) struct Batch {
     pub(super) deleted: u64,
     pub(super) full: bool,
-    pub(super) lag: Duration,
 }
 
-pub(super) async fn batch(
-    conn: &mut PgConnection,
-    sessions: u64,
-    operations: u64,
-) -> Result<Batch, PostgresError> {
-    let lag = sqlx::query_scalar!(
-        r#"SELECT greatest(0, floor(extract(epoch FROM statement_timestamp()) - least(
+pub(super) async fn sample(db: &Database) -> Option<Duration> {
+    let deadline = db
+        .operation_deadline()
+        .min(tokio::time::Instant::now() + Duration::from_millis(250));
+    let lag = db
+        .query(deadline, async |conn| {
+            sqlx::query_scalar!(
+                r#"SELECT greatest(0, floor(extract(epoch FROM statement_timestamp()) - least(
         (SELECT cleanup_at / 1000000.0 FROM ferrum_auth.sessions ORDER BY cleanup_at,id LIMIT 1),
         (SELECT extract(epoch FROM expires) FROM ferrum_auth.operations ORDER BY expires,id LIMIT 1)
     )))::bigint AS "lag!""#
-    )
-    .fetch_one(conn)
-    .await?;
-    Ok(Batch {
-        deleted: sessions + operations,
-        full: sessions == 128 || operations == 128,
-        lag: Duration::from_secs(lag.unsigned_abs()),
-    })
+            )
+            .fetch_one(conn)
+            .await
+        })
+        .await
+        .ok()?;
+    Some(Duration::from_secs(lag.try_into().ok()?))
 }
 
 pub(super) fn classify(error: PostgresError) -> AuthError {
@@ -43,6 +42,8 @@ pub(super) fn classify(error: PostgresError) -> AuthError {
 pub struct CleanupStats {
     full_streak: AtomicU64,
     oldest: AtomicU64,
+    sampled: AtomicU64,
+    sample_failures: AtomicU64,
     elapsed: AtomicU64,
     runs: AtomicU64,
     failures: AtomicU64,
@@ -56,7 +57,23 @@ pub struct CleanupStats {
 }
 
 impl CleanupStats {
-    /// 最近一次成功清理後仍待刪除的最舊資料超期秒數，未滿一秒或無積壓時為零。
+    /// 此副本最近成功觀測積壓的 Unix 秒數。零表示無有效樣本，跨副本使用時間最新的樣本。
+    pub fn sampled_at(&self) -> u64 {
+        self.sampled.load(Relaxed)
+    }
+    /// 此副本觀測失敗的累計次數，失敗時保留前次觀測時間與數值。
+    pub fn sample_failures(&self) -> u64 {
+        self.sample_failures.load(Relaxed)
+    }
+    pub(super) fn observe(&self, lag: Option<Duration>) {
+        if let (Some(lag), Ok(now)) = (lag, SystemTime::now().duration_since(UNIX_EPOCH)) {
+            self.oldest.store(lag.as_secs(), Relaxed);
+            self.sampled.store(now.as_secs(), Relaxed);
+        } else {
+            self.sample_failures.fetch_add(1, Relaxed);
+        }
+    }
+    /// 此副本最近有效樣本的最舊超期秒數。須搭配 sampled_at 判斷時效，未滿一秒或無積壓時為零。
     pub fn oldest_overdue_seconds(&self) -> u64 {
         self.oldest.load(Relaxed)
     }
@@ -120,7 +137,6 @@ impl CleanupStats {
             u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX),
             Relaxed,
         );
-        self.oldest.store(batch.lag.as_secs(), Relaxed);
         if batch.full {
             self.full_streak.fetch_add(1, Relaxed);
         } else {
