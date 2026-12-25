@@ -212,6 +212,9 @@ async function main() {
   console.log("HTTPS protocol", initial.proto, "me status", initial.status);
   verify(initial.proto === "2", "HTTP/2 negotiation");
   expect(initial, 401, "initial");
+  await require("./caddy/delivery.cjs")({
+    name, ca: docker(["exec", name, "cat", ca]), user, pass, pg, verify, token, curl, request,
+  });
   await exercise();
 }
 async function exercise() {

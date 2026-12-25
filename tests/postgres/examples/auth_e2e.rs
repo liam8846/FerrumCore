@@ -114,6 +114,7 @@ async fn monitor(
     work: &std::path::Path,
     name: &str,
 ) -> Result {
+    let mut before = None;
     let limit = tokio::time::Instant::now() + Duration::from_secs(300);
     loop {
         if let Some(status) = child.try_wait()? {
@@ -126,17 +127,54 @@ async fn monitor(
             return Err("演練逾時".into());
         }
         for op in [
-            "deny", "allow", "outage", "recover", "hold", "waiting", "release",
+            "baseline",
+            "lost-login",
+            "lost-renew",
+            "lost-logout",
+            "lost-all",
+            "deny",
+            "allow",
+            "outage",
+            "recover",
+            "hold",
+            "waiting",
+            "release",
         ] {
             let path = work.join(op);
             if path.exists() {
-                change(admin, op, name).await?;
+                match op {
+                    "baseline" => {
+                        assert!(before.is_none());
+                        before = Some(session_counts(admin).await?);
+                    }
+                    "lost-login" | "lost-renew" | "lost-logout" | "lost-all" => {
+                        let (operations, active) = before.take().ok_or("缺少回應中斷前的基準")?;
+                        let remaining = match op {
+                            "lost-login" => active + 1,
+                            "lost-renew" => active,
+                            "lost-logout" => active - 1,
+                            _ => 0,
+                        };
+                        assert_eq!(session_counts(admin).await?, (operations + 1, remaining));
+                    }
+                    _ => change(admin, op, name).await?,
+                }
                 fs::remove_file(path)?;
             }
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     Ok(())
+}
+
+async fn session_counts(conn: &mut PgConnection) -> Result<(i64, i64)> {
+    Ok(sqlx::query_as(
+        "SELECT (SELECT count(*) FROM ferrum_auth.operations),
+                (SELECT count(*) FROM ferrum_auth.sessions WHERE revoked IS NULL
+                 AND cleanup_at > (extract(epoch FROM clock_timestamp())*1000000)::bigint)",
+    )
+    .fetch_one(conn)
+    .await?)
 }
 
 async fn change(conn: &mut PgConnection, op: &str, name: &str) -> Result {
