@@ -9,19 +9,33 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 
+mod echo;
 #[path = "../../src/example.rs"]
 mod example;
 mod process;
 mod resources;
 mod service;
+#[cfg(test)]
+mod tests;
 mod traffic;
 mod wire;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const MODES: [&str; 4] = ["baseline", "minimal", "standard", "diagnostic"];
-const REPETITIONS: usize = 3;
+const REPETITIONS: usize = 2 * MODES.len();
 const WINDOWS: usize = 30;
+
+fn order(index: usize) -> [&'static str; 4] {
+    let mut modes = MODES;
+    modes.rotate_left(index % MODES.len());
+    let [a, b, c, d] = modes;
+    let mut sequence = [a, b, d, c];
+    if index >= MODES.len() {
+        sequence.reverse();
+    }
+    sequence
+}
 
 fn main() -> Result {
     if let Ok(mode) = std::env::var("FERRUM_MEASUREMENT_CHILD") {
@@ -48,12 +62,12 @@ fn main() -> Result {
     if soak {
         return endurance(&directory);
     }
+    echo::compare(&directory)?;
     let mut failures = 0;
-    for round in 1..=REPETITIONS {
-        let mut modes = MODES;
-        modes.rotate_left(round - 1);
-        for mode in modes {
-            if let Err(error) = measure(&directory, mode, round) {
+    for index in 0..REPETITIONS {
+        let round = index + 1;
+        for (position, mode) in order(index).into_iter().enumerate() {
+            if let Err(error) = measure(&directory, mode, round, position + 1) {
                 failures += 1;
                 writeln!(io::stderr().lock(), "量測失敗 {mode} {round}　{error}")?;
                 fs::write(
@@ -96,7 +110,7 @@ fn endurance(directory: &Path) -> Result {
         let before = resources::snapshot(server.id())?;
         let load = traffic::run(server.address())?;
         let after = resources::snapshot(server.id())?;
-        let data = json!({"window":window,"load":load.report(&path)?,"resources":resources::changes(before,after)});
+        let data = json!({"window":window,"load":load.report(&path)?,"resources":resources::changes(before,after)?});
         fs::write(path.join("summary.json"), serde_json::to_vec_pretty(&data)?)?;
         if !load.succeeded() {
             return Err("持續負載請求失敗".into());
@@ -115,7 +129,7 @@ fn endurance(directory: &Path) -> Result {
     Ok(())
 }
 
-fn measure(directory: &Path, mode: &str, round: usize) -> Result {
+fn measure(directory: &Path, mode: &str, round: usize, position: usize) -> Result {
     let path = directory.join(format!("{mode}-{round}"));
     fs::create_dir(&path)?;
     let start = Instant::now();
@@ -139,9 +153,9 @@ fn measure(directory: &Path, mode: &str, round: usize) -> Result {
     let telemetry = server.finish(traffic::COUNT + traffic::BURST + 22)?;
     let drained = shutdown.elapsed();
     let data = json!({
-        "mode":mode,"round":round,"startup_us":cold.as_micros(),"drain_us":drained.as_micros(),
+        "mode":mode,"round":round,"position":position,"startup_us":cold.as_micros(),"drain_us":drained.as_micros(),
         "load":summary,"burst":burst,"telemetry":telemetry,
-        "resources":resources::changes(before,after),
+        "resources":resources::changes(before,after)?,
         "log_bytes":fs::metadata(path.join("events.jsonl"))?.len()
     });
     fs::write(path.join("summary.json"), serde_json::to_vec_pretty(&data)?)?;
@@ -153,9 +167,19 @@ fn measure(directory: &Path, mode: &str, round: usize) -> Result {
 }
 
 fn record_environment(directory: &Path, soak: bool) -> Result {
+    let host = resources::host()?;
     let metadata = json!({
+        "format":2,
         "os":std::env::consts::OS,"arch":std::env::consts::ARCH,
-        "cpu":resources::cpu(),"parallelism":std::thread::available_parallelism()?.get(),
+        "cpu":host.get("cpu"),"memory_bytes":host.get("memory_bytes"),
+        "cgroup_cpu":host.get("cgroup_cpu"),"cgroup_memory":host.get("cgroup_memory"),
+        "binary":std::env::var("FERRUM_MEASUREMENT_BINARY")?,
+        "build_overrides":std::env::var("FERRUM_MEASUREMENT_OVERRIDES")?,
+        "parallelism":std::thread::available_parallelism()?.get(),
+        "source":std::env::var("FERRUM_MEASUREMENT_SOURCE")?,
+        "dirty":!output("git",&["status","--porcelain","--untracked-files=normal"])?.is_empty(),
+        "cargo":output("cargo",&["--version"])?,
+        "os_release":if cfg!(windows){output("cmd.exe",&["/d","/c","ver"])?}else{output("uname",&["-r"])?},
         "toolchain":output("rustc",&["-Vv"])?,
         "commit":output("git",&["rev-parse","HEAD"]).ok(),
         "staged_tree":std::env::var("FERRUM_BENCHMARK_TREE").ok(),
@@ -166,6 +190,8 @@ fn record_environment(directory: &Path, soak: bool) -> Result {
         "modes":if soak {vec!["standard"]}else{MODES.to_vec()},"rounds":if soak{1}else{REPETITIONS},
         "windows_per_process":if soak{WINDOWS}else{1},"warmup":20,"requests":traffic::COUNT,
         "workers":traffic::WORKERS,"requests_per_second":traffic::RATE,
+        "burst_requests":traffic::BURST,"per_ip_rate_per_sec":process::SOURCE_RATE,
+        "per_ip_burst":process::SOURCE_BURST,
         "endpoint":"POST /api/v1/greet","sample":"小明","percentile":"nearest-rank",
         "allocation_count":null,"thresholds_enforced":false
     });

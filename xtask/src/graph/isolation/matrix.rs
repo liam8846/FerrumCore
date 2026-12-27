@@ -1,0 +1,139 @@
+use super::*;
+use serde_json::Value;
+use std::process::Command;
+
+const SAFETY: &[&str] = &["http", "auth", "openapi", "postgres"];
+type Choice = (&'static str, &'static [Dependencies]);
+
+fn singles(cases: &[Case]) -> Vec<Choice> {
+    let mut items: Vec<_> = cases
+        .iter()
+        .filter_map(|&(name, deps)| {
+            name.filter(|value| !value.is_empty() && !value.contains(','))
+                .map(|name| (name, deps))
+        })
+        .collect();
+    if cases == APPLICATION {
+        items.push(("example", &[HTTP, EXAMPLE]));
+    }
+    items
+}
+
+fn subset(items: &[Choice], mask: usize) -> (String, Vec<Dependencies>) {
+    let mut names = Vec::new();
+    let mut expected = Vec::new();
+    for (bit, &(name, groups)) in items.iter().enumerate() {
+        if mask & (1 << bit) != 0 {
+            names.push(name);
+            expected.extend_from_slice(groups);
+        }
+    }
+    (names.join(","), expected)
+}
+
+pub(super) fn combinations(cases: &[Case]) -> Vec<(String, Vec<Dependencies>)> {
+    let items = singles(cases);
+    let mut sets = Vec::new();
+    for mask in 1usize..(1 << items.len()) {
+        let count = mask.count_ones() as usize;
+        if count < 2 {
+            continue;
+        }
+        if cases == FACADE
+            && count > 2
+            && count + 1 < items.len()
+            && items
+                .iter()
+                .enumerate()
+                .any(|(bit, (name, _))| mask & (1 << bit) != 0 && !SAFETY.contains(name))
+        {
+            continue;
+        }
+        sets.push(subset(&items, mask));
+    }
+    sets
+}
+
+fn declarations(root: &Path, manifest: &str) -> io::Result<Value> {
+    let result = Command::new("cargo")
+        .current_dir(root)
+        .args([
+            "metadata",
+            "--locked",
+            "--no-deps",
+            "--format-version",
+            "1",
+            "--manifest-path",
+            manifest,
+        ])
+        .output()?;
+    if !result.status.success() {
+        io::stderr().write_all(&result.stderr)?;
+        return Err(io::Error::other(format!("無法列出 {manifest} 功能")));
+    }
+    serde_json::from_slice(&result.stdout).map_err(io::Error::other)
+}
+
+fn declared<'a>(metadata: &'a Value, package: &str) -> io::Result<&'a Value> {
+    metadata
+        .get("packages")
+        .and_then(Value::as_array)
+        .and_then(|packages| {
+            packages
+                .iter()
+                .find(|pkg| pkg.get("name").and_then(Value::as_str) == Some(package))
+        })
+        .ok_or_else(|| io::Error::other(format!("缺少套件 {package}")))
+}
+
+fn verify_names(metadata: &Value, name: &str, cases: &[Case]) -> io::Result<()> {
+    let package = declared(metadata, name)?;
+    let features = package
+        .get("features")
+        .and_then(Value::as_object)
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let actual = features.keys().map(String::as_str).collect::<BTreeSet<_>>();
+    let mut required = singles(cases)
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect::<BTreeSet<_>>();
+    required.insert("default");
+    if actual != required
+        || !features
+            .get("default")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    {
+        return Err(io::Error::other(format!(
+            "FC-DEP-007 {name} 功能或預設值與矩陣不符"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn inventory(root: &Path) -> io::Result<()> {
+    let metadata = declarations(root, "Cargo.toml")?;
+    for (name, cases) in [
+        ("ferrumcore", FACADE),
+        ("ferrumcore-module-auth", MODULE),
+        ("ferrumcore-module-example", EXAMPLE_CASES),
+        ("ferrumcore-metrics", METRIC_CASES),
+        ("ferrumcore-server", APPLICATION),
+    ] {
+        verify_names(&metadata, name, cases)?;
+    }
+    for (manifest, name, cases) in [
+        ("templates/minimal/Cargo.toml", "ferrumcore-minimal", BASIC),
+        (
+            "templates/standard/Cargo.toml",
+            "ferrumcore-standard",
+            APPLICATION,
+        ),
+    ] {
+        verify_names(&declarations(root, manifest)?, name, cases)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

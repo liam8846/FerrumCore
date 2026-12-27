@@ -9,6 +9,12 @@ use serde_json::Value;
 
 use super::{Result, wire::Client};
 
+#[cfg(test)]
+mod tests;
+
+pub(super) const SOURCE_RATE: u32 = 128;
+pub(super) const SOURCE_BURST: u32 = 256;
+
 pub(super) struct Server {
     child: Child,
     address: SocketAddr,
@@ -31,17 +37,18 @@ impl Server {
         }
         command
             .env("FERRUM_MEASUREMENT_CHILD", mode)
-            .env("FERRUM__HTTP__PER_IP_RATE_PER_SEC", "128")
-            .env("FERRUM__HTTP__PER_IP_BURST", "256")
+            .env("FERRUM__HTTP__PER_IP_RATE_PER_SEC", SOURCE_RATE.to_string())
+            .env("FERRUM__HTTP__PER_IP_BURST", SOURCE_BURST.to_string())
             .env("FERRUM__MODULES__EXAMPLE__ENABLED", "true")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(File::create_new(path.join("events.jsonl"))?);
+        let end = Instant::now() + Duration::from_secs(5);
         let mut child = command.spawn()?;
-        let address = match read_ready(&mut child) {
+        let address = match read_ready(&mut child, end) {
             Ok(address) => address,
             Err(error) => {
-                stop_child(&mut child);
+                stop_child(&mut child)?;
                 return Err(error);
             }
         };
@@ -70,12 +77,12 @@ impl Server {
     }
 
     pub(super) fn finish(mut self, expected: usize) -> Result<Value> {
+        let end = Instant::now() + Duration::from_secs(15);
         self.child
             .stdin
             .take()
             .ok_or("缺少停止通道")?
             .write_all(&[1])?;
-        let end = Instant::now() + Duration::from_secs(15);
         loop {
             if let Some(status) = self.child.try_wait()? {
                 if !status.success() {
@@ -96,8 +103,11 @@ impl Server {
             .take(4096)
             .read_to_end(&mut bytes)?;
         let value: Value = serde_json::from_slice(&bytes)?;
-        if self.measured && value.get("samples").and_then(Value::as_u64) != Some(expected as u64) {
-            return Err("結束後的樣本總數與已送出請求不符".into());
+        if self.measured
+            && (value.get("samples").and_then(Value::as_u64) != Some(expected as u64)
+                || value.get("dropped").and_then(Value::as_u64) != Some(0))
+        {
+            return Err("結束後的樣本數不符或有觀測紀錄遺失".into());
         }
         Ok(value)
     }
@@ -105,22 +115,34 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        stop_child(&mut self.child);
+        if stop_child(&mut self.child).is_err() {
+            eprintln!("量測服務程序未能確認結束");
+        }
     }
 }
 
-fn read_ready(child: &mut Child) -> Result<SocketAddr> {
+fn read_ready(child: &mut Child, end: Instant) -> Result<SocketAddr> {
     let mut pipe = child.stdout.take().ok_or("缺少啟動通道")?;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let task = std::thread::Builder::new().spawn(move || {
-        let mut frame = [0u8; 3];
-        let result = pipe.read_exact(&mut frame).map(|_| (frame, pipe));
-        let _ = tx.send(result);
+    let ([marker, high, low], pipe) = std::thread::scope(|scope| -> Result<_> {
+        let task = std::thread::Builder::new().spawn_scoped(scope, move || {
+            let mut frame = [0u8; 3];
+            let result = pipe.read_exact(&mut frame).map(|_| (frame, pipe));
+            tx.send(result)
+        })?;
+        let arrival = rx.recv_timeout(end.saturating_duration_since(Instant::now()));
+        if arrival.is_err() {
+            stop_child(child)?;
+        }
+        task.join()
+            .map_err(|_| "啟動通道失敗")?
+            .map_err(|_| "啟動通道已關閉")?;
+        let response = arrival.map_err(|_| "接聽通知逾時")??;
+        if Instant::now() >= end {
+            return Err("接聽通知逾時".into());
+        }
+        Ok(response)
     })?;
-    let ([marker, high, low], pipe) = rx
-        .recv_timeout(Duration::from_secs(5))
-        .map_err(|_| "接聽通知逾時")??;
-    task.join().map_err(|_| "啟動通道失敗")?;
     let port = u16::from_be_bytes([high, low]);
     if marker != b'R' || port == 0 {
         return Err(io::Error::from(io::ErrorKind::InvalidData).into());
@@ -129,9 +151,15 @@ fn read_ready(child: &mut Child) -> Result<SocketAddr> {
     Ok(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
 }
 
-fn stop_child(child: &mut Child) {
-    if !matches!(child.try_wait(), Ok(Some(_))) {
-        let _ = child.kill();
-        let _ = child.wait();
+fn stop_child(child: &mut Child) -> io::Result<()> {
+    drop(child.stdin.take());
+    if child.try_wait()?.is_none() {
+        if let Err(error) = child.kill()
+            && child.try_wait()?.is_none()
+        {
+            return Err(error);
+        }
+        child.wait()?;
     }
+    Ok(())
 }

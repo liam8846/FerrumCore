@@ -1,5 +1,5 @@
 [alias]
-xtask = "run --quiet --locked --package xtask --"
+xtask = "run --quiet --locked --package xtask --target-dir target/xtask-cli --"
 
 [env]
 SQLX_OFFLINE = "true"

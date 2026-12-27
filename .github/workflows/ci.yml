@@ -270,24 +270,33 @@ jobs:
         shell: bash
         run: |
           mkdir -p target
-          export FERRUM_BENCHMARK_TREE="$(git rev-parse 'HEAD^{tree}')"
+          FERRUM_BENCHMARK_TREE="$(git rev-parse 'HEAD^{tree}')"
+          export FERRUM_BENCHMARK_TREE
+          node .github/scripts/platform.cjs > target/platform.json
           cargo xtask benchmark 2> >(tee target/benchmark.log >&2) | tee target/benchmark.jsonl
+          node .github/scripts/http-evidence.cjs target/benchmarks/run-* --current > target/benchmark-summary.json
       - name: 單一程序持續負載與恢復
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
-          export FERRUM_BENCHMARK_TREE="$(git rev-parse 'HEAD^{tree}')"
+          FERRUM_BENCHMARK_TREE="$(git rev-parse 'HEAD^{tree}')"
+          export FERRUM_BENCHMARK_TREE
           cargo xtask soak 2> >(tee target/soak.log >&2) | tee target/soak.jsonl
+          node .github/scripts/http-evidence.cjs target/benchmarks/soak-* --current --soak > target/soak-summary.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: benchmark-${{ github.sha }}
           path: |
+            target/platform.json
             target/benchmark.jsonl
+            target/benchmark-summary.json
             target/benchmark.log
             target/soak.jsonl
             target/soak.log
+            target/soak-summary.json
             target/benchmarks/**/environment.json
+            target/benchmarks/**/echo.csv
             target/benchmarks/**/summary.json
             target/benchmarks/**/samples.csv
             target/benchmarks/**/*.failure

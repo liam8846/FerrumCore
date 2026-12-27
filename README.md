@@ -197,9 +197,10 @@ cargo run --locked -p ferrumcore-server --features example,openapi -- --openapi
 | 指令 | 驗證範圍 |
 | --- | --- |
 | `cargo xtask contracts` | 驗證預設、範例與認證組合的 OpenAPI 契約，輸出至 `target/contracts/`。 |
+| `cargo xtask lint` | 全功能工作區與未編入 PostgreSQL 的 Release 量測組合各執行一次 Clippy，警告均視為錯誤。 |
 | `cargo xtask test` | 執行工作區預設與全功能測試，以及全功能 doctest。 |
 | `cargo xtask postgres` | 啟動隔離的 TLS 容器，驗證 PostgreSQL、交易、權限與遷移。 |
-| `cargo xtask templates` | 驗證兩種模板的格式、Lint、功能組合、測試與依賴稽核。 |
+| `cargo xtask templates` | 驗證兩種模板的格式、Clippy、功能組合、測試與依賴稽核。standard 另驗證未編入 PostgreSQL 的 Release 範例。 |
 | `cargo xtask verify` | 執行共用的工作區驗證集合。 |
 
 ## 資料庫變更規範

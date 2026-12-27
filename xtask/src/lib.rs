@@ -27,6 +27,7 @@ const DOCTOR: &[Step] = &[
     ("clippy", "cargo clippy --version"),
 ];
 
+const FEATURES: &[Step] = &[("dependency-graph", "dependency-graph")];
 const CHECK: &[Step] = &[
     ("format", "cargo fmt --all -- --check"),
     (
@@ -45,10 +46,16 @@ const CHECK: &[Step] = &[
         "cargo check --locked --workspace --all-targets --all-features",
     ),
 ];
-const LINT: &[Step] = &[(
-    "lint",
-    "cargo clippy --locked --workspace --all-targets --all-features -- -D warnings",
-)];
+const LINT: &[Step] = &[
+    (
+        "lint",
+        "cargo clippy --locked --workspace --all-targets --all-features -- -D warnings",
+    ),
+    (
+        "measurement-lint",
+        "cargo clippy --locked --release -p ferrumcore-server --all-targets --no-default-features --features example,openapi,metrics -- -D warnings",
+    ),
+];
 const TEST: &[Step] = &[
     ("test", "cargo test --locked --workspace --all-targets"),
     (
@@ -111,6 +118,10 @@ const TEMPLATES: &[Step] = &[
         "cargo clippy --locked --manifest-path templates/standard/Cargo.toml --workspace --all-targets --all-features --target-dir target/templates/standard -- -D warnings",
     ),
     (
+        "standard-example-lint",
+        "cargo clippy --locked --release --manifest-path templates/standard/Cargo.toml -p ferrumcore-standard --all-targets --no-default-features --features example,openapi,metrics --target-dir target/templates/standard -- -D warnings",
+    ),
+    (
         "standard-combinations",
         "cargo hack check --manifest-path templates/standard/Cargo.toml --locked --workspace --feature-powerset --all-targets --target-dir target/templates/standard",
     ),
@@ -168,6 +179,7 @@ fn plan(task: &str) -> Option<Vec<Step>> {
     match task {
         "doctor" => Some(DOCTOR.to_vec()),
         "check" => Some(CHECK.to_vec()),
+        "features" => Some(FEATURES.to_vec()),
         "lint" => Some(LINT.to_vec()),
         "test" => Some(TEST.to_vec()),
         "docs" => Some(DOCS.to_vec()),
@@ -228,6 +240,7 @@ fn execute(command: &str) -> io::Result<bool> {
     if matches!(command, "benchmark" | "soak" | "pipeline") {
         return artifacts::benchmark(&root, command);
     }
+
     let mut words = command.split_ascii_whitespace();
     let program = words.next().ok_or(io::ErrorKind::InvalidInput)?;
     forward(Command::new(program).args(words).current_dir(root))
@@ -341,11 +354,37 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> io::Result<Exi
     else {
         writeln!(
             io::stderr(),
-            "用法 cargo xtask <doctor|check|fmt|lint|test|docs|contracts|audit|templates|template|new-module|dev-db|benchmark|pipeline|soak|coverage|caddy|auth-e2e|auth-benchmark|postgres-build|postgres|postgres-local|release-plan|verify>"
+            "用法 cargo xtask <doctor|check|features|fmt|lint|test|docs|contracts|audit|templates|template|new-module|dev-db|benchmark|pipeline|soak|coverage|caddy|auth-e2e|auth-benchmark|postgres-build|postgres|postgres-local|release-plan|verify>"
         )?;
         return Ok(ExitCode::from(2));
     };
-    let passed = verify(&steps, execute, io::stdout().lock())?;
+    let measured = matches!(
+        task.as_deref().and_then(std::ffi::OsStr::to_str),
+        Some("auth-benchmark")
+    );
+    run_steps(&steps, measured)
+}
+
+fn run_steps(steps: &[Step], measured: bool) -> io::Result<ExitCode> {
+    let source = if measured {
+        let root = workspace_root(&env::current_dir()?)?;
+        let revision = artifacts::fingerprint(&root)?;
+        writeln!(io::stderr(), "measurement-source {revision}")?;
+        writeln!(
+            io::stderr(),
+            "measurement-overrides {}",
+            artifacts::build_inputs(&root)?
+        )?;
+        Some((root, revision))
+    } else {
+        None
+    };
+    let passed = verify(steps, execute, io::stdout().lock())?;
+    if let Some((root, revision)) = source
+        && artifacts::fingerprint(&root)? != revision
+    {
+        return Err(io::Error::other("量測期間來源改變"));
+    }
     Ok(if passed {
         ExitCode::SUCCESS
     } else {

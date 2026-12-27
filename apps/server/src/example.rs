@@ -67,7 +67,7 @@ fn endpoint(store: Store) -> Result<Endpoint, ServerError> {
             #[cfg(feature = "postgres")]
             let store = store.clone();
             #[cfg(not(feature = "postgres"))]
-            let _ = store;
+            let () = store;
             async move {
                 let prefix = ctx
                     .module_config::<ExampleSettings>()?

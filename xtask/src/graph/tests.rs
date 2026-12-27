@@ -2,12 +2,11 @@ use super::*;
 
 #[test]
 fn inactive_lock_records_and_active_drivers_are_distinguishable() -> io::Result<()> {
-    let graph =
-        "ferrumcore-db v0.1.0 (workspace)|MIT OR Apache-2.0\nsqlx-postgres v0.9.1|MIT (*)\n";
-    assert!(validate(graph, false)?.contains(DATABASE));
+    let graph = "ferrumcore-db v0.1.0 (workspace)|MIT OR Apache-2.0|postgres\nsqlx-postgres v0.9.1|MIT| (*)\n";
+    assert!(validate(graph, false)?.names.contains(DATABASE));
     for driver in ["sqlx-mysql", "sqlx-sqlite", "libsqlite3-sys"] {
         for fixture in [false, true] {
-            let invalid = format!("{graph}{driver} v0.1.0|MIT");
+            let invalid = format!("{graph}{driver} v0.1.0|MIT|");
             let error = validate(&invalid, fixture).expect_err("未核准的驅動");
             assert!(error.to_string().contains("FC-DEP-001"));
         }
@@ -32,8 +31,13 @@ fn license_exceptions_are_versioned_and_scoped_to_tests() {
         "",
         "invalid",
         "unknown v1.0|",
+        "unknown v1.0||",
+        "unknown v1.0|MIT|invalid||",
+        "unknown v1.0|MIT|,bad",
         "other v1.0|MIT AND Unknown",
+        "other v1.0|MIT AND Unknown|",
         "dependency v1|CC0-1.0",
+        "dependency v1|CC0-1.0|",
     ] {
         assert!(validate(line, false).is_err());
     }

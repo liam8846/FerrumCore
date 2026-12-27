@@ -16,6 +16,7 @@ fn standalone_commands_match_the_verified_steps() {
     for (name, expected) in [
         ("doctor", DOCTOR),
         ("check", CHECK),
+        ("features", FEATURES),
         ("lint", LINT),
         ("test", TEST),
         ("docs", DOCS),

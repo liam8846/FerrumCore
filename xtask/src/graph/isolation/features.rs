@@ -1,0 +1,82 @@
+use super::super::Graph;
+use super::*;
+
+#[cfg(test)]
+mod tests;
+
+fn active(graph: &Graph<'_>, package: &str, feature: &str) -> bool {
+    graph
+        .features
+        .get(package)
+        .is_some_and(|enabled| enabled.contains(feature))
+}
+
+pub(super) fn differences(
+    graph: &Graph<'_>,
+    root: &str,
+    selected: Option<&str>,
+    expected: &[Dependencies],
+) -> Vec<String> {
+    let mut invalid = Vec::new();
+    let has = |group| expected.contains(&group);
+    let http = has(HTTP);
+    let tls = has(POSTGRES);
+    if !graph.names.contains(root) || active(graph, root, "default") != selected.is_none() {
+        invalid.push(format!("{root} 根套件或預設功能不符"));
+    }
+    for feature in selected
+        .into_iter()
+        .flat_map(|items| items.split(','))
+        .filter(|name| !name.is_empty())
+    {
+        if !active(graph, root, feature) {
+            invalid.push(format!("{root}/{feature} 未啟用"));
+        }
+    }
+    for (package, feature, required) in [
+        ("hyper", "http1", http),
+        ("hyper", "server", http),
+        ("rustls", "ring", tls),
+        ("rustls", "tls12", tls),
+        (
+            "ferrumcore-module-auth",
+            "postgres",
+            has(AUTH) && has(POSTGRES),
+        ),
+        ("ferrumcore-module-auth", "password", has(PASSWORD)),
+        ("ferrumcore-module-auth", "schema", has(AUTH) && has(SCHEMA)),
+        (
+            "ferrumcore-module-example",
+            "migration",
+            has(MIGRATION) && has(EXAMPLE),
+        ),
+        ("ferrumcore-metrics", "prometheus", has(PROMETHEUS)),
+        ("sqlx", "postgres", has(POSTGRES)),
+        ("sqlx", "tls-rustls-ring-webpki", has(POSTGRES)),
+    ] {
+        if active(graph, package, feature) != required {
+            invalid.push(format!("{package}/{feature} 預期啟用={required}"));
+        }
+    }
+    for (package, required) in [("rustls", tls), ("ring", tls)] {
+        if graph.names.contains(package) != required {
+            invalid.push(format!("{package} 預期存在={required}"));
+        }
+    }
+    let base64 = graph.versions.contains(&("base64", "0.23.1"));
+    if base64 != has(PROMETHEUS) {
+        invalid.push("base64 0.23.1 限 Prometheus".to_owned());
+    }
+    check_drivers(graph, &mut invalid);
+    invalid
+}
+
+fn check_drivers(graph: &Graph<'_>, invalid: &mut Vec<String>) {
+    if graph
+        .versions
+        .iter()
+        .any(|(name, version)| *name == "hyper" && *version != "1.13.1")
+    {
+        invalid.push("hyper 版本須為 1.13.1".to_owned());
+    }
+}

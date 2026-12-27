@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
+mod source;
 #[cfg(test)]
 mod tests;
 
@@ -41,7 +42,16 @@ fn build(root: &Path, folder: &str, flags: &[&str]) -> io::Result<bool> {
     Ok(command.status()?.success())
 }
 
+pub(super) fn fingerprint(root: &Path) -> io::Result<String> {
+    source::fingerprint(root)
+}
+
+pub(super) fn build_inputs(root: &Path) -> io::Result<String> {
+    source::overrides(root)
+}
+
 pub(super) fn benchmark(root: &Path, mode: &str) -> io::Result<bool> {
+    let source = fingerprint(root)?;
     let start = Instant::now();
     if !build(
         root,
@@ -57,13 +67,19 @@ pub(super) fn benchmark(root: &Path, mode: &str) -> io::Result<bool> {
         return Ok(false);
     }
     let dir = root.join("target/measurement/release/examples");
-    let mut command = Command::new(dir.join(binary("measurement")));
+    let executable = dir.join(binary("measurement"));
+    let identity = source::executable(root, &executable)?;
+    let overrides = build_inputs(root)?;
+    let mut command = Command::new(&executable);
     if mode != "benchmark" {
         command.arg(format!("--{mode}"));
     }
     isolated(&mut command);
     let output = command
         .current_dir(root)
+        .env("FERRUM_MEASUREMENT_SOURCE", &source)
+        .env("FERRUM_MEASUREMENT_BINARY", &identity)
+        .env("FERRUM_MEASUREMENT_OVERRIDES", &overrides)
         .env(
             "FERRUM_MEASUREMENT_BUILD_MS",
             start.elapsed().as_millis().to_string(),
@@ -71,7 +87,10 @@ pub(super) fn benchmark(root: &Path, mode: &str) -> io::Result<bool> {
         .output()?;
     io::stderr().write_all(&output.stdout)?;
     io::stderr().write_all(&output.stderr)?;
-    Ok(output.status.success())
+    Ok(output.status.success()
+        && fingerprint(root)? == source
+        && source::executable(root, &executable)? == identity
+        && build_inputs(root)? == overrides)
 }
 
 pub(super) fn contracts(root: &Path) -> io::Result<bool> {
@@ -151,7 +170,7 @@ fn auth_contract(root: &Path, folder: &Path) -> io::Result<bool> {
 fn verify_cookie_contracts(root: &Path) -> io::Result<bool> {
     let mut command = Command::new("cargo");
     isolated(&mut command);
-    let status = command
+    let output = command
         .current_dir(root)
         .args([
             "test",
@@ -162,9 +181,16 @@ fn verify_cookie_contracts(root: &Path) -> io::Result<bool> {
             "catalog::tests::cookie_session_contract_matches_active_operation_policies",
             "--",
             "--exact",
+            "--color=never",
         ])
-        .status()?;
-    Ok(status.success())
+        .stderr(Stdio::inherit())
+        .output()?;
+    io::stderr().write_all(&output.stdout)?;
+    let report = std::str::from_utf8(&output.stdout).map_err(io::Error::other)?;
+    Ok(output.status.success()
+        && report
+            .lines()
+            .any(|line| line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;")))
 }
 
 fn matches_contract(doc: &str, enabled: bool) -> bool {
