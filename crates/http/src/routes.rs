@@ -129,8 +129,8 @@ pub struct Application {
     pub(crate) redis: Option<Arc<ferrum_redis::Redis>>,
     #[cfg(feature = "redis")]
     pub(crate) redis_registered: bool,
-    pub(crate) configure: Option<crate::integration::Configure>,
-    pub(crate) maintenance: Option<crate::integration::Maintenance>,
+    pub(crate) configurers: Vec<crate::integration::Configure>,
+    pub(crate) maintenance: Vec<crate::integration::Maintenance>,
     pub(crate) registry: Registry,
     pub(crate) endpoints: BTreeMap<ModuleId, Vec<Endpoint>>,
     pub(crate) validators: BTreeMap<ModuleId, ConfigValidator>,
@@ -155,8 +155,8 @@ impl Default for Application {
             redis: None,
             #[cfg(feature = "redis")]
             redis_registered: false,
-            configure: None,
-            maintenance: None,
+            configurers: Vec::new(),
+            maintenance: Vec::new(),
             registry: Registry::default(),
             endpoints: BTreeMap::new(),
             validators: BTreeMap::new(),

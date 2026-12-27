@@ -34,3 +34,25 @@ async fn only_positive_commit_evidence_resolves_an_unknown_write() {
         Err(AuthError::ResultUnknown)
     );
 }
+
+#[test]
+fn session_http_attach_coexists_with_other_module_configurers_and_maintenance() {
+    let app = ferrum_http::Application::default()
+        .configure(|app, _, _| Ok(app))
+        .expect("前置組態器");
+    let app = crate::SessionHttp::attach(app, None).expect("認證模組共存");
+    let app = app.configure(|app, _, _| Ok(app)).expect("後置組態器");
+    let app = app
+        .maintenance(|mut stop| async move {
+            let _ = stop.changed().await;
+            Ok(())
+        })
+        .expect("其他模組維護工作");
+    let app = app
+        .maintenance(|mut stop| async move {
+            let _ = stop.changed().await;
+            Ok(())
+        })
+        .expect("第二個維護工作");
+    assert_eq!(app.module_count(), 0);
+}

@@ -416,6 +416,7 @@ async fn maintenance_is_notified_and_drained_on_shutdown() -> Result<(), ServerE
 async fn parent_deadline_rejects_late_connection_and_metrics_completion() {
     let mut connections = JoinSet::new();
     let mut metrics = JoinSet::new();
+    let mut maintenance = JoinSet::new();
     let end = Instant::now();
     assert!(matches!(
         drain_connections(&mut connections, end).await,
@@ -425,4 +426,10 @@ async fn parent_deadline_rejects_late_connection_and_metrics_completion() {
         drain_metrics(&mut metrics, end).await,
         Err(ServerError::Shutdown)
     ));
+    assert!(matches!(
+        drain_maintenance(&mut maintenance, end).await,
+        Err(ServerError::Shutdown)
+    ));
 }
+
+mod lifecycle;

@@ -316,6 +316,9 @@ impl Application {
     }
 }
 
+pub(crate) const MAX_CONFIGURERS: usize = 16;
+pub(crate) const MAX_MAINTENANCE: usize = 16;
+
 pub(crate) type Configure = Box<
     dyn FnOnce(Application, &ferrum_config::Settings, bool) -> Result<Application, ServerError>
         + Send
@@ -330,11 +333,17 @@ pub(crate) type Maintenance = Box<
 >;
 
 impl Application {
-    /// 以啟動時的同一份設定組裝需要重啟的模組。第三參數表示僅輸出契約。重複登錄會失敗。
+    /// 以啟動時的同一份設定依註冊順序組裝需要重啟的模組（最多 16 個）。
+    /// 第三參數表示僅輸出契約。超過上限或於回呼內巢狀登錄組態器會拒絕啟動。
     ///
     /// ```
-    /// let result=ferrum_http::Application::default().configure(|app,_,_|Ok(app));
-    /// assert!(result.is_ok());
+    /// # fn main() -> Result<(), ferrum_http::ServerError> {
+    /// let app = ferrum_http::Application::default()
+    ///     .configure(|app, _, _| Ok(app))?
+    ///     .configure(|app, _, _| Ok(app))?;
+    /// assert_eq!(app.module_count(), 0);
+    /// # Ok(())
+    /// # }
     /// ```
     pub fn configure(
         mut self,
@@ -343,34 +352,48 @@ impl Application {
         + Sync
         + 'static,
     ) -> Result<Self, ServerError> {
-        if self.configure.is_some() {
+        if self.configurers.len() >= MAX_CONFIGURERS {
             return Err(ServerError::invalid_route(
-                crate::RouteDiagnostic::new(crate::RouteIssue::DuplicateComponent)
+                crate::RouteDiagnostic::new(crate::RouteIssue::ComponentCapacityExceeded)
                     .with_field("configure"),
             ));
         }
-        self.configure = Some(Box::new(configure));
+        self.configurers.push(Box::new(configure));
         Ok(self)
     }
 
-    /// 登錄由伺服器監督的維護工作。關閉通知後須在排空期限內結束，提早退出視為依賴故障。
+    /// 登錄由伺服器併發監督的維護工作（最多 16 個）。
+    /// 關閉通知後須在共享排空期限內結束；任一工作提早退出視為依賴故障並觸發整體停機，
+    /// 超額登錄會回傳錯誤。
     ///
     /// ```
-    /// let result=ferrum_http::Application::default().maintenance(|mut stop|async move {
-    ///     let _=stop.changed().await;
-    ///     Ok(())
-    /// });
-    /// assert!(result.is_ok());
+    /// # fn main() -> Result<(), ferrum_http::ServerError> {
+    /// let app = ferrum_http::Application::default()
+    ///     .maintenance(|mut stop| async move {
+    ///         let _ = stop.changed().await;
+    ///         Ok(())
+    ///     })?
+    ///     .maintenance(|mut stop| async move {
+    ///         let _ = stop.changed().await;
+    ///         Ok(())
+    ///     })?;
+    /// assert_eq!(app.module_count(), 0);
+    /// # Ok(())
+    /// # }
     /// ```
     pub fn maintenance<F, Fut>(mut self, work: F) -> Result<Self, ServerError>
     where
         F: FnOnce(tokio::sync::watch::Receiver<()>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), ServerError>> + Send + 'static,
     {
-        if self.maintenance.is_some() {
-            return Err(ServerError::Dependency);
+        if self.maintenance.len() >= MAX_MAINTENANCE {
+            return Err(ServerError::invalid_route(
+                crate::RouteDiagnostic::new(crate::RouteIssue::ComponentCapacityExceeded)
+                    .with_field("maintenance"),
+            ));
         }
-        self.maintenance = Some(Box::new(move |stop| Box::pin(work(stop))));
+        self.maintenance
+            .push(Box::new(move |stop| Box::pin(work(stop))));
         Ok(self)
     }
 }

@@ -24,8 +24,12 @@ pub enum RouteIssue {
     InvalidJwtPolicy,
     /// 問題類型 URN 前綴格式不合法。
     InvalidProblemNamespace,
-    /// 重複安裝單例應用元件（驗證器、觀測器、契約或組態器）。
+    /// 重複安裝單例應用元件（驗證器、觀測器或契約）。
     DuplicateComponent,
+    /// 應用程式已達組態回呼或維護工作登錄上限。
+    ComponentCapacityExceeded,
+    /// 組態回呼內禁止再次登錄新的組態回呼。
+    NestedConfigure,
     /// 應用程式已達 256 條路由上限。
     RouteCapacityExceeded,
     /// 端點識別碼前綴與所屬模組識別碼不一致。
@@ -61,6 +65,8 @@ impl RouteIssue {
             Self::InvalidJwtPolicy => "JWT 宣告不符合端點安全限制",
             Self::InvalidProblemNamespace => "問題類型 URN 前綴格式無效",
             Self::DuplicateComponent => "重複安裝單例元件",
+            Self::ComponentCapacityExceeded => "已達元件登錄上限",
+            Self::NestedConfigure => "禁止於組態回呼內再次登錄組態器",
             Self::RouteCapacityExceeded => "已達 256 條路由登錄上限",
             Self::ModulePrefixMismatch => "端點識別碼前綴與所屬模組不一致",
             Self::DuplicateEndpointId => "重複登錄端點識別碼",

@@ -77,7 +77,7 @@ pub(crate) struct Service {
     redis_registered: bool,
     #[cfg(feature = "redis")]
     pub(crate) redis: Option<Arc<ferrum_redis::Redis>>,
-    pub(crate) maintenance: Option<crate::integration::Maintenance>,
+    pub(crate) maintenance: Vec<crate::integration::Maintenance>,
     runtime: Runtime<Stateless, Routes>,
     endpoints: BTreeMap<ModuleId, Vec<Endpoint>>,
     validators: BTreeMap<ModuleId, ConfigValidator>,

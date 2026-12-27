@@ -303,3 +303,37 @@ async fn checks_share_one_prepare_deadline_and_keep_previous_routes() -> Result<
     );
     service.shutdown().await
 }
+
+#[test]
+fn multiple_configurers_and_maintenance_respect_capacity_limits() -> Result<(), ServerError> {
+    let mut app = application();
+    for _ in 0..MAX_CONFIGURERS {
+        app = app.configure(|app, _, _| Ok(app))?;
+    }
+    let overflow = app
+        .configure(|app, _, _| Ok(app))
+        .err()
+        .expect("超過組態器上限應拒絕");
+    let diag = overflow.route_diagnostic().expect("須攜帶路由診斷");
+    assert_eq!(diag.issue(), crate::RouteIssue::ComponentCapacityExceeded);
+    assert_eq!(diag.field(), Some("configure"));
+
+    let mut app = application();
+    for _ in 0..MAX_MAINTENANCE {
+        app = app.maintenance(|mut stop| async move {
+            let _ = stop.changed().await;
+            Ok(())
+        })?;
+    }
+    let overflow = app
+        .maintenance(|mut stop| async move {
+            let _ = stop.changed().await;
+            Ok(())
+        })
+        .err()
+        .expect("超過維護工作上限應拒絕");
+    let diag = overflow.route_diagnostic().expect("須攜帶路由診斷");
+    assert_eq!(diag.issue(), crate::RouteIssue::ComponentCapacityExceeded);
+    assert_eq!(diag.field(), Some("maintenance"));
+    Ok(())
+}

@@ -158,11 +158,12 @@ async fn assemble(
     options: &Options,
     end: Instant,
 ) -> Result<Application, ServerError> {
-    if let Some(configure) = application.configure.take() {
+    let configurers = std::mem::take(&mut application.configurers);
+    for configure in configurers {
         application = configure(application, settings, options.openapi)?;
-        if application.configure.is_some() {
+        if !application.configurers.is_empty() {
             return Err(ServerError::invalid_route(
-                crate::RouteDiagnostic::new(crate::RouteIssue::DuplicateComponent)
+                crate::RouteDiagnostic::new(crate::RouteIssue::NestedConfigure)
                     .with_field("configure"),
             ));
         }
@@ -293,7 +294,7 @@ async fn serve(
         metrics.spawn(crate::metrics_server::serve(listener, render, stopping));
     }
     let mut maintenance = JoinSet::new();
-    if let Some(start) = service.maintenance.take() {
+    for start in std::mem::take(&mut service.maintenance) {
         maintenance.spawn(start(stop.clone()));
     }
     let monitors = service.monitors.clone();
@@ -316,7 +317,7 @@ async fn serve(
         service.shutdown(),
         drain_connections(&mut connections, deadline),
         drain_metrics(&mut metrics, deadline),
-        timeout_at(deadline, maintenance.join_next()),
+        drain_maintenance(&mut maintenance, deadline),
         input.jobs.drain(deadline.into_std()),
     );
     #[cfg(feature = "redis")]
@@ -326,9 +327,7 @@ async fn serve(
             .await
             .map_err(|_| ServerError::Dependency)?;
     }
-    if let Some(outcome) = maintained.map_err(|_| ServerError::Dependency)? {
-        outcome.map_err(|_| ServerError::State)??;
-    }
+    maintained?;
     sources?;
     drained?;
     metrics_drained?;
@@ -339,6 +338,35 @@ async fn serve(
     }
     event("server.stopped", None);
     Ok(())
+}
+
+async fn drain_maintenance(
+    tasks: &mut JoinSet<Result<(), ServerError>>,
+    deadline: Instant,
+) -> Result<(), ServerError> {
+    match timeout_at(deadline, join_maintenance(tasks)).await {
+        Ok(result) if Instant::now() < deadline => result,
+        _ => {
+            tasks.abort_all();
+            Err(ServerError::Shutdown)
+        }
+    }
+}
+
+async fn join_maintenance(tasks: &mut JoinSet<Result<(), ServerError>>) -> Result<(), ServerError> {
+    let mut failure = None;
+    while let Some(joined) = tasks.join_next().await {
+        let outcome = match joined {
+            Ok(result) => result,
+            Err(_) => Err(ServerError::State),
+        };
+        if let Err(error) = outcome
+            && failure.is_none()
+        {
+            failure = Some(error);
+        }
+    }
+    failure.map_or(Ok(()), Err)
 }
 
 async fn drain_metrics(
