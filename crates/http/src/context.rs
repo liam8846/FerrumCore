@@ -345,6 +345,7 @@ pub struct RequestContext {
     query: QueryParams,
     principal: Option<Principal>,
     module_config: Option<Arc<ModuleConfig>>,
+    typed_config: Option<crate::routes::TypedConfig>,
 }
 
 pub(crate) type Mutation = Arc<MutationState>;
@@ -456,6 +457,14 @@ impl RequestContext {
             )
         })
     }
+    /// 取得當前設定世代預先載入並快取的模組強型別設定。
+    ///
+    /// 若模組未註冊載入器或請求型別不符，回傳 `None`；設定內容不會在請求期間重複反序列化。
+    pub fn typed_config<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.typed_config
+            .as_deref()
+            .and_then(|value| value.downcast_ref::<T>())
+    }
 }
 
 #[derive(Clone)]
@@ -468,6 +477,7 @@ pub(crate) struct RequestMeta {
     pub(crate) query: QueryParams,
     pub(crate) principal: Option<Principal>,
     pub(crate) module_config: Option<Arc<ModuleConfig>>,
+    pub(crate) typed_config: Option<crate::routes::TypedConfig>,
     pub(crate) response_limit: usize,
 }
 
@@ -483,6 +493,7 @@ impl RequestMeta {
             query: self.query,
             principal: self.principal,
             module_config: self.module_config,
+            typed_config: self.typed_config,
         }
     }
 }

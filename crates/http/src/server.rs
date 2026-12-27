@@ -139,6 +139,7 @@ async fn inspect(
         &application.health,
         &application.endpoints,
         &application.validators,
+        &application.typed_loaders,
         application.contract.as_ref(),
         &application.authenticators,
     )?;

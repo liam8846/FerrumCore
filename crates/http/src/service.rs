@@ -15,8 +15,8 @@ use crate::endpoint::Endpoint;
 use crate::integration::{Contract, Monitor};
 use crate::routes::Authenticators;
 use crate::routes::{
-    Application, ConfigValidator, HealthState, Routes, check_auth_coverage,
-    check_endpoint_coverage, validate_enabled_modules,
+    Application, ConfigValidator, HealthState, Routes, TypedConfigLoader, check_auth_coverage,
+    check_endpoint_coverage, load_typed_configs, validate_enabled_modules,
 };
 
 #[cfg(test)]
@@ -69,6 +69,7 @@ pub(crate) fn check(application: &Application, settings: &Settings) -> Result<()
         &application.authenticators,
     )?;
     validate_enabled_modules(settings, &application.validators)?;
+    load_typed_configs(settings, &application.typed_loaders)?;
     Ok(())
 }
 
@@ -81,6 +82,7 @@ pub(crate) struct Service {
     runtime: Runtime<Stateless, Routes>,
     endpoints: BTreeMap<ModuleId, Vec<Endpoint>>,
     validators: BTreeMap<ModuleId, ConfigValidator>,
+    typed_loaders: BTreeMap<ModuleId, TypedConfigLoader>,
     health: HealthState,
     pub(crate) monitors: Vec<Arc<Monitor>>,
     contract: Option<Contract>,
@@ -137,6 +139,7 @@ impl Service {
             gate,
             endpoints: application.endpoints,
             validators: application.validators,
+            typed_loaders: application.typed_loaders,
             health: application.health,
             monitors: application.monitors,
             contract: application.contract,
@@ -241,6 +244,7 @@ impl Service {
             &self.health,
             &self.endpoints,
             &self.validators,
+            &self.typed_loaders,
             self.contract.as_ref(),
             &authenticators,
         )?;
