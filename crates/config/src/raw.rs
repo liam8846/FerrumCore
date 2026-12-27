@@ -261,62 +261,52 @@ impl Raw {
                 normalize_origin(origin)?;
             }
         }
-        check_u32_range(
-            "http.max_request_bytes",
-            self.http.max_request_bytes,
-            1_024,
-            1_048_576,
-        )?;
-        check_u32_range(
-            "http.max_response_bytes",
-            self.http.max_response_bytes,
-            1_024,
-            4_194_304,
-        )?;
-        check_u32_range(
-            "http.rate_limit_per_sec",
-            self.http.rate_limit_per_sec,
-            1,
-            100_000,
-        )?;
-        check_u32_range(
-            "http.rate_limit_burst",
-            self.http.rate_limit_burst,
-            1,
-            100_000,
-        )?;
-        check_u32_range(
-            "http.per_ip_rate_per_sec",
-            self.http.per_ip_rate_per_sec,
-            1,
-            100_000,
-        )?;
-        check_u32_range("http.per_ip_burst", self.http.per_ip_burst, 1, 100_000)?;
-        check_u32_range(
-            "http.per_ip_capacity",
-            self.http.per_ip_capacity,
-            1,
-            1_048_576,
-        )?;
-        check_u32_range(
-            "http.per_ip_idle_secs",
-            self.http.per_ip_idle_secs,
-            1,
-            86_400,
-        )?;
-        check_u32_range(
-            "http.preflight_rate_per_sec",
-            self.http.preflight_rate_per_sec,
-            1,
-            100_000,
-        )?;
-        check_u32_range(
-            "http.preflight_burst",
-            self.http.preflight_burst,
-            1,
-            100_000,
-        )?;
+        for (field, value, min, max) in self.http.numeric_bounds() {
+            check_u32_range(field, value, min, max)?;
+        }
         Ok(())
+    }
+}
+
+impl HttpFields {
+    fn numeric_bounds(&self) -> [(&'static str, Option<u32>, u32, u32); 10] {
+        [
+            (
+                "http.max_request_bytes",
+                self.max_request_bytes,
+                1_024,
+                1_048_576,
+            ),
+            (
+                "http.max_response_bytes",
+                self.max_response_bytes,
+                1_024,
+                4_194_304,
+            ),
+            (
+                "http.rate_limit_per_sec",
+                self.rate_limit_per_sec,
+                1,
+                100_000,
+            ),
+            ("http.rate_limit_burst", self.rate_limit_burst, 1, 100_000),
+            (
+                "http.per_ip_rate_per_sec",
+                self.per_ip_rate_per_sec,
+                1,
+                100_000,
+            ),
+            ("http.per_ip_burst", self.per_ip_burst, 1, 100_000),
+            ("http.per_ip_capacity", self.per_ip_capacity, 1, 1_048_576),
+            ("http.per_ip_idle_secs", self.per_ip_idle_secs, 1, 86_400),
+            (
+                "http.preflight_rate_per_sec",
+                self.preflight_rate_per_sec,
+                1,
+                100_000,
+            ),
+            ("http.preflight_burst", self.preflight_burst, 1, 100_000),
+        ]
     }
 }
 

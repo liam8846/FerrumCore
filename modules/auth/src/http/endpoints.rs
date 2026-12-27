@@ -57,13 +57,13 @@ enum Action {
 pub(super) fn build(state: &Arc<State>) -> Result<[Endpoint; 5], ServerError> {
     let shared = state.clone();
     let (method, id, path) = SessionRoute::Login.contract();
-    let login = Endpoint::public_json_with_context(method, id, path, move |ctx, input| {
+    let login = Endpoint::json(method, id, path, move |ctx, input| {
         sign_in(shared.clone(), ctx, input)
     })?
     .with_max_request_bytes(4096)?
     .with_cookie_policy(CookiePolicy::default().write(state.name.clone()))?;
     let (method, id, path) = SessionRoute::Me.contract();
-    let me = Endpoint::public_query(method, id, path, |ctx| async move {
+    let me = Endpoint::query(method, id, path, |ctx| async move {
         let principal = ctx.principal().ok_or_else(ApiError::unauthorized)?;
         Ok(Reply::ok(Identity {
             subject: principal.subject().to_owned(),
@@ -90,11 +90,10 @@ fn command(state: &Arc<State>, action: Action) -> Result<Endpoint, ServerError> 
     }
     .contract();
     let shared = state.clone();
-    let endpoint =
-        Endpoint::public_json_with_context(method, id, path, move |ctx, _: SessionCommand| {
-            execute(shared.clone(), ctx, action)
-        })?
-        .with_max_request_bytes(1024)?;
+    let endpoint = Endpoint::json(method, id, path, move |ctx, _: SessionCommand| {
+        execute(shared.clone(), ctx, action)
+    })?
+    .with_max_request_bytes(1024)?;
     let policy = CookiePolicy::default()
         .read(state.name.clone())
         .write(state.name.clone());

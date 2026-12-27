@@ -61,9 +61,8 @@ pub enum SameSite {
     None,
 }
 
-/// 已驗證、不可變的有效設定。只將模組所需的局部設定傳給模組。
-#[derive(Clone, Debug)]
-pub struct Settings {
+#[derive(Clone, Debug, PartialEq)]
+struct Values {
     prepare_timeout: Duration,
     drain_timeout: Duration,
     request_timeout: Duration,
@@ -88,35 +87,18 @@ pub struct Settings {
     preflight_burst: u32,
     enabled: BTreeSet<ModuleId>,
     module_configs: BTreeMap<ModuleId, toml::Table>,
+}
+
+/// 已驗證、不可變的有效設定。只將模組所需的局部設定傳給模組。
+#[derive(Clone, Debug)]
+pub struct Settings {
+    values: Values,
     origins: BTreeMap<String, Source>,
 }
 
 impl PartialEq for Settings {
     fn eq(&self, other: &Self) -> bool {
-        self.prepare_timeout == other.prepare_timeout
-            && self.drain_timeout == other.drain_timeout
-            && self.request_timeout == other.request_timeout
-            && self.max_in_flight == other.max_in_flight
-            && self.bind == other.bind
-            && self.port == other.port
-            && self.allowed_hosts == other.allowed_hosts
-            && self.trusted_proxies == other.trusted_proxies
-            && self.allowed_origins == other.allowed_origins
-            && self.cookies_enabled == other.cookies_enabled
-            && self.cookie_same_site == other.cookie_same_site
-            && self.allow_credentials == other.allow_credentials
-            && self.max_request_bytes == other.max_request_bytes
-            && self.max_response_bytes == other.max_response_bytes
-            && self.rate_limit_per_sec == other.rate_limit_per_sec
-            && self.rate_limit_burst == other.rate_limit_burst
-            && self.per_ip_rate_per_sec == other.per_ip_rate_per_sec
-            && self.per_ip_burst == other.per_ip_burst
-            && self.per_ip_capacity == other.per_ip_capacity
-            && self.per_ip_idle == other.per_ip_idle
-            && self.preflight_rate_per_sec == other.preflight_rate_per_sec
-            && self.preflight_burst == other.preflight_burst
-            && self.enabled == other.enabled
-            && self.module_configs == other.module_configs
+        self.values == other.values
     }
 }
 
@@ -180,160 +162,166 @@ impl Settings {
             return Err(ConfigError::new("http.per_ip_burst", Issue::InvalidValue));
         }
         Ok(Self {
-            prepare_timeout: timeout("runtime.prepare_timeout", runtime.prepare_timeout, "5s")?,
-            drain_timeout: timeout("runtime.drain_timeout", runtime.drain_timeout, "10s")?,
-            request_timeout: timeout("runtime.request_timeout", runtime.request_timeout, "5s")?,
-            max_in_flight: number(
-                "runtime.max_in_flight",
-                runtime.max_in_flight.unwrap_or(256),
-            )?,
-            bind,
-            port: number("http.port", http.port.unwrap_or(3000))?,
-            allowed_hosts,
-            trusted_proxies,
-            allowed_origins,
-            cookies_enabled,
-            cookie_same_site,
-            allow_credentials,
-            max_request_bytes,
-            max_response_bytes,
-            rate_limit_per_sec,
-            rate_limit_burst,
-            per_ip_rate_per_sec,
-            per_ip_burst,
-            per_ip_capacity: http.per_ip_capacity.unwrap_or(16_384) as usize,
-            per_ip_idle: Duration::from_secs(u64::from(http.per_ip_idle_secs.unwrap_or(300))),
-            preflight_rate_per_sec: http.preflight_rate_per_sec.unwrap_or(64),
-            preflight_burst: http.preflight_burst.unwrap_or(128),
-            enabled,
-            module_configs,
+            values: Values {
+                prepare_timeout: timeout("runtime.prepare_timeout", runtime.prepare_timeout, "5s")?,
+                drain_timeout: timeout("runtime.drain_timeout", runtime.drain_timeout, "10s")?,
+                request_timeout: timeout("runtime.request_timeout", runtime.request_timeout, "5s")?,
+                max_in_flight: number(
+                    "runtime.max_in_flight",
+                    runtime.max_in_flight.unwrap_or(256),
+                )?,
+                bind,
+                port: number("http.port", http.port.unwrap_or(3000))?,
+                allowed_hosts,
+                trusted_proxies,
+                allowed_origins,
+                cookies_enabled,
+                cookie_same_site,
+                allow_credentials,
+                max_request_bytes,
+                max_response_bytes,
+                rate_limit_per_sec,
+                rate_limit_burst,
+                per_ip_rate_per_sec,
+                per_ip_burst,
+                per_ip_capacity: http.per_ip_capacity.unwrap_or(16_384) as usize,
+                per_ip_idle: Duration::from_secs(u64::from(http.per_ip_idle_secs.unwrap_or(300))),
+                preflight_rate_per_sec: http.preflight_rate_per_sec.unwrap_or(64),
+                preflight_burst: http.preflight_burst.unwrap_or(128),
+                enabled,
+                module_configs,
+            },
             origins,
         })
     }
 
     /// 整批模組準備共用的期限長度。
     pub fn prepare_timeout(&self) -> Duration {
-        self.prepare_timeout
+        self.values.prepare_timeout
     }
 
     /// 舊世代排空及清理共用的期限長度。
     pub fn drain_timeout(&self) -> Duration {
-        self.drain_timeout
+        self.values.drain_timeout
     }
 
     /// 單筆請求可使用的最長時間。
     pub fn request_timeout(&self) -> Duration {
-        self.request_timeout
+        self.values.request_timeout
     }
 
     /// 整個服務最多同時接受的請求數。
     pub fn max_in_flight(&self) -> NonZeroU16 {
-        self.max_in_flight
+        self.values.max_in_flight
     }
 
     /// HTTP 服務接聽位址。預設為 IPv4 回送位址。
     pub fn bind(&self) -> IpAddr {
-        self.bind
+        self.values.bind
     }
 
     /// 本機 HTTP 服務接聽埠。
     pub fn port(&self) -> NonZeroU16 {
-        self.port
+        self.values.port
     }
 
     /// 允許的 `Host` 標頭主機名稱清單（已小寫正規化）。
     pub fn allowed_hosts(&self) -> &[String] {
-        &self.allowed_hosts
+        &self.values.allowed_hosts
     }
 
     /// 信任轉發標頭的反向代理 CIDR 清單。
     pub fn trusted_proxies(&self) -> &[IpNet] {
-        &self.trusted_proxies
+        &self.values.trusted_proxies
     }
 
     /// 允許跨來源存取的 `Origin` 白名單（嚴格禁止萬用字元）。
     pub fn allowed_origins(&self) -> &[String] {
-        &self.allowed_origins
+        &self.values.allowed_origins
     }
 
     /// 是否啟用端點的受管理 Cookie 契約。
     pub fn cookies_enabled(&self) -> bool {
-        self.cookies_enabled
+        self.values.cookies_enabled
     }
 
     /// 取得統一的 Cookie 跨站傳送政策。
     pub fn cookie_same_site(&self) -> SameSite {
-        self.cookie_same_site
+        self.values.cookie_same_site
     }
 
     /// 是否授權白名單來源發送跨來源憑證。
     pub fn allow_credentials(&self) -> bool {
-        self.allow_credentials
+        self.values.allow_credentials
     }
 
     /// 預設請求本文位元組上限（預設 16 KiB，硬上限 1 MiB）。
     pub fn max_request_bytes(&self) -> usize {
-        self.max_request_bytes
+        self.values.max_request_bytes
     }
 
     /// 預設 JSON 回應位元組上限（預設 64 KiB，硬上限 4 MiB）。
     pub fn max_response_bytes(&self) -> usize {
-        self.max_response_bytes
+        self.values.max_response_bytes
     }
 
     /// 全域每秒補充的請求權杖數（預設 128）。
     pub fn rate_limit_per_sec(&self) -> u32 {
-        self.rate_limit_per_sec
+        self.values.rate_limit_per_sec
     }
 
     /// 全域請求突發容量上限（預設 256）。
     pub fn rate_limit_burst(&self) -> u32 {
-        self.rate_limit_burst
+        self.values.rate_limit_burst
     }
 
     /// 每個來源 IP 每秒補充的權杖數，最多等於全域速率。
     pub fn per_ip_rate_per_sec(&self) -> u32 {
-        self.per_ip_rate_per_sec
+        self.values.per_ip_rate_per_sec
     }
 
     /// 每個來源 IP 的突發容量，最多等於全域容量。
     pub fn per_ip_burst(&self) -> u32 {
-        self.per_ip_burst
+        self.values.per_ip_burst
     }
 
     /// 所有分片合計可追蹤的來源數上限，調整須重啟。
     pub fn per_ip_capacity(&self) -> usize {
-        self.per_ip_capacity
+        self.values.per_ip_capacity
     }
 
     /// 來源桶補滿後可回收所需的最短閒置時間。
     pub fn per_ip_idle(&self) -> Duration {
-        self.per_ip_idle
+        self.values.per_ip_idle
     }
 
     /// 預檢請求獨立共用桶每秒補充的權杖數。
     pub fn preflight_rate_per_sec(&self) -> u32 {
-        self.preflight_rate_per_sec
+        self.values.preflight_rate_per_sec
     }
 
     /// 預檢請求獨立共用桶的突發容量。
     pub fn preflight_burst(&self) -> u32 {
-        self.preflight_burst
+        self.values.preflight_burst
     }
 
     /// 回傳明確啟用的模組。未指定時不啟用任何模組。
     pub fn enabled(&self) -> impl ExactSizeIterator<Item = &ModuleId> {
-        self.enabled.iter()
+        self.values.enabled.iter()
     }
 
     /// 取得指定模組的原始自訂設定表（若未設定自訂欄位則回傳 `None`）。
     pub fn module_raw(&self, id: &ModuleId) -> Option<&toml::Table> {
-        self.module_configs.get(id)
+        self.values.module_configs.get(id)
     }
 
     /// 取得指定模組的設定區段封裝（若未設定自訂欄位則回傳 `None`）。
     pub fn module_section(&self, id: &ModuleId) -> Option<ModuleConfig> {
-        self.module_configs.get(id).cloned().map(ModuleConfig)
+        self.values
+            .module_configs
+            .get(id)
+            .cloned()
+            .map(ModuleConfig)
     }
 
     /// 反序列化指定模組的強型別自訂設定。未提供自訂欄位時回傳 `Ok(None)`。
@@ -341,7 +329,7 @@ impl Settings {
         &self,
         id: &ModuleId,
     ) -> Result<Option<T>, ConfigError> {
-        let Some(table) = self.module_configs.get(id) else {
+        let Some(table) = self.values.module_configs.get(id) else {
             return Ok(None);
         };
         let value = toml::Value::Table(table.clone());
@@ -412,95 +400,80 @@ fn validate_cookie_settings(
     Ok(())
 }
 
+macro_rules! diff_fields {
+    ($out:expr, $old:expr, $next:expr, [$(($field:ident, $key:expr)),* $(,)?]) => {
+        $(
+            if $old.values.$field != $next.values.$field {
+                $out.push($key);
+            }
+        )*
+    };
+}
+
 fn diff_restart(old: &Settings, next: &Settings) -> Vec<&'static str> {
     let mut restart = Vec::new();
     let changed = diff_modules(old, next);
     if changed.iter().any(|id| id.as_str() == "auth") {
         restart.push("modules.auth");
     }
-    if old.bind != next.bind {
-        restart.push("http.bind");
-    }
-    if old.port != next.port {
-        restart.push("http.port");
-    }
-    if old.max_in_flight != next.max_in_flight {
-        restart.push("runtime.max_in_flight");
-    }
-    if old.cookies_enabled != next.cookies_enabled {
-        restart.push("http.cookies_enabled");
-    }
-    if old.cookie_same_site != next.cookie_same_site {
-        restart.push("http.cookie_same_site");
-    }
-    if old.per_ip_capacity != next.per_ip_capacity {
-        restart.push("http.per_ip_capacity");
-    }
+    diff_fields!(
+        restart,
+        old,
+        next,
+        [
+            (bind, "http.bind"),
+            (port, "http.port"),
+            (max_in_flight, "runtime.max_in_flight"),
+            (cookies_enabled, "http.cookies_enabled"),
+            (cookie_same_site, "http.cookie_same_site"),
+            (per_ip_capacity, "http.per_ip_capacity"),
+        ]
+    );
     restart
 }
 
 fn diff_dynamic(old: &Settings, next: &Settings) -> Vec<&'static str> {
     let mut dynamic = Vec::new();
-    if old.prepare_timeout != next.prepare_timeout {
-        dynamic.push("runtime.prepare_timeout");
-    }
-    if old.drain_timeout != next.drain_timeout {
-        dynamic.push("runtime.drain_timeout");
-    }
-    if old.request_timeout != next.request_timeout {
-        dynamic.push("runtime.request_timeout");
-    }
-    if old.allowed_hosts != next.allowed_hosts {
-        dynamic.push("http.allowed_hosts");
-    }
-    if old.trusted_proxies != next.trusted_proxies {
-        dynamic.push("http.trusted_proxies");
-    }
-    if old.allowed_origins != next.allowed_origins {
-        dynamic.push("http.allowed_origins");
-    }
-    if old.max_request_bytes != next.max_request_bytes {
-        dynamic.push("http.max_request_bytes");
-    }
-    if old.max_response_bytes != next.max_response_bytes {
-        dynamic.push("http.max_response_bytes");
-    }
-    if old.rate_limit_per_sec != next.rate_limit_per_sec {
-        dynamic.push("http.rate_limit_per_sec");
-    }
-    if old.rate_limit_burst != next.rate_limit_burst {
-        dynamic.push("http.rate_limit_burst");
-    }
-    if old.allow_credentials != next.allow_credentials {
-        dynamic.push("http.allow_credentials");
-    }
-    if old.per_ip_rate_per_sec != next.per_ip_rate_per_sec {
-        dynamic.push("http.per_ip_rate_per_sec");
-    }
-    if old.per_ip_burst != next.per_ip_burst {
-        dynamic.push("http.per_ip_burst");
-    }
-
-    if old.per_ip_idle != next.per_ip_idle {
-        dynamic.push("http.per_ip_idle_secs");
-    }
-    if old.preflight_rate_per_sec != next.preflight_rate_per_sec {
-        dynamic.push("http.preflight_rate_per_sec");
-    }
-    if old.preflight_burst != next.preflight_burst {
-        dynamic.push("http.preflight_burst");
-    }
+    diff_fields!(
+        dynamic,
+        old,
+        next,
+        [
+            (prepare_timeout, "runtime.prepare_timeout"),
+            (drain_timeout, "runtime.drain_timeout"),
+            (request_timeout, "runtime.request_timeout"),
+            (allowed_hosts, "http.allowed_hosts"),
+            (trusted_proxies, "http.trusted_proxies"),
+            (allowed_origins, "http.allowed_origins"),
+            (max_request_bytes, "http.max_request_bytes"),
+            (max_response_bytes, "http.max_response_bytes"),
+            (rate_limit_per_sec, "http.rate_limit_per_sec"),
+            (rate_limit_burst, "http.rate_limit_burst"),
+            (allow_credentials, "http.allow_credentials"),
+            (per_ip_rate_per_sec, "http.per_ip_rate_per_sec"),
+            (per_ip_burst, "http.per_ip_burst"),
+            (per_ip_idle, "http.per_ip_idle_secs"),
+            (preflight_rate_per_sec, "http.preflight_rate_per_sec"),
+            (preflight_burst, "http.preflight_burst"),
+        ]
+    );
     dynamic
 }
 
 fn diff_modules(old: &Settings, next: &Settings) -> BTreeSet<ModuleId> {
     let mut modules: BTreeSet<_> = old
+        .values
         .enabled
-        .symmetric_difference(&next.enabled)
+        .symmetric_difference(&next.values.enabled)
         .cloned()
         .collect();
-    for id in old.module_configs.keys().chain(next.module_configs.keys()) {
-        if old.module_configs.get(id) != next.module_configs.get(id) {
+    for id in old
+        .values
+        .module_configs
+        .keys()
+        .chain(next.values.module_configs.keys())
+    {
+        if old.values.module_configs.get(id) != next.values.module_configs.get(id) {
             modules.insert(id.clone());
         }
     }

@@ -35,13 +35,12 @@ impl CookieAuthenticator for Verifier {
 }
 
 async fn service() -> Result<Service, ServerError> {
-    let route =
-        Endpoint::public_query(HttpMethod::Get, "demo.account", SESSION, |ctx| async move {
-            ctx.mark_mutation(error_code!("demo.result_unknown"));
-            std::future::pending::<Result<Reply<bool>, ApiError>>().await
-        })?
-        .require_auth()
-        .with_cookie_policy(CookiePolicy::default().authenticate_with(session()))?;
+    let route = Endpoint::query(HttpMethod::Get, "demo.account", SESSION, |ctx| async move {
+        ctx.mark_mutation(error_code!("demo.result_unknown"));
+        std::future::pending::<Result<Reply<bool>, ApiError>>().await
+    })?
+    .require_auth()
+    .with_cookie_policy(CookiePolicy::default().authenticate_with(session()))?;
     let app = Application::default()
         .register(descriptor(), [route])?
         .cookie_authenticator(Verifier)?;

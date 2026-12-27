@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
@@ -7,15 +8,14 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, get};
 use ferrum_config::{ModuleConfig, Settings};
-use ferrum_health::Health;
+use ferrum_health::{Health, Snapshot};
 use ferrum_kernel::{ModuleDescriptor, ModuleId};
 use ferrum_runtime::Registry;
 
 use crate::CookieAuthenticator;
 use crate::ServerError;
-use crate::admission::route::{RoutePolicy, fallback};
+use crate::admission::route::{RouteName, RoutePolicy, fallback};
 use crate::auth::{AuthRequirement, Authenticator};
-use crate::context::SuccessStatus;
 use crate::endpoint::{Endpoint, HttpMethod};
 use crate::integration::{Contract, Monitor, Observer};
 
@@ -25,7 +25,65 @@ pub(crate) use crate::endpoint::{BODY_LIMIT, encode, valid_path};
 #[cfg(test)]
 mod tests;
 
-pub(crate) type HealthState = Arc<RwLock<Health>>;
+const NEVER_READY: u64 = 0;
+const ALWAYS_READY: u64 = u64::MAX;
+
+pub(crate) struct SharedHealth {
+    inner: RwLock<Health>,
+    epoch: Instant,
+    ready_until_nanos: AtomicU64,
+}
+
+impl Default for SharedHealth {
+    fn default() -> Self {
+        Self {
+            inner: RwLock::new(Health::default()),
+            epoch: Instant::now(),
+            ready_until_nanos: AtomicU64::new(NEVER_READY),
+        }
+    }
+}
+
+impl SharedHealth {
+    pub(crate) fn with_write<R>(
+        &self,
+        op: impl FnOnce(&mut Health) -> R,
+    ) -> Result<R, ServerError> {
+        let mut health = self.inner.write().map_err(|_| ServerError::State)?;
+        let out = op(&mut health);
+        let next = match health.ready_until(Instant::now()) {
+            None => NEVER_READY,
+            Some(None) => ALWAYS_READY,
+            Some(Some(until)) => until
+                .checked_duration_since(self.epoch)
+                .and_then(|d| u64::try_from(d.as_nanos()).ok())
+                .map_or(NEVER_READY, |nanos| nanos.min(ALWAYS_READY - 1)),
+        };
+        self.ready_until_nanos.store(next, Ordering::Release);
+        Ok(out)
+    }
+
+    pub(crate) fn is_ready(&self) -> bool {
+        let cached = self.ready_until_nanos.load(Ordering::Acquire);
+        if cached == ALWAYS_READY {
+            return true;
+        }
+        if cached == NEVER_READY {
+            return false;
+        }
+        let now = Instant::now();
+        if let Some(elapsed) = now.checked_duration_since(self.epoch) {
+            return u64::try_from(elapsed.as_nanos()).is_ok_and(|nanos| nanos < cached);
+        }
+        self.snapshot(now).is_some_and(Snapshot::ready)
+    }
+
+    pub(crate) fn snapshot(&self, now: Instant) -> Option<Snapshot> {
+        self.inner.read().ok().map(|health| health.snapshot(now))
+    }
+}
+
+pub(crate) type HealthState = Arc<SharedHealth>;
 pub(crate) type ConfigValidator =
     Arc<dyn Fn(Option<&ModuleConfig>) -> Result<(), ServerError> + Send + Sync>;
 
@@ -175,10 +233,10 @@ impl Application {
     ///
     /// ```
     /// # fn main() -> Result<(), ferrum_http::ServerError> {
-    /// use ferrum_http::{Application,Endpoint};
+    /// use ferrum_http::{Application, Endpoint, HttpMethod, Reply};
     /// use ferrum_kernel::{ModuleDescriptor, Version};
     /// let module = ModuleDescriptor::new("demo".parse()?, "範例", Version::new(1,0,0), "示範")?;
-    /// let echo = Endpoint::public_json("demo.echo", "/api/v1/echo", |value:u8| Ok(value))?;
+    /// let echo = Endpoint::json(HttpMethod::Post, "demo.echo", "/api/v1/echo", |_, value:u8| async move { Ok(Reply::ok(value)) })?;
     /// let app = Application::default().register(module, [echo])?;
     /// assert_eq!(app.module_count(),1);
     /// # Ok(())
@@ -403,7 +461,6 @@ fn mount_active_routes(
             same_site: settings.cookie_same_site(),
             request_limit: req_limit,
             response_limit: resp_limit,
-            default_status: endpoint.success_status(),
             module_config: module_configs.get(module_id).cloned(),
         };
         let bound = policy.bind(endpoint.contract_router(), authenticators.clone());
@@ -420,37 +477,39 @@ fn mount_active_routes(
 
 fn health_routes(health: &HealthState, settings: &Settings) -> Router {
     let mut router = Router::new();
+    let limit = settings.max_request_bytes();
     for (path, name) in [
         ("/health/startup", "health.startup"),
         ("/health/live", "health.live"),
         ("/health/ready", "health.ready"),
     ] {
         let state = Arc::clone(health);
-        let policy = RoutePolicy {
-            name,
-            #[cfg(feature = "jwt")]
-            jwt: None,
-            #[cfg(feature = "jwt")]
-            session_route: false,
-            auth: AuthRequirement::Public,
-            cookies: None,
-            same_site: settings.cookie_same_site(),
-            request_limit: settings.max_request_bytes(),
-            response_limit: settings.max_response_bytes(),
-            default_status: SuccessStatus::Ok,
-            module_config: None,
-        };
-        let handler = get(move || async move { probe(&state, name) });
-        router = router.route(path, policy.bind(handler, Authenticators::default()));
+        let handler = get(
+            move |request: axum::http::Request<axum::body::Body>| async move {
+                let mut response = if request
+                    .headers()
+                    .get(axum::http::header::CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .is_some_and(|size| size > limit as u64)
+                {
+                    StatusCode::PAYLOAD_TOO_LARGE.into_response()
+                } else {
+                    probe(&state, name)
+                };
+                response.extensions_mut().insert(RouteName(name));
+                response
+            },
+        );
+        router = router.route(path, handler);
     }
     router
 }
 
 fn probe(health: &HealthState, name: &str) -> Response {
-    let Ok(health) = health.read() else {
+    let Some(snapshot) = health.snapshot(Instant::now()) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let snapshot = health.snapshot(Instant::now());
     let passed = match name {
         "health.live" => snapshot.live(),
         "health.startup" => snapshot.started(),

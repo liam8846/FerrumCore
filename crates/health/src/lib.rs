@@ -208,6 +208,39 @@ impl Health {
         self.status = Status::Stopped;
     }
 
+    /// 回傳目前是否就緒以及就緒狀態可持續的最早失效時間。
+    /// 未就緒時回傳 `None`；無必要依賴且處於就緒狀態時回傳 `Some(None)`；
+    /// 否則回傳 `Some(Some(earliest_expiry))`。
+    ///
+    /// ```
+    /// use ferrum_health::Health;
+    /// use std::time::Instant;
+    /// let mut health = Health::default();
+    /// assert_eq!(health.ready_until(Instant::now()), None);
+    /// health.start();
+    /// assert_eq!(health.ready_until(Instant::now()), Some(None));
+    /// ```
+    pub fn ready_until(&self, now: Instant) -> Option<Option<Instant>> {
+        if self.status != Status::Healthy {
+            return None;
+        }
+        let mut earliest: Option<Instant> = None;
+        for observation in self.checks.values() {
+            if !observation.check.required {
+                continue;
+            }
+            let (at, true) = observation.result? else {
+                return None;
+            };
+            let expiry = at.checked_add(observation.check.ttl)?;
+            if now >= expiry {
+                return None;
+            }
+            earliest = Some(earliest.map_or(expiry, |current| current.min(expiry)));
+        }
+        Some(earliest)
+    }
+
     /// 根據目前時間重算新鮮度。未觀測或過期的必要依賴不能宣告就緒。
     ///
     /// ```

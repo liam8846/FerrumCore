@@ -50,7 +50,7 @@ async fn missing_duplicate_or_external_hosts_never_reach_handlers() {
         .insert(header::HOST, HeaderValue::from_static("127.0.0.1:3000"));
     assert_eq!(
         valid_host(&request, &allowed),
-        Some("127.0.0.1:3000".to_owned())
+        Some(("127.0.0.1", Some(3000)))
     );
     *request.uri_mut() = "http://example.invalid/health/live"
         .parse()
@@ -62,7 +62,7 @@ async fn missing_duplicate_or_external_hosts_never_reach_handlers() {
 async fn interrupted_mutation_keeps_the_first_result_unknown_code() {
     use crate::fixtures::{PATH, descriptor, settings};
     use crate::{Application, Endpoint, HttpMethod, Reply, service::Service};
-    let route = Endpoint::public_json_with_context(
+    let route = Endpoint::json(
         HttpMethod::Post,
         "demo.write",
         PATH,

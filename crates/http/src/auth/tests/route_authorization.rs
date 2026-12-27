@@ -32,7 +32,7 @@ async fn overlapping_routes_use_the_selected_handlers_authorization()
     for reverse in [false, true] {
         let calls = Arc::new(AtomicUsize::new(0));
         let invoked = Arc::clone(&calls);
-        let protected = Endpoint::public_query(
+        let protected = Endpoint::query(
             HttpMethod::Get,
             "demo.private_item",
             PRIVATE_ITEM,
@@ -48,8 +48,12 @@ async fn overlapping_routes_use_the_selected_handlers_authorization()
             },
         )?
         .require_scope("orders.write")?;
-        let public =
-            Endpoint::public_get("demo.public_item", PUBLIC_ITEM, |_| async { Ok("public") })?;
+        let public = Endpoint::query(
+            HttpMethod::Get,
+            "demo.public_item",
+            PUBLIC_ITEM,
+            |_| async { Ok(Reply::ok("public")) },
+        )?;
         let endpoints = if reverse {
             [protected, public]
         } else {
@@ -104,9 +108,16 @@ async fn overlapping_routes_use_the_selected_handlers_authorization()
 #[tokio::test]
 async fn method_fallback_and_cors_use_the_selected_paths_methods() -> Result<(), crate::ServerError>
 {
-    let public = Endpoint::public_json("demo.update", PUBLIC_ITEM, |value: u8| Ok(value))?;
-    let protected =
-        Endpoint::public_get("demo.read", PRIVATE_ITEM, |_| async { Ok(1_u8) })?.require_auth();
+    let public = Endpoint::json(
+        HttpMethod::Post,
+        "demo.update",
+        PUBLIC_ITEM,
+        |_, value: u8| async move { Ok(Reply::ok(value)) },
+    )?;
+    let protected = Endpoint::query(HttpMethod::Get, "demo.read", PRIVATE_ITEM, |_| async {
+        Ok(Reply::ok(1_u8))
+    })?
+    .require_auth();
     let app = Application::default()
         .authenticator(StaticBearer)?
         .register(descriptor(), [public, protected])?;
@@ -152,10 +163,14 @@ async fn reloaded_routes_bind_body_limits_and_module_config_to_the_selected_hand
         label: String,
     }
 
-    let public =
-        Endpoint::public_json("demo.update", PUBLIC_ITEM, |value: String| Ok(value.len()))?
-            .with_max_request_bytes(1024)?;
-    let protected = Endpoint::public_json_with_context(
+    let public = Endpoint::json(
+        HttpMethod::Post,
+        "demo.update",
+        PUBLIC_ITEM,
+        |_, value: String| async move { Ok(Reply::ok(value.len())) },
+    )?
+    .with_max_request_bytes(1024)?;
+    let protected = Endpoint::json(
         HttpMethod::Post,
         "locked.update",
         PRIVATE_ITEM,

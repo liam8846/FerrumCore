@@ -151,9 +151,7 @@ impl Monitor {
         let passed = observed.unwrap_or(false) && Clock::now() < end;
         let now = Instant::now();
         self.state
-            .write()
-            .map_err(|_| ServerError::State)?
-            .record(&self.check.id, now, elapsed, passed)
+            .with_write(|health| health.record(&self.check.id, now, elapsed, passed))?
             .map_err(|_| ServerError::State)?;
         if !passed || elapsed > self.check.timeout {
             return Err(ServerError::Dependency);
@@ -238,9 +236,7 @@ impl Application {
             return Err(ServerError::Dependency);
         }
         self.health
-            .write()
-            .map_err(|_| ServerError::State)?
-            .register(check.clone())
+            .with_write(|health| health.register(check.clone()))?
             .map_err(|_| ServerError::Dependency)?;
         self.monitors.push(Arc::new(Monitor {
             check,

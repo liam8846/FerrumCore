@@ -23,7 +23,7 @@ async fn application(app: Application, route: Endpoint) -> Result<Service, Serve
 }
 
 async fn late_result(write: bool) -> Result<(), ServerError> {
-    let route = Endpoint::public_json_with_context(
+    let route = Endpoint::json(
         HttpMethod::Post,
         "demo.late",
         PATH,
@@ -86,10 +86,18 @@ impl hyper::body::Body for LateBody {
 async fn late_input(authentication: bool) -> Result<(), ServerError> {
     let entered = Arc::new(AtomicBool::new(false));
     let called = entered.clone();
-    let endpoint = Endpoint::public_json("demo.write", PATH, move |_: serde_json::Value| {
-        called.store(true, Ordering::Relaxed);
-        Ok(true)
-    })?;
+    let endpoint = Endpoint::json(
+        HttpMethod::Post,
+        "demo.write",
+        PATH,
+        move |_, _: serde_json::Value| {
+            let called = called.clone();
+            async move {
+                called.store(true, Ordering::Relaxed);
+                Ok(Reply::ok(true))
+            }
+        },
+    )?;
     let (app, route) = if authentication {
         let auth = crate::authenticator_fn(|_: AuthHeaders, _: ClientInfo| async {
             tokio::time::sleep(LIMIT).await;

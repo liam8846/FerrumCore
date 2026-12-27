@@ -59,7 +59,7 @@ fn validate_config(section: Option<&ModuleConfig>) -> Result<(), ServerError> {
 }
 
 fn endpoint(store: Store) -> Result<Endpoint, ServerError> {
-    Endpoint::public_json_with_context(
+    Endpoint::json(
         HttpMethod::Post,
         "example.greet",
         "/api/v1/greet",

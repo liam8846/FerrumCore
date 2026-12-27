@@ -13,33 +13,24 @@ use crate::ContractError;
 #[cfg(test)]
 mod tests;
 
-pub(super) fn json_body(
+pub(super) fn build(
     id: &str,
     path: &str,
-    input: &str,
+    input: Option<&str>,
     output: &str,
     status: SuccessStatus,
     auth: AuthRequirement,
 ) -> Result<Operation, ContractError> {
     let mut map = base_operation(id, path, output, status, auth);
-    map.insert(
-        "requestBody".to_owned(),
-        json!({
-            "required": true,
-            "content": {"application/json": {"schema": reference(input)}}
-        }),
-    );
-    serde_json::from_value(Value::Object(map)).map_err(|_| ContractError::Invalid)
-}
-
-pub(super) fn read_only(
-    id: &str,
-    path: &str,
-    output: &str,
-    status: SuccessStatus,
-    auth: AuthRequirement,
-) -> Result<Operation, ContractError> {
-    let map = base_operation(id, path, output, status, auth);
+    if let Some(input) = input {
+        map.insert(
+            "requestBody".to_owned(),
+            json!({
+                "required": true,
+                "content": {"application/json": {"schema": reference(input)}}
+            }),
+        );
+    }
     serde_json::from_value(Value::Object(map)).map_err(|_| ContractError::Invalid)
 }
 

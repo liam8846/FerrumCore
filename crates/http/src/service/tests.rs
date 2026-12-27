@@ -153,7 +153,7 @@ async fn module_bundle_config_validator_and_hot_reload_update_context_safely()
         prefix: Option<String>,
     }
 
-    let endpoint = Endpoint::public_json_with_context(
+    let endpoint = Endpoint::json(
         HttpMethod::Post,
         "demo.greet",
         "/api/v1/greet",

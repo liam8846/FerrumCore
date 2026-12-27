@@ -13,7 +13,7 @@ use tower_http::limit::RequestBodyLimitLayer;
 
 use super::{content_length, drain_limited};
 use crate::auth::{AuthHeaders, AuthRequirement, Principal};
-use crate::context::{QueryParams, RequestMeta, SuccessStatus};
+use crate::context::{QueryParams, RequestMeta};
 use crate::cookie::{CSRF_HEADER, CookieChanges, RequestCookies, invalid_cookie_output};
 use crate::endpoint::BodyConsumed;
 use crate::policy::OriginPolicy;
@@ -33,7 +33,7 @@ pub(crate) struct Admission {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct RouteName(pub(super) &'static str);
+pub(crate) struct RouteName(pub(crate) &'static str);
 
 #[derive(Clone, Copy)]
 pub(super) struct BodyLimitRejected;
@@ -50,8 +50,12 @@ pub(crate) struct RoutePolicy {
     pub(crate) same_site: SameSite,
     pub(crate) request_limit: usize,
     pub(crate) response_limit: usize,
-    pub(crate) default_status: SuccessStatus,
     pub(crate) module_config: Option<Arc<ModuleConfig>>,
+}
+
+struct BoundPolicy {
+    policy: RoutePolicy,
+    authenticators: Authenticators,
 }
 
 impl RoutePolicy {
@@ -60,12 +64,21 @@ impl RoutePolicy {
         handler: MethodRouter,
         authenticators: Authenticators,
     ) -> MethodRouter {
+        let limit = self.request_limit;
+        let bound = Arc::new(BoundPolicy {
+            policy: self,
+            authenticators,
+        });
         handler
-            .route_layer(RequestBodyLimitLayer::new(self.request_limit))
+            .route_layer(RequestBodyLimitLayer::new(limit))
             .route_layer(from_fn(move |request: Request<Body>, next: Next| {
-                let policy = self.clone();
-                let authenticators = authenticators.clone();
-                async move { policy.dispatch(request, next, &authenticators).await }
+                let bound = Arc::clone(&bound);
+                async move {
+                    bound
+                        .policy
+                        .dispatch(request, next, &bound.authenticators)
+                        .await
+                }
             }))
     }
 
@@ -124,7 +137,6 @@ impl RoutePolicy {
                     principal,
                     module_config: self.module_config.clone(),
                     response_limit: self.response_limit,
-                    default_status: self.default_status,
                 });
                 next.run(request).await
             }

@@ -50,7 +50,9 @@ async fn response_floor_rejects_start_and_reload_without_replacing_live_routes()
 }
 
 fn route(name: &'static str, path: &'static str) -> Result<Endpoint, ServerError> {
-    Endpoint::public_json(name, path, |n: u16| Ok(n))
+    Endpoint::json(HttpMethod::Post, name, path, |_, n: u16| async move {
+        Ok(crate::Reply::ok(n))
+    })
 }
 
 #[tokio::test]
@@ -180,9 +182,12 @@ async fn missing_media_type_and_invalid_json_do_not_reach_the_operation() {
 
 #[tokio::test]
 async fn multi_method_and_parameterized_async_routes_dispatch_cleanly() -> Result<(), ServerError> {
-    let get_item =
-        Endpoint::public_get("demo.get_item", "/api/v1/items/{id}", |params| async move {
-            let id = params.get("id").ok_or_else(|| {
+    let get_item = Endpoint::query(
+        HttpMethod::Get,
+        "demo.get_item",
+        "/api/v1/items/{id}",
+        |ctx| async move {
+            let id = ctx.param("id").ok_or_else(|| {
                 ApiError::new(
                     StatusCode::NOT_FOUND,
                     ferrum_error::error_code!("demo.missing"),
@@ -194,13 +199,14 @@ async fn multi_method_and_parameterized_async_routes_dispatch_cleanly() -> Resul
                     ferrum_error::error_code!("demo.not_found"),
                 ));
             }
-            Ok(id.to_owned())
-        })?;
-    let put_item = Endpoint::public_async_json(
+            Ok(crate::Reply::ok(id.to_owned()))
+        },
+    )?;
+    let put_item = Endpoint::json(
         HttpMethod::Put,
         "demo.put_item",
         "/api/v1/items/{id}",
-        |val: u8| async move { Ok(val) },
+        |_, val: u8| async move { Ok(crate::Reply::ok(val)) },
     )?;
     let app = Application::default().register(descriptor(), [get_item, put_item])?;
     let service = Service::start(app, crate::fixtures::settings(ENABLED)).await?;
@@ -238,7 +244,7 @@ async fn multi_method_and_parameterized_async_routes_dispatch_cleanly() -> Resul
 async fn context_endpoints_support_path_body_query_and_custom_status_and_limits()
 -> Result<(), ServerError> {
     use crate::context::{Reply, RequestContext, SuccessStatus};
-    let put_item = Endpoint::public_json_with_context(
+    let put_item = Endpoint::json(
         HttpMethod::Put,
         "demo.upsert",
         "/api/v2/items/{id}",
@@ -255,7 +261,7 @@ async fn context_endpoints_support_path_body_query_and_custom_status_and_limits(
     .with_max_request_bytes(32 * 1024)?
     .with_max_response_bytes(32 * 1024)?;
 
-    let delete_item = Endpoint::public_query(
+    let delete_item = Endpoint::query(
         HttpMethod::Delete,
         "demo.remove",
         "/api/v2/items/{id}",

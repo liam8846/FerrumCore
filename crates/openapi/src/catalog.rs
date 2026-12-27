@@ -89,7 +89,8 @@ impl Catalog {
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// let endpoint = ferrum_http::Endpoint::public_json("demo.verify", "/api/v1/verify", |v:String| Ok(v))?;
+    /// use ferrum_http::{Endpoint, HttpMethod, Reply};
+    /// let endpoint = Endpoint::json(HttpMethod::Post, "demo.verify", "/api/v1/verify", |_, v:String| async move { Ok(Reply::ok(v)) })?;
     /// let mut catalog = ferrum_openapi::Catalog::default();
     /// catalog.describe::<String, String>(&endpoint)?;
     /// catalog.describe_unauthorized(&endpoint)?;
@@ -126,7 +127,8 @@ impl Catalog {
     ///
     /// ```
     /// # fn main()->Result<(),Box<dyn std::error::Error>>{
-    /// let echo=ferrum_http::Endpoint::public_json("demo.echo","/api/v1/echo",|input:String|Ok(input))?;
+    /// use ferrum_http::{Endpoint, HttpMethod, Reply};
+    /// let echo=Endpoint::json(HttpMethod::Post, "demo.echo","/api/v1/echo",|_, input:String| async move { Ok(Reply::ok(input)) })?;
     /// let mut catalog=ferrum_openapi::Catalog::default();
     /// catalog.describe::<String,String>(&echo)?;
     /// assert!(catalog.render(&[&echo])?.contains("demo.echo"));
@@ -144,17 +146,51 @@ impl Catalog {
         {
             return Err(ContractError::Mismatch);
         }
+        self.register_binding::<I, O>(endpoint, Some(schema::<I>))
+    }
+
+    /// 從無請求本文的公開 `GET` 端點及其輸出型別建立契約。
+    pub fn describe_get<O>(&mut self, endpoint: &Endpoint) -> Result<(), ContractError>
+    where
+        O: ToSchema + Serialize + 'static,
+    {
+        if endpoint.method() != HttpMethod::Get || !endpoint.matches::<(), O>() {
+            return Err(ContractError::Mismatch);
+        }
+        self.register_binding::<(), O>(endpoint, None)
+    }
+
+    /// 從無請求本文的公開 `DELETE` 端點及其輸出型別建立契約。
+    pub fn describe_delete<O>(&mut self, endpoint: &Endpoint) -> Result<(), ContractError>
+    where
+        O: ToSchema + Serialize + 'static,
+    {
+        if endpoint.method() != HttpMethod::Delete || !endpoint.matches::<(), O>() {
+            return Err(ContractError::Mismatch);
+        }
+        self.register_binding::<(), O>(endpoint, None)
+    }
+
+    fn register_binding<I, O>(
+        &mut self,
+        endpoint: &Endpoint,
+        input_schema: Option<fn(&mut Vec<Model>) -> String>,
+    ) -> Result<(), ContractError>
+    where
+        I: 'static,
+        O: ToSchema + 'static,
+    {
         self.check_insert_slot(endpoint)?;
         let mut models = Vec::new();
-        let input = schema::<I>(&mut models);
+        let input = input_schema.map(|build| build(&mut models));
         let output = schema::<O>(&mut models);
         if models.len() > 128 {
             return Err(ContractError::Capacity);
         }
-        let operation = operation::json_body(
+        let operation = operation::build(
             endpoint.id(),
             endpoint.path(),
-            &input,
+            input.as_deref(),
             &output,
             endpoint.success_status(),
             endpoint.auth(),
@@ -167,60 +203,6 @@ impl Catalog {
                 auth: endpoint.auth(),
                 jwt: endpoint.jwt_requirement(),
                 compatible: Endpoint::matches::<I, O>,
-                models,
-                operation,
-            },
-        );
-        Ok(())
-    }
-
-    /// 從無請求本文的公開 `GET` 端點及其輸出型別建立契約。
-    pub fn describe_get<O>(&mut self, endpoint: &Endpoint) -> Result<(), ContractError>
-    where
-        O: ToSchema + Serialize + 'static,
-    {
-        if endpoint.method() != HttpMethod::Get || !endpoint.matches::<(), O>() {
-            return Err(ContractError::Mismatch);
-        }
-        self.describe_read_only::<O>(endpoint)
-    }
-
-    /// 從無請求本文的公開 `DELETE` 端點及其輸出型別建立契約。
-    pub fn describe_delete<O>(&mut self, endpoint: &Endpoint) -> Result<(), ContractError>
-    where
-        O: ToSchema + Serialize + 'static,
-    {
-        if endpoint.method() != HttpMethod::Delete || !endpoint.matches::<(), O>() {
-            return Err(ContractError::Mismatch);
-        }
-        self.describe_read_only::<O>(endpoint)
-    }
-
-    fn describe_read_only<O>(&mut self, endpoint: &Endpoint) -> Result<(), ContractError>
-    where
-        O: ToSchema + Serialize + 'static,
-    {
-        self.check_insert_slot(endpoint)?;
-        let mut models = Vec::new();
-        let output = schema::<O>(&mut models);
-        if models.len() > 128 {
-            return Err(ContractError::Capacity);
-        }
-        let operation = operation::read_only(
-            endpoint.id(),
-            endpoint.path(),
-            &output,
-            endpoint.success_status(),
-            endpoint.auth(),
-        )?;
-        self.bindings.insert(
-            endpoint.id(),
-            Binding {
-                method: endpoint.method(),
-                path: endpoint.path(),
-                auth: endpoint.auth(),
-                jwt: endpoint.jwt_requirement(),
-                compatible: Endpoint::matches::<(), O>,
                 models,
                 operation,
             },

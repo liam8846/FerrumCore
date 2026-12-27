@@ -469,7 +469,6 @@ pub(crate) struct RequestMeta {
     pub(crate) principal: Option<Principal>,
     pub(crate) module_config: Option<Arc<ModuleConfig>>,
     pub(crate) response_limit: usize,
-    pub(crate) default_status: SuccessStatus,
 }
 
 impl RequestMeta {

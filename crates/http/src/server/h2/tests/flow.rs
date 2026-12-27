@@ -10,8 +10,9 @@ async fn application() -> TestResult<Service> {
     let config = settings(
         "[http]\ntrusted_proxies=['127.0.0.1/32']\n[modules.http2]\nenabled=true\n[modules.demo]\nenabled=true",
     );
-    let route =
-        crate::Endpoint::public_get("demo.data", PATH, |_| async { Ok("x".repeat(60000)) })?;
+    let route = crate::Endpoint::query(crate::HttpMethod::Get, "demo.data", PATH, |_| async {
+        Ok(crate::Reply::ok("x".repeat(60000)))
+    })?;
     let app = Application::default().register(descriptor(), [route])?;
     Ok(Service::start(attach(app, &config)?, config).await?)
 }

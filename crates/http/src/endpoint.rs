@@ -13,7 +13,6 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, delete, get, patch, post, put};
 use ferrum_kernel::CapabilityId;
-use ferrum_validation::ValidationErrors;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::auth::{AuthRequirement, valid_scope};
@@ -23,7 +22,6 @@ use crate::{ApiError, CookiePolicy, ServerError};
 #[cfg(test)]
 pub(crate) const BODY_LIMIT: usize = 16 * 1024;
 pub(crate) const MAX_REQUEST_LIMIT: usize = 1024 * 1024;
-pub(crate) const DEFAULT_RESPONSE_LIMIT: usize = 64 * 1024;
 pub(crate) const MAX_RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
@@ -63,7 +61,7 @@ fn encode_value<O: Serialize>(value: O, status: SuccessStatus, limit: usize) -> 
         return StatusCode::NO_CONTENT.into_response();
     }
     let mut output = Output {
-        bytes: Vec::new(),
+        bytes: Vec::with_capacity(limit.min(256)),
         limit,
     };
     if serde_json::to_writer(&mut output, &value).is_err() {
@@ -147,80 +145,14 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    /// 建立公開同步 POST 操作。請求型別應以 Serde 拒絕未知欄位，預設輸入上限為 16 KiB。
-    ///
-    /// ```
-    /// use ferrum_http::Endpoint;
-    /// let endpoint = Endpoint::public_json("demo.echo", "/api/v1/echo", |value: u8| Ok(value));
-    /// assert!(endpoint.is_ok());
-    /// ```
-    pub fn public_json<I, O, F>(
-        id: &'static str,
-        path: &'static str,
-        handler: F,
-    ) -> Result<Self, ServerError>
-    where
-        I: DeserializeOwned + Send + 'static,
-        O: Serialize + Send + 'static,
-        F: Fn(I) -> Result<O, ValidationErrors> + Clone + Send + Sync + 'static,
-    {
-        Self::public_async_json(HttpMethod::Post, id, path, move |input: I| {
-            let result = handler(input).map_err(ApiError::from);
-            async move { result }
-        })
-    }
-
-    /// 建立公開非同步 JSON 寫入操作，支援 `POST`、`PUT` 或 `PATCH`。
-    pub fn public_async_json<I, O, F, Fut>(
-        method: HttpMethod,
-        id: &'static str,
-        path: &'static str,
-        handler: F,
-    ) -> Result<Self, ServerError>
-    where
-        I: DeserializeOwned + Send + 'static,
-        O: Serialize + Send + 'static,
-        F: Fn(I) -> Fut + Clone + Send + Sync + 'static,
-        Fut: Future<Output = Result<O, ApiError>> + Send + 'static,
-    {
-        validate_json_route(method, id, path)?;
-        Self::build_legacy_json(method, id, path, handler)
-    }
-
-    fn build_legacy_json<I, O, F, Fut>(
-        method: HttpMethod,
-        id: &'static str,
-        path: &'static str,
-        handler: F,
-    ) -> Result<Self, ServerError>
-    where
-        I: DeserializeOwned + Send + 'static,
-        O: Serialize + Send + 'static,
-        F: Fn(I) -> Fut + Clone + Send + Sync + 'static,
-        Fut: Future<Output = Result<O, ApiError>> + Send + 'static,
-    {
-        let action = move |meta: Option<Extension<RequestMeta>>,
-                           value: Result<Json<I>, JsonRejection>| {
-            let handler = handler.clone();
-            async move { dispatch::legacy_json(meta, value, handler).await }
-        };
-        let router = write_method_router(method, action)?;
-        Ok(Self::new_entry(
-            method,
-            id,
-            path,
-            router,
-            (TypeId::of::<I>(), TypeId::of::<O>()),
-        ))
-    }
-
-    /// 建立攜帶完整 [`RequestContext`] 與型別化 [`Reply`] 的公開 JSON 寫入端點，
+    /// 建立攜帶完整 [`RequestContext`] 與型別化 [`Reply`] 的 JSON 寫入端點，
     /// 支援 `POST`、`PUT`、`PATCH` 及 `{param}` 動態路徑參數與查詢參數。
+    /// 請求型別應以 Serde 拒絕未知欄位，預設輸入上限為 16 KiB。
     ///
     /// ```
     /// # fn main() -> Result<(), ferrum_http::ServerError> {
     /// use ferrum_http::{Endpoint, HttpMethod, Reply, RequestContext, SuccessStatus};
-    /// let ep = Endpoint::public_json_with_context(
+    /// let ep = Endpoint::json(
     ///     HttpMethod::Put,
     ///     "demo.update",
     ///     "/api/v2/items/{id}",
@@ -234,7 +166,7 @@ impl Endpoint {
     /// # Ok(())
     /// # }
     /// ```
-    pub fn public_json_with_context<I, O, F, Fut>(
+    pub fn json<I, O, F, Fut>(
         method: HttpMethod,
         id: &'static str,
         path: &'static str,
@@ -246,7 +178,15 @@ impl Endpoint {
         F: Fn(RequestContext, I) -> Fut + Clone + Send + Sync + 'static,
         Fut: Future<Output = Result<Reply<O>, ApiError>> + Send + 'static,
     {
-        validate_json_route(method, id, path)?;
+        if id.parse::<CapabilityId>().is_err()
+            || !valid_route(method, id, path)
+            || !matches!(
+                method,
+                HttpMethod::Post | HttpMethod::Put | HttpMethod::Patch
+            )
+        {
+            return Err(ServerError::InvalidRoute);
+        }
         let router = if path.contains('{') {
             let action = move |meta: Option<Extension<RequestMeta>>,
                                Path(params): Path<BTreeMap<String, String>>,
@@ -272,40 +212,12 @@ impl Endpoint {
         ))
     }
 
-    /// 建立公開非同步 `GET` 查詢操作，支援靜態路徑或 `{param}` 路徑參數。
-    pub fn public_get<O, F, Fut>(
-        id: &'static str,
-        path: &'static str,
-        handler: F,
-    ) -> Result<Self, ServerError>
-    where
-        O: Serialize + Send + 'static,
-        F: Fn(PathParams) -> Fut + Clone + Send + Sync + 'static,
-        Fut: Future<Output = Result<O, ApiError>> + Send + 'static,
-    {
-        Self::public_param_less(HttpMethod::Get, id, path, handler)
-    }
-
-    /// 建立公開非同步 `DELETE` 操作，支援靜態路徑或 `{param}` 路徑參數。
-    pub fn public_delete<O, F, Fut>(
-        id: &'static str,
-        path: &'static str,
-        handler: F,
-    ) -> Result<Self, ServerError>
-    where
-        O: Serialize + Send + 'static,
-        F: Fn(PathParams) -> Fut + Clone + Send + Sync + 'static,
-        Fut: Future<Output = Result<O, ApiError>> + Send + 'static,
-    {
-        Self::public_param_less(HttpMethod::Delete, id, path, handler)
-    }
-
-    /// 建立攜帶完整 [`RequestContext`] 與 [`Reply`] 的公開無請求本文操作（支援 `GET` 或 `DELETE`）。
+    /// 建立攜帶完整 [`RequestContext`] 與 [`Reply`] 的無請求本文操作（支援 `GET` 或 `DELETE`）。
     ///
     /// ```
     /// # fn main() -> Result<(), ferrum_http::ServerError> {
     /// use ferrum_http::{Endpoint, HttpMethod, Reply, SuccessStatus};
-    /// let ep = Endpoint::public_query(
+    /// let ep = Endpoint::query(
     ///     HttpMethod::Delete,
     ///     "demo.remove",
     ///     "/api/v1/items/{id}",
@@ -316,7 +228,7 @@ impl Endpoint {
     /// # Ok(())
     /// # }
     /// ```
-    pub fn public_query<O, F, Fut>(
+    pub fn query<O, F, Fut>(
         method: HttpMethod,
         id: &'static str,
         path: &'static str,
@@ -345,47 +257,6 @@ impl Endpoint {
             let action = move |meta: Option<Extension<RequestMeta>>| {
                 let handler = handler.clone();
                 async move { run_query_context(meta, PathParams::default(), handler).await }
-            };
-            read_method_router(method, action)?
-        };
-        Ok(Self::new_entry(
-            method,
-            id,
-            path,
-            router,
-            (TypeId::of::<()>(), TypeId::of::<O>()),
-        ))
-    }
-
-    fn public_param_less<O, F, Fut>(
-        method: HttpMethod,
-        id: &'static str,
-        path: &'static str,
-        handler: F,
-    ) -> Result<Self, ServerError>
-    where
-        O: Serialize + Send + 'static,
-        F: Fn(PathParams) -> Fut + Clone + Send + Sync + 'static,
-        Fut: Future<Output = Result<O, ApiError>> + Send + 'static,
-    {
-        if id.parse::<CapabilityId>().is_err()
-            || !valid_route(method, id, path)
-            || !matches!(method, HttpMethod::Get | HttpMethod::Delete)
-        {
-            return Err(ServerError::InvalidRoute);
-        }
-        let router = if path.contains('{') {
-            let action =
-                move |meta: Option<Extension<RequestMeta>>,
-                      Path(params): Path<BTreeMap<String, String>>| {
-                    let handler = handler.clone();
-                    async move { dispatch::legacy_query(meta, PathParams(params), handler).await }
-                };
-            read_method_router(method, action)?
-        } else {
-            let action = move |meta: Option<Extension<RequestMeta>>| {
-                let handler = handler.clone();
-                async move { dispatch::legacy_query(meta, PathParams::default(), handler).await }
             };
             read_method_router(method, action)?
         };
@@ -445,8 +316,8 @@ impl Endpoint {
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use ferrum_http::{CookieName, CookiePolicy, Endpoint};
-    /// let endpoint = Endpoint::public_json("demo.login", "/api/v1/login", |value: u8| Ok(value))?
+    /// use ferrum_http::{CookieName, CookiePolicy, Endpoint, HttpMethod, Reply};
+    /// let endpoint = Endpoint::json(HttpMethod::Post, "demo.login", "/api/v1/login", |_, value: u8| async move { Ok(Reply::ok(value)) })?
     ///     .with_cookie_policy(CookiePolicy::default().write(
     ///         CookieName::new("__Host-session").map_err(|_| "Cookie 名稱無效")?,
     ///     ))?;
@@ -553,23 +424,6 @@ impl Endpoint {
     pub fn contract_router(&self) -> MethodRouter {
         self.handler.clone()
     }
-}
-
-fn validate_json_route(
-    method: HttpMethod,
-    id: &'static str,
-    path: &'static str,
-) -> Result<(), ServerError> {
-    if id.parse::<CapabilityId>().is_err()
-        || !valid_route(method, id, path)
-        || !matches!(
-            method,
-            HttpMethod::Post | HttpMethod::Put | HttpMethod::Patch
-        )
-    {
-        return Err(ServerError::InvalidRoute);
-    }
-    Ok(())
 }
 
 fn write_method_router<H, T>(method: HttpMethod, handler: H) -> Result<MethodRouter, ServerError>

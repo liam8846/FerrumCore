@@ -7,7 +7,8 @@ impl Endpoint {
     ///
     /// ```
     /// # fn main()->Result<(),ferrum_http::ServerError> {
-    /// let route=ferrum_http::Endpoint::public_get("demo.read","/api/v1/demo",|_|async{Ok(1u8)})?
+    /// use ferrum_http::{Endpoint, HttpMethod, Reply};
+    /// let route=Endpoint::query(HttpMethod::Get, "demo.read","/api/v1/demo",|_|async{Ok(Reply::ok(1u8))})?
     ///     .require_auth().with_jwt()?;
     /// assert!(route.accepts_jwt());
     /// # Ok(()) }
@@ -32,8 +33,8 @@ impl Endpoint {
     ///
     /// ```
     /// # fn main() -> Result<(), ferrum_http::ServerError> {
-    /// use ferrum_http::{AuthRequirement,Endpoint};
-    /// let route=Endpoint::public_get("demo.read","/api/v1/demo",|_|async{Ok(1u8)})?
+    /// use ferrum_http::{AuthRequirement, Endpoint, HttpMethod, Reply};
+    /// let route=Endpoint::query(HttpMethod::Get, "demo.read","/api/v1/demo",|_|async{Ok(Reply::ok(1u8))})?
     ///     .require_auth().with_jwt_scope("identity.read")?;
     /// assert_eq!(route.jwt_requirement(),Some(AuthRequirement::Scope("identity.read")));
     /// assert_eq!(route.auth(),AuthRequirement::Authenticated);

@@ -9,7 +9,13 @@ struct Message {
 }
 
 fn route(id: &'static str, path: &'static str) -> Endpoint {
-    Endpoint::public_json(id, path, |message: Message| Ok(message)).expect("靜態操作")
+    Endpoint::json(
+        HttpMethod::Post,
+        id,
+        path,
+        |_, message: Message| async move { Ok(ferrum_http::Reply::ok(message)) },
+    )
+    .expect("靜態操作")
 }
 
 #[test]
@@ -108,7 +114,12 @@ fn different_types_paths_and_duplicate_names_fail_closed() -> Result<(), Box<dyn
     let route_a = route("demo.one", "/api/v1/one");
     let alias = route("demo.one", "/api/v1/two");
     let collision = route("demo.two", "/api/v1/one");
-    let mismatch = Endpoint::public_json("demo.one", "/api/v1/one", |value: u32| Ok(value))?;
+    let mismatch = Endpoint::json(
+        HttpMethod::Post,
+        "demo.one",
+        "/api/v1/one",
+        |_, value: u32| async move { Ok(ferrum_http::Reply::ok(value)) },
+    )?;
     let mut catalog = Catalog::default();
     assert_eq!(catalog.render(&[&route_a]), Err(ContractError::Mismatch));
     assert_eq!(
@@ -165,14 +176,17 @@ fn incompatible_schema_names_cannot_silently_override_each_other() {
 #[test]
 fn get_and_post_can_share_a_path_with_custom_info_and_params()
 -> Result<(), Box<dyn std::error::Error>> {
-    let get_op = Endpoint::public_get("demo.get", "/api/v1/items/{id}", |_| async {
-        Ok(Message { text: "ok".into() })
-    })?;
-    let post_op = Endpoint::public_async_json(
+    let get_op = Endpoint::query(
+        HttpMethod::Get,
+        "demo.get",
+        "/api/v1/items/{id}",
+        |_| async { Ok(ferrum_http::Reply::ok(Message { text: "ok".into() })) },
+    )?;
+    let post_op = Endpoint::json(
         HttpMethod::Post,
         "demo.create",
         "/api/v1/items/{id}",
-        |msg: Message| async move { Ok(msg) },
+        |_, msg: Message| async move { Ok(ferrum_http::Reply::ok(msg)) },
     )?;
     let mut catalog = Catalog::with_info("自訂服務", "2.1.0");
     catalog.describe_get::<Message>(&get_op)?;
@@ -200,14 +214,14 @@ fn get_and_post_can_share_a_path_with_custom_info_and_params()
 fn custom_success_statuses_render_matching_openapi_responses()
 -> Result<(), Box<dyn std::error::Error>> {
     use ferrum_http::{Reply, RequestContext, SuccessStatus};
-    let create_op = Endpoint::public_json_with_context(
+    let create_op = Endpoint::json(
         HttpMethod::Post,
         "demo.create",
         "/api/v2/items",
         |_ctx: RequestContext, msg: Message| async move { Ok(Reply::created(msg)) },
     )?
     .with_success_status(SuccessStatus::Created);
-    let delete_op = Endpoint::public_query(
+    let delete_op = Endpoint::query(
         HttpMethod::Delete,
         "demo.delete",
         "/api/v2/items/{id}",
@@ -239,7 +253,7 @@ fn custom_success_statuses_render_matching_openapi_responses()
 fn protected_endpoints_emit_bearer_security_scheme_and_401_response()
 -> Result<(), Box<dyn std::error::Error>> {
     use ferrum_http::{Reply, RequestContext};
-    let protected = Endpoint::public_query(
+    let protected = Endpoint::query(
         HttpMethod::Get,
         "demo.secret",
         "/api/v1/secret",
@@ -265,26 +279,51 @@ fn protected_endpoints_emit_bearer_security_scheme_and_401_response()
     Ok(())
 }
 
-#[test]
-fn cookie_session_contract_matches_active_operation_policies()
--> Result<(), Box<dyn std::error::Error>> {
+fn cookie_test_endpoints() -> Result<[Endpoint; 4], Box<dyn std::error::Error>> {
     use ferrum_http::{CookieName, CookiePolicy};
     let session = CookieName::new("__Host-session").map_err(|_| "Session 名稱無效")?;
     let refresh = CookieName::new("__Host-refresh").map_err(|_| "Refresh 名稱無效")?;
-    let account = Endpoint::public_get("demo.account", "/api/v1/account", |_| async { Ok(1_u8) })?
-        .require_auth()
-        .with_cookie_policy(CookiePolicy::default().authenticate_with(session.clone()))?;
-    let renew = Endpoint::public_json("demo.refresh", "/api/v1/refresh", |value: u8| Ok(value))?
-        .require_auth()
-        .with_cookie_policy(
-            CookiePolicy::default()
-                .authenticate_with(refresh.clone())
-                .write(refresh),
-        )?;
-    let login = Endpoint::public_json("demo.login", "/api/v1/login", |value: u8| Ok(value))?
-        .with_cookie_policy(CookiePolicy::default().write(session))?;
-    let bearer = Endpoint::public_get("demo.bearer", "/api/v1/bearer", |_| async { Ok(1_u8) })?
-        .require_auth();
+    let account = Endpoint::query(
+        HttpMethod::Get,
+        "demo.account",
+        "/api/v1/account",
+        |_| async { Ok(ferrum_http::Reply::ok(1_u8)) },
+    )?
+    .require_auth()
+    .with_cookie_policy(CookiePolicy::default().authenticate_with(session.clone()))?;
+    let renew = Endpoint::json(
+        HttpMethod::Post,
+        "demo.refresh",
+        "/api/v1/refresh",
+        |_, value: u8| async move { Ok(ferrum_http::Reply::ok(value)) },
+    )?
+    .require_auth()
+    .with_cookie_policy(
+        CookiePolicy::default()
+            .authenticate_with(refresh.clone())
+            .write(refresh),
+    )?;
+    let login = Endpoint::json(
+        HttpMethod::Post,
+        "demo.login",
+        "/api/v1/login",
+        |_, value: u8| async move { Ok(ferrum_http::Reply::ok(value)) },
+    )?
+    .with_cookie_policy(CookiePolicy::default().write(session))?;
+    let bearer = Endpoint::query(
+        HttpMethod::Get,
+        "demo.bearer",
+        "/api/v1/bearer",
+        |_| async { Ok(ferrum_http::Reply::ok(1_u8)) },
+    )?
+    .require_auth();
+    Ok([account, renew, login, bearer])
+}
+
+#[test]
+fn cookie_session_contract_matches_active_operation_policies()
+-> Result<(), Box<dyn std::error::Error>> {
+    let [account, renew, login, bearer] = cookie_test_endpoints()?;
     let mut catalog = Catalog::default();
     catalog.describe_get::<u8>(&account)?;
     catalog.describe_get::<u8>(&bearer)?;

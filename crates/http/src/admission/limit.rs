@@ -26,15 +26,19 @@ struct Bucket {
     credit: Duration,
     settled: Instant,
     last: Instant,
+    reclaim_at: Instant,
 }
 
 impl Bucket {
-    fn full(now: Instant, burst: u32) -> Self {
-        Self {
-            credit: Duration::from_secs(burst.into()),
+    fn full(now: Instant, quota: Quota, idle: Duration) -> Self {
+        let mut bucket = Self {
+            credit: Duration::from_secs(quota.burst.into()),
             settled: now,
             last: now,
-        }
+            reclaim_at: now + idle,
+        };
+        bucket.reclaim_at = bucket.compute_reclaim_at(quota, idle);
+        bucket
     }
 
     fn balance(&self, now: Instant, quota: Quota) -> Duration {
@@ -47,30 +51,48 @@ impl Bucket {
     }
 
     /// 同時滿足閒置期限和完整額度的最早時間。補充時間向上取整至奈秒。
-    fn reclaim_at(&self, quota: Quota, idle: Duration) -> Instant {
+    fn compute_reclaim_at(&self, quota: Quota, idle: Duration) -> Instant {
         let missing = Duration::from_secs(quota.burst.into()).saturating_sub(self.credit);
-        let nanos = missing.as_nanos().div_ceil(u128::from(quota.rate));
-        let refill = Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX));
+        if missing.is_zero() {
+            return self.last + idle;
+        }
+        let missing_nanos = missing.as_nanos();
+        let rate = u128::from(quota.rate);
+        let nanos = if let Ok(m) = u64::try_from(missing_nanos) {
+            m.div_ceil(u64::from(quota.rate))
+        } else {
+            u64::try_from(missing_nanos.div_ceil(rate)).unwrap_or(u64::MAX)
+        };
+        let refill = Duration::from_nanos(nanos);
         (self.last + idle).max(self.settled + refill)
     }
 
-    fn switch(&mut self, now: Instant, previous: Quota, next: Quota) {
+    #[cfg(test)]
+    fn reclaim_at(&self, quota: Quota, idle: Duration) -> Instant {
+        self.compute_reclaim_at(quota, idle)
+    }
+
+    fn switch(&mut self, now: Instant, previous: Quota, next: Quota, idle: Duration) {
         let now = now.max(self.settled);
         self.credit = self
             .balance(now, previous)
             .min(Duration::from_secs(next.burst.into()));
         self.settled = now;
+        self.reclaim_at = self.compute_reclaim_at(next, idle);
     }
 
-    fn take(&mut self, now: Instant, quota: Quota) -> bool {
+    fn take(&mut self, now: Instant, quota: Quota, idle: Duration) -> bool {
         self.credit = self.balance(now, quota);
         self.settled = now;
         self.last = now;
-        let Some(rest) = self.credit.checked_sub(Duration::from_secs(1)) else {
-            return false;
+        let admitted = if let Some(rest) = self.credit.checked_sub(Duration::from_secs(1)) {
+            self.credit = rest;
+            true
+        } else {
+            false
         };
-        self.credit = rest;
-        true
+        self.reclaim_at = self.compute_reclaim_at(quota, idle);
+        admitted
     }
 }
 
@@ -83,20 +105,21 @@ impl Shared {
     fn new(quota: Quota) -> Mutex<Self> {
         Mutex::new(Self {
             quota,
-            bucket: Bucket::full(Instant::now(), quota.burst),
+            bucket: Bucket::full(Instant::now(), quota, Duration::ZERO),
         })
     }
 
     fn switch(&mut self, next: Quota, published: Instant) {
         if next.generation > self.quota.generation {
-            self.bucket.switch(published, self.quota, next);
+            self.bucket
+                .switch(published, self.quota, next, Duration::ZERO);
             self.quota = next;
         }
     }
 
     fn take(&mut self, next: Quota, published: Instant) -> bool {
         self.switch(next, published);
-        self.bucket.take(Instant::now(), self.quota)
+        self.bucket.take(Instant::now(), self.quota, Duration::ZERO)
     }
 }
 
@@ -121,9 +144,11 @@ impl Shard {
                 .iter_mut()
                 .map(|(&ip, bucket)| {
                     if changed {
-                        bucket.switch(now, self.quota, next);
+                        bucket.switch(now, self.quota, next, idle);
+                    } else {
+                        bucket.reclaim_at = bucket.compute_reclaim_at(next, idle);
                     }
-                    (bucket.reclaim_at(next, idle), ip)
+                    (bucket.reclaim_at, ip)
                 })
                 .collect();
         }
@@ -146,24 +171,43 @@ impl Shard {
     }
 
     fn take(&mut self, ip: IpAddr, now: Instant, stats: &RateLimitStats) -> Result<(), StatusCode> {
-        if let Some(bucket) = self.buckets.get(&ip) {
-            self.reclaim
-                .remove(&(bucket.reclaim_at(self.quota, self.idle), ip));
-        } else {
-            self.reap(now, stats);
-            if self.buckets.len() >= self.capacity {
-                stats.capacity.fetch_add(1, Relaxed);
-                return Err(StatusCode::SERVICE_UNAVAILABLE);
+        use std::collections::hash_map::Entry;
+        let quota = self.quota;
+        let idle = self.idle;
+        let full = self.buckets.len() >= self.capacity;
+        let admitted = match self.buckets.entry(ip) {
+            Entry::Occupied(mut entry) => {
+                let bucket = entry.get_mut();
+                let old_reclaim = bucket.reclaim_at;
+                let admitted = bucket.take(now, quota, idle);
+                if bucket.reclaim_at != old_reclaim {
+                    self.reclaim.remove(&(old_reclaim, ip));
+                    self.reclaim.insert((bucket.reclaim_at, ip));
+                }
+                admitted
             }
-            stats.sources.fetch_add(1, Relaxed);
-        }
-        let bucket = self
-            .buckets
-            .entry(ip)
-            .or_insert_with(|| Bucket::full(now, self.quota.burst));
-        let admitted = bucket.take(now, self.quota);
-        self.reclaim
-            .insert((bucket.reclaim_at(self.quota, self.idle), ip));
+            Entry::Vacant(vacant) if !full => {
+                let mut bucket = Bucket::full(now, quota, idle);
+                let admitted = bucket.take(now, quota, idle);
+                self.reclaim.insert((bucket.reclaim_at, ip));
+                vacant.insert(bucket);
+                stats.sources.fetch_add(1, Relaxed);
+                admitted
+            }
+            Entry::Vacant(_) => {
+                self.reap(now, stats);
+                if self.buckets.len() >= self.capacity {
+                    stats.capacity.fetch_add(1, Relaxed);
+                    return Err(StatusCode::SERVICE_UNAVAILABLE);
+                }
+                let mut bucket = Bucket::full(now, quota, idle);
+                let admitted = bucket.take(now, quota, idle);
+                self.reclaim.insert((bucket.reclaim_at, ip));
+                self.buckets.insert(ip, bucket);
+                stats.sources.fetch_add(1, Relaxed);
+                admitted
+            }
+        };
         if !admitted {
             stats.per_ip.fetch_add(1, Relaxed);
             return Err(StatusCode::TOO_MANY_REQUESTS);
@@ -212,7 +256,7 @@ impl Limits {
 
     pub(super) fn new(settings: &Settings, stats: Arc<RateLimitStats>) -> Self {
         let capacity = settings.per_ip_capacity();
-        let count = (capacity / 64).clamp(1, 32);
+        let count = (capacity / 64).clamp(1, 64).next_power_of_two().min(64);
         let shards = (0..count)
             .map(|i| {
                 Mutex::new(Shard {
@@ -260,7 +304,7 @@ impl Limits {
         published: Instant,
     ) -> Result<(), StatusCode> {
         let ip = ip.to_canonical();
-        let index = self.hash.hash_one(ip) as usize % self.shards.len();
+        let index = (self.hash.hash_one(ip) as usize) & (self.shards.len() - 1);
         let mut shard = self
             .shards
             .get(index)

@@ -22,7 +22,7 @@ struct ExampleSettings {
 }
 
 pub(super) fn register(application: Application) -> Result<Application, ServerError> {
-    let endpoint = Endpoint::public_json_with_context(
+    let endpoint = Endpoint::json(
         HttpMethod::Post,
         "example.greet",
         "/api/v1/greet",

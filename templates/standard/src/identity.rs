@@ -17,7 +17,7 @@ pub(super) fn register(
         ("jwt", "jwt.me", "/api/v1/jwt/me"),
         ("identity", "identity.me", "/api/v1/identity/me"),
     ] {
-        let endpoint = Endpoint::public_query(HttpMethod::Get, id, path, |ctx| async move {
+        let endpoint = Endpoint::query(HttpMethod::Get, id, path, |ctx| async move {
             let subject = ctx
                 .principal()
                 .ok_or_else(ApiError::unauthorized)?

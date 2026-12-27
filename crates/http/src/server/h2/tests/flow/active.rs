@@ -12,7 +12,7 @@ async fn controlled(capacity: usize) -> TestResult<(Service, mpsc::Receiver<Acti
         "[runtime]\nmax_in_flight={capacity}\n[http]\ntrusted_proxies=['127.0.0.1/32']\n[modules.http2]\nenabled=true\n[modules.demo]\nenabled=true"
     ));
     let (entered, rx) = mpsc::channel(16);
-    let route = crate::Endpoint::public_get("demo.data", PATH, move |_| {
+    let route = crate::Endpoint::query(crate::HttpMethod::Get, "demo.data", PATH, move |_| {
         let entered = entered.clone();
         async move {
             let (finish, wait) = oneshot::channel();
@@ -22,7 +22,7 @@ async fn controlled(capacity: usize) -> TestResult<(Service, mpsc::Receiver<Acti
                 .map_err(|_| crate::ApiError::forbidden())?;
             wait.await.map_err(|_| crate::ApiError::forbidden())?;
             drop(guard);
-            Ok(7u8)
+            Ok(crate::Reply::ok(7u8))
         }
     })?;
     let app = Application::default().register(descriptor(), [route])?;

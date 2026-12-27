@@ -90,7 +90,7 @@ fn refresh() -> CookieName {
 }
 
 fn endpoints() -> Result<[Endpoint; 5], ServerError> {
-    let login = Endpoint::public_json_with_context(
+    let login = Endpoint::json(
         HttpMethod::Post,
         "demo.login",
         LOGIN,
@@ -107,7 +107,7 @@ fn endpoints() -> Result<[Endpoint; 5], ServerError> {
         },
     )?
     .with_cookie_policy(CookiePolicy::default().write(session()).write(refresh()))?;
-    let account = Endpoint::public_query(
+    let account = Endpoint::query(
         HttpMethod::Get,
         "demo.account",
         SESSION,
@@ -123,7 +123,7 @@ fn endpoints() -> Result<[Endpoint; 5], ServerError> {
             .authenticate_with(session())
             .read(session()),
     )?;
-    let renew = Endpoint::public_json_with_context(
+    let renew = Endpoint::json(
         HttpMethod::Post,
         "demo.refresh",
         REFRESH,
@@ -135,9 +135,11 @@ fn endpoints() -> Result<[Endpoint; 5], ServerError> {
             .authenticate_with(refresh())
             .write(refresh()),
     )?;
-    let header =
-        Endpoint::public_get("demo.header", HEADER, |_| async { Ok("bearer") })?.require_auth();
-    let read_only = Endpoint::public_json_with_context(
+    let header = Endpoint::query(HttpMethod::Get, "demo.header", HEADER, |_| async {
+        Ok(Reply::ok("bearer"))
+    })?
+    .require_auth();
+    let read_only = Endpoint::json(
         HttpMethod::Post,
         "demo.read_only",
         "/api/v1/read_only",

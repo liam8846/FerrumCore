@@ -43,10 +43,11 @@ impl Identifiers {
             .duration_since(UNIX_EPOCH)
             .map_err(|_| IdError)?;
         let millis = u64::try_from(now.as_millis()).map_err(|_| IdError)?;
-        let mut request = [0u8; 10];
-        let mut trace = [0u8; 16];
-        getrandom::fill(&mut request).map_err(|_| IdError)?;
-        getrandom::fill(&mut trace).map_err(|_| IdError)?;
+        let mut entropy = [0u8; 26];
+        getrandom::fill(&mut entropy).map_err(|_| IdError)?;
+        let (req_slice, trace_slice) = entropy.split_at(10);
+        let request: [u8; 10] = req_slice.try_into().map_err(|_| IdError)?;
+        let trace: [u8; 16] = trace_slice.try_into().map_err(|_| IdError)?;
         Self::from_parts(millis, request, trace)
     }
 
@@ -69,13 +70,43 @@ impl Identifiers {
         })
     }
 
+    /// 將內部請求識別寫入呼叫端提供的堆疊緩衝區，避免額外配置字串。
+    ///
+    /// ```
+    /// # fn main() -> Result<(), ferrum_observability::IdError> {
+    /// let ids = ferrum_observability::Identifiers::from_parts(0, [1; 10], [2; 16])?;
+    /// let mut buf = [0u8; 36];
+    /// assert_eq!(ids.encode_request_id(&mut buf).len(), 36);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn encode_request_id<'a>(&self, buffer: &'a mut [u8; 36]) -> &'a str {
+        self.request.hyphenated().encode_lower(buffer)
+    }
+
+    /// 將追蹤識別寫入呼叫端提供的堆疊緩衝區，避免額外配置字串。
+    ///
+    /// ```
+    /// # fn main() -> Result<(), ferrum_observability::IdError> {
+    /// let ids = ferrum_observability::Identifiers::from_parts(0, [1; 10], [2; 16])?;
+    /// let mut buf = [0u8; 32];
+    /// assert_eq!(ids.encode_trace_id(&mut buf), "02020202020242028202020202020202");
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn encode_trace_id<'a>(&self, buffer: &'a mut [u8; 32]) -> &'a str {
+        self.trace.simple().encode_lower(buffer)
+    }
+
     /// 內部請求識別，採有連字號的 UUID。
     pub fn request_id(&self) -> String {
-        self.request.hyphenated().to_string()
+        let mut buffer = [0u8; 36];
+        self.encode_request_id(&mut buffer).to_owned()
     }
 
     /// 可提供給用戶端的非零追蹤識別，固定為 32 個小寫十六進位字元。
     pub fn trace_id(&self) -> String {
-        self.trace.simple().to_string()
+        let mut buffer = [0u8; 32];
+        self.encode_trace_id(&mut buffer).to_owned()
     }
 }

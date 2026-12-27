@@ -14,7 +14,7 @@ use tokio::{
     sync::Semaphore,
     time::{Instant, timeout_at},
 };
-use tower::{ServiceExt, limit::ConcurrencyLimit};
+use tower::ServiceExt;
 
 use crate::ClientInfo;
 use crate::context::QueryParams;
@@ -24,7 +24,7 @@ use crate::integration::{Observer, Timing};
 use crate::policy::{
     OriginPolicy, apply_cors_headers, check_origin, resolve_client, valid_host, vary,
 };
-use crate::problem::{Language, finalize};
+use crate::problem::finalize;
 use crate::routes::Routes;
 
 mod limit;
@@ -137,7 +137,7 @@ impl Gate {
             .observer
             .as_ref()
             .map(|observer| Timing::new(observer, start));
-        let language = Language::preferred(request.headers());
+        let accept_language = request.headers().get(header::ACCEPT_LANGUAGE).cloned();
         let mut body_pending = !request.body().is_end_stream();
         let preflight = request.method() == Method::OPTIONS;
         let (outcome, https, cors) = match self
@@ -149,7 +149,13 @@ impl Gate {
         };
         let (name, response) = outcome;
         let close = body_pending && response.extensions().get::<BodyConsumed>().is_none();
-        let mut response = finalize(response, ids, language, self.namespace, https);
+        let mut response = finalize(
+            response,
+            ids,
+            accept_language.as_ref(),
+            self.namespace,
+            https,
+        );
         let headers = response.headers_mut();
         vary(headers, "Origin");
         if preflight {
@@ -339,27 +345,37 @@ impl Gate {
             return Ok(rejection(status));
         }
         let deadline = ctx.deadline;
-        let mutation = crate::context::Mutation::default();
-        request.extensions_mut().insert(Admission {
-            mutation: mutation.clone(),
-            ids: ctx.ids,
-            client: ctx.client,
-            query: ctx.query,
-            drain_until: drain_until(start, deadline),
-            deadline,
-            origin: ctx.origin,
-            allow_credentials: ctx.allow_credentials,
-        });
         let queue_deadline = queue_until(start, deadline);
-        let service =
-            ConcurrencyLimit::with_semaphore(routes.router.clone(), Arc::clone(&self.running));
-        let work = execute_service(service, request, queue_deadline, deadline);
+        let probe_request = is_probe(request.uri().path());
+        let mutation = if probe_request {
+            None
+        } else {
+            let mutation = crate::context::Mutation::default();
+            request.extensions_mut().insert(Admission {
+                mutation: mutation.clone(),
+                ids: ctx.ids,
+                client: ctx.client,
+                query: ctx.query,
+                drain_until: drain_until(start, deadline),
+                deadline,
+                origin: ctx.origin,
+                allow_credentials: ctx.allow_credentials,
+            });
+            Some(mutation)
+        };
+        let work = execute_service(
+            routes.router.clone(),
+            Arc::clone(&self.running),
+            request,
+            queue_deadline,
+            deadline,
+        );
         let outcome = tokio::select! {
             biased;
             ()=lease.cancelled()=>Err(StatusCode::SERVICE_UNAVAILABLE),
             result=work=>result,
         };
-        match (outcome, mutation.pending()) {
+        match (outcome, mutation.as_ref().and_then(|m| m.pending())) {
             (Err(_), Some(code)) => {
                 Ok(crate::ApiError::new(StatusCode::SERVICE_UNAVAILABLE, code).into_response())
             }
@@ -382,14 +398,7 @@ impl Gate {
                 lease.published_at(),
             )?;
         }
-        if path.starts_with("/api/")
-            && !routes
-                .health
-                .read()
-                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-                .snapshot(std::time::Instant::now())
-                .ready()
-        {
+        if path.starts_with("/api/") && !routes.health.is_ready() {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
         Ok(())
@@ -408,13 +417,14 @@ fn request_origin(
     let headers = request.headers();
     let client = resolve_client(peer_ip, headers, settings.trusted_proxies());
     let https = client.is_https();
-    let host =
+    let (host, port) =
         valid_host(request, settings.allowed_hosts()).ok_or((StatusCode::BAD_REQUEST, https))?;
     let preflight = request.method() == Method::OPTIONS
         && headers.contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
     let origin = check_origin(
         headers,
-        &host,
+        host,
+        port,
         &client,
         settings.allowed_origins(),
         preflight,
@@ -477,22 +487,20 @@ fn content_length(headers: &axum::http::HeaderMap) -> Result<Option<u64>, Status
 }
 
 async fn execute_service(
-    service: ConcurrencyLimit<axum::Router>,
+    router: axum::Router,
+    running: Arc<Semaphore>,
     request: Request<Body>,
     queue_deadline: Instant,
     deadline: Instant,
 ) -> Result<Response, StatusCode> {
-    let Ok(ready) = timeout_at(
-        queue_deadline,
-        ServiceExt::<Request<Body>>::ready_oneshot(service),
-    )
-    .await
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let now = Instant::now();
-    if now >= queue_deadline {
+    let _permit = timeout_at(queue_deadline, running.acquire_owned())
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if Instant::now() >= queue_deadline {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-    let work = ready.oneshot(request);
+    let work = router.oneshot(request);
     tokio::pin!(work);
     let guarded = std::future::poll_fn(|cx| {
         if Instant::now() >= deadline {

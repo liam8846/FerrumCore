@@ -107,7 +107,7 @@ async fn authenticator_fn_and_reply_headers_work_end_to_end() -> Result<(), crat
             _ => Err(ApiError::unauthorized()),
         }
     });
-    let create_op = Endpoint::public_json_with_context(
+    let create_op = Endpoint::json(
         HttpMethod::Post,
         "demo.create_item",
         "/api/v1/items",
@@ -159,7 +159,7 @@ async fn authenticator_fn_and_reply_headers_work_end_to_end() -> Result<(), crat
 #[test]
 fn protected_endpoints_fail_closed_when_authenticator_is_missing() -> Result<(), crate::ServerError>
 {
-    let read_op = Endpoint::public_query(
+    let read_op = Endpoint::query(
         HttpMethod::Get,
         "demo.orders",
         "/api/v1/orders",
@@ -176,9 +176,14 @@ fn protected_endpoints_fail_closed_when_authenticator_is_missing() -> Result<(),
     assert!(check(&app, &settings(ENABLED)).is_err());
     assert!(check(&app, &settings("")).is_err());
     assert!(
-        Endpoint::public_json("demo.a", "/api/v1/a", |v: u8| Ok(v))?
-            .require_scope("Bad")
-            .is_err()
+        Endpoint::json(
+            HttpMethod::Post,
+            "demo.a",
+            "/api/v1/a",
+            |_, v: u8| async move { Ok(Reply::ok(v)) }
+        )?
+        .require_scope("Bad")
+        .is_err()
     );
     assert!(
         application()
@@ -191,7 +196,7 @@ fn protected_endpoints_fail_closed_when_authenticator_is_missing() -> Result<(),
 
 #[tokio::test]
 async fn authenticator_enforces_401_403_and_injects_principal() -> Result<(), crate::ServerError> {
-    let read_op = Endpoint::public_query(
+    let read_op = Endpoint::query(
         HttpMethod::Get,
         "demo.orders",
         "/api/v1/orders",
@@ -204,7 +209,7 @@ async fn authenticator_enforces_401_403_and_injects_principal() -> Result<(), cr
         },
     )?
     .require_scope("orders.read")?;
-    let write_op = Endpoint::public_json_with_context(
+    let write_op = Endpoint::json(
         HttpMethod::Post,
         "demo.write_orders",
         "/api/v1/orders",

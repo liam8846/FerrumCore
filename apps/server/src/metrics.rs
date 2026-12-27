@@ -16,59 +16,33 @@ pub(super) struct Report {
     auth: Arc<ferrum_module_auth::SessionStats>,
 }
 
+macro_rules! sample_list {
+    ($($name:literal, $help:literal => $val:expr),* $(,)?) => {
+        [$(($name, $help, $val)),*]
+    };
+}
+
 impl Report {
     fn samples(&self) -> impl Iterator<Item = Sample> {
-        let limits = &self.limits;
-        let http = [
-            (
-                "ferrum_http_rate_limit_sources",
-                "保留的來源桶數",
-                limits.sources() as u64,
-            ),
-            (
-                "ferrum_http_rate_limit_per_ip_total",
-                "單一來源超額拒絕次數",
-                limits.per_ip() as u64,
-            ),
-            (
-                "ferrum_http_rate_limit_global_total",
-                "全域超額拒絕次數",
-                limits.global() as u64,
-            ),
-            (
-                "ferrum_http_rate_limit_preflight_total",
-                "預檢超額拒絕次數",
-                limits.preflight() as u64,
-            ),
-            (
-                "ferrum_http_rate_limit_capacity_total",
-                "來源桶容量不足次數",
-                limits.capacity() as u64,
-            ),
-            (
-                "ferrum_http_proxy_fallback_total",
-                "代理來源退回對端次數",
-                limits.proxy_fallback() as u64,
-            ),
-        ]
+        let l = &self.limits;
+        let http = sample_list!(
+            "ferrum_http_rate_limit_sources", "保留的來源桶數" => l.sources() as u64,
+            "ferrum_http_rate_limit_per_ip_total", "單一來源超額拒絕次數" => l.per_ip() as u64,
+            "ferrum_http_rate_limit_global_total", "全域超額拒絕次數" => l.global() as u64,
+            "ferrum_http_rate_limit_preflight_total", "預檢超額拒絕次數" => l.preflight() as u64,
+            "ferrum_http_rate_limit_capacity_total", "來源桶容量不足次數" => l.capacity() as u64,
+            "ferrum_http_proxy_fallback_total", "代理來源退回對端次數" => l.proxy_fallback() as u64,
+        )
         .into_iter();
         #[cfg(feature = "redis")]
         let http = http.chain(
-            Some(limits.redis_counts().unwrap_or_default())
+            Some(l.redis_counts().unwrap_or_default())
                 .into_iter()
-                .flat_map(|(connections, failures)| {
-                    [
-                        (
-                            "ferrum_redis_connections_total",
-                            "Redis 驗證成功的連線總次數",
-                            connections,
-                        ),
-                        (
-                            "ferrum_redis_unknown_total",
-                            "Redis 命令結果未明總次數",
-                            failures,
-                        ),
-                    ]
+                .flat_map(|(c, f)| {
+                    sample_list!(
+                        "ferrum_redis_connections_total", "Redis 驗證成功的連線總次數" => c,
+                        "ferrum_redis_unknown_total", "Redis 命令結果未明總次數" => f,
+                    )
                 }),
         );
         #[cfg(feature = "auth")]
@@ -81,105 +55,33 @@ impl Report {
     #[cfg(feature = "auth")]
     fn login_samples(&self) -> [Sample; 4] {
         let login = self.auth.login();
-        [
-            (
-                "ferrum_auth_login_sources",
-                "登入來源桶數",
-                login.map_or(0, |s| s.sources() as u64),
-            ),
-            (
-                "ferrum_auth_login_per_ip_total",
-                "登入來源超額拒絕次數",
-                login.map_or(0, |s| s.per_ip() as u64),
-            ),
-            (
-                "ferrum_auth_login_capacity_total",
-                "登入來源桶容量不足次數",
-                login.map_or(0, |s| s.capacity() as u64),
-            ),
-            (
-                "ferrum_auth_verification_busy_total",
-                "密碼驗證容量不足次數",
-                self.auth.verification_busy(),
-            ),
-        ]
+        sample_list!(
+            "ferrum_auth_login_sources", "登入來源桶數" => login.map_or(0, |s| s.sources() as u64),
+            "ferrum_auth_login_per_ip_total", "登入來源超額拒絕次數" => login.map_or(0, |s| s.per_ip() as u64),
+            "ferrum_auth_login_capacity_total", "登入來源桶容量不足次數" => login.map_or(0, |s| s.capacity() as u64),
+            "ferrum_auth_verification_busy_total", "密碼驗證容量不足次數" => self.auth.verification_busy(),
+        )
     }
 
     #[cfg(feature = "auth")]
     fn cleanup_samples(&self) -> [Sample; 14] {
-        let cleanup = self.auth.cleanup();
-        [
-            (
-                "ferrum_auth_cleanup_runs_total",
-                "開始的清理批次數",
-                cleanup.runs(),
-            ),
-            (
-                "ferrum_auth_cleanup_failures_total",
-                "停止排程的清理失敗次數",
-                cleanup.failures(),
-            ),
-            (
-                "ferrum_auth_cleanup_contended_total",
-                "其他副本清理中而略過的批次數",
-                cleanup.contended(),
-            ),
-            (
-                "ferrum_auth_cleanup_deferred_total",
-                "延後清理次數",
-                cleanup.deferred(),
-            ),
-            (
-                "ferrum_auth_cleanup_deleted_total",
-                "已刪除的工作階段及操作紀錄數",
-                cleanup.deleted(),
-            ),
-            (
-                "ferrum_auth_cleanup_last_success_timestamp_seconds",
-                "最近成功清理的 Unix 秒數",
-                cleanup.last_success(),
-            ),
-            (
-                "ferrum_auth_cleanup_backoff_seconds",
-                "目前清理退避秒數",
-                cleanup.backoff(),
-            ),
-            (
-                "ferrum_auth_cleanup_oldest_overdue_seconds",
-                "最近成功觀測的最舊積壓超期秒數",
-                cleanup.oldest_overdue_seconds(),
-            ),
-            (
-                "ferrum_auth_cleanup_sample_timestamp_seconds",
-                "此副本最近成功觀測積壓的 Unix 秒數，跨副本取最新樣本",
-                cleanup.sampled_at(),
-            ),
-            (
-                "ferrum_auth_cleanup_sample_failures_total",
-                "此副本積壓觀測失敗次數",
-                cleanup.sample_failures(),
-            ),
-            (
-                "ferrum_auth_cleanup_full_streak_batches",
-                "連續達批次上限的成功清理次數",
-                cleanup.full_streak(),
-            ),
-            (
-                "ferrum_auth_cleanup_duration_microseconds",
-                "最近成功清理的耗時微秒數",
-                cleanup.last_duration_micros(),
-            ),
-            (
-                "ferrum_auth_cleanup_unknown_total",
-                "清理結果未明次數",
-                cleanup.unknown(),
-            ),
-            (
-                "ferrum_auth_cleanup_configuration_total",
-                "清理權限或結構錯誤次數",
-                cleanup.configuration(),
-            ),
-        ]
+        let c = self.auth.cleanup();
+        sample_list!(
+            "ferrum_auth_cleanup_runs_total", "開始的清理批次數" => c.runs(),
+            "ferrum_auth_cleanup_failures_total", "停止排程的清理失敗次數" => c.failures(),
+            "ferrum_auth_cleanup_contended_total", "其他副本清理中而略過的批次數" => c.contended(),
+            "ferrum_auth_cleanup_deferred_total", "延後清理次數" => c.deferred(),
+            "ferrum_auth_cleanup_deleted_total", "已刪除的工作階段及操作紀錄數" => c.deleted(),
+            "ferrum_auth_cleanup_last_success_timestamp_seconds", "最近成功清理的 Unix 秒數" => c.last_success(),
+            "ferrum_auth_cleanup_backoff_seconds", "目前清理退避秒數" => c.backoff(),
+            "ferrum_auth_cleanup_oldest_overdue_seconds", "最近成功觀測的最舊積壓超期秒數" => c.oldest_overdue_seconds(),
+            "ferrum_auth_cleanup_sample_timestamp_seconds", "此副本最近成功觀測積壓的 Unix 秒數，跨副本取最新樣本" => c.sampled_at(),
+            "ferrum_auth_cleanup_sample_failures_total", "此副本積壓觀測失敗次數" => c.sample_failures(),
+            "ferrum_auth_cleanup_full_streak_batches", "連續達批次上限的成功清理次數" => c.full_streak(),
+            "ferrum_auth_cleanup_duration_microseconds", "最近成功清理的耗時微秒數" => c.last_duration_micros(),
+            "ferrum_auth_cleanup_unknown_total", "清理結果未明次數" => c.unknown(),
+            "ferrum_auth_cleanup_configuration_total", "清理權限或結構錯誤次數" => c.configuration(),
+        )
     }
 
     fn register(&self, registry: &mut Registry) -> Result<(), ServerError> {
@@ -210,6 +112,7 @@ impl Report {
     }
 
     fn render(&self) -> String {
+        use std::fmt::Write as _;
         let mut output = self.requests.render();
         for (name, help, value) in self.samples() {
             let kind = if name.ends_with("_total") {
@@ -217,9 +120,10 @@ impl Report {
             } else {
                 "gauge"
             };
-            output.push_str(&format!(
-                "# HELP {name} {help}\n# TYPE {name} {kind}\n{name} {value}\n"
-            ));
+            let _ = writeln!(
+                output,
+                "# HELP {name} {help}\n# TYPE {name} {kind}\n{name} {value}"
+            );
         }
         output
     }

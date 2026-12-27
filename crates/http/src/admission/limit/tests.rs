@@ -45,7 +45,7 @@ proptest! {
     fn reclaim_time_never_rounds_down(rate in 1u32..100_001, burst in 1u32..100_001) {
         let quota = Quota { generation: GenerationId::FIRST, rate, burst };
         let now = Instant::now();
-        let bucket = Bucket::full(now, 0);
+        let bucket = Bucket::full(now, Quota { generation: GenerationId::FIRST, rate, burst: 0 }, Duration::ZERO);
         let ready = bucket.reclaim_at(quota, Duration::ZERO);
         let full = Duration::from_secs(burst.into());
         prop_assert_eq!(bucket.balance(ready, quota), full);
@@ -61,9 +61,9 @@ proptest! {
         let old = Quota { generation: GenerationId::FIRST, rate: old_rate, burst: old_burst };
         let next = Quota { generation: old.generation.next().expect("下一世代"), rate: new_rate, burst: new_burst };
         let start = Instant::now();
-        let mut bucket = Bucket::full(start, 0);
+        let mut bucket = Bucket::full(start, Quota { generation: GenerationId::FIRST, rate: old_rate, burst: 0 }, Duration::ZERO);
         let switch = start + Duration::from_millis(before);
-        bucket.switch(switch, old, next);
+        bucket.switch(switch, old, next, Duration::ZERO);
         let expected = (before * u64::from(old_rate)).min(u64::from(old_burst) * 1000)
             + after * u64::from(new_rate);
         let end = switch + Duration::from_millis(after);

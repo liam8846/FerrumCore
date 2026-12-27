@@ -148,11 +148,7 @@ impl Service {
             connection_limit,
         };
         service.apply(settings, end).await?;
-        service
-            .health
-            .write()
-            .map_err(|_| ServerError::State)?
-            .start();
+        service.health.with_write(ferrum_health::Health::start)?;
         Ok(service)
     }
 
@@ -294,7 +290,7 @@ impl Service {
 
     pub(crate) async fn shutdown(&mut self) -> Result<(), ServerError> {
         let end = self.begin_shutdown();
-        self.health.write().map_err(|_| ServerError::State)?.drain();
+        self.health.with_write(ferrum_health::Health::drain)?;
         let stopped = timeout_at(end, self.runtime.shutdown_until(end.into_std())).await;
         #[cfg(feature = "jwt")]
         if let Some(access) = &self.authenticators.jwt {
@@ -304,7 +300,7 @@ impl Service {
         if Instant::now() >= end {
             return Err(ServerError::Shutdown);
         }
-        self.health.write().map_err(|_| ServerError::State)?.stop();
+        self.health.with_write(ferrum_health::Health::stop)?;
         Ok(())
     }
 }
