@@ -16,6 +16,7 @@ workspace = true
 
 [features]
 default = []
+redis = ["dep:ferrumcore-redis"]
 auth = ["http"]
 config = ["dep:ferrumcore-config"]
 runtime = ["dep:ferrumcore-runtime"]
@@ -31,6 +32,7 @@ prometheus = ["metrics", "ferrumcore-metrics/prometheus"]
 openapi = ["http", "dep:ferrumcore-openapi"]
 
 [dependencies]
+ferrumcore-redis = { workspace = true, optional = true, features = ["driver"] }
 ferrumcore-error.workspace = true
 ferrumcore-kernel.workspace = true
 ferrumcore-config = { workspace = true, optional = true }

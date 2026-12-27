@@ -13,6 +13,7 @@ const FRAMEWORK: &[&str] = &[
     "runtime",
     "observability",
     "health",
+    "redis",
     "http",
 ];
 const STANDARD: &[&str] = &["db", "db-postgres", "migration", "metrics", "openapi"];
@@ -86,9 +87,11 @@ pub(super) fn snapshot(
     fs::write(framework.join("Cargo.toml"), workspace)?;
     for name in components {
         let path = Path::new("crates").join(name);
-        copy_file(root, &framework, path.join("Cargo.toml"))?;
-        if matches!(name, "http" | "config") {
-            copy_file(root, &framework, path.join("README.md"))?;
+        for file in ["Cargo.toml", "README.md", "LICENSE-MIT", "LICENSE-APACHE"] {
+            copy_file(root, &framework, path.join(file))?;
+        }
+        if name == "redis" {
+            copy_file(root, &framework, path.join("examples/redis_check.rs"))?;
         }
         copy_sources(
             &root.join(&path).join("src"),

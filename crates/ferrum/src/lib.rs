@@ -29,6 +29,8 @@ pub use ferrum_migration as migration;
 pub use ferrum_observability as observability;
 #[cfg(feature = "openapi")]
 pub use ferrum_openapi as openapi;
+#[cfg(feature = "redis")]
+pub use ferrum_redis as redis;
 #[cfg(feature = "runtime")]
 pub use ferrum_runtime as runtime;
 #[cfg(feature = "validation")]

@@ -71,6 +71,7 @@ fn standalone_commands_match_the_verified_steps() {
         ("coverage", COVERAGE),
         ("audit", AUDIT),
         ("templates", TEMPLATES),
+        ("redis", REDIS),
         ("caddy", CADDY),
         ("auth-e2e", AUTH_E2E),
         ("auth-benchmark", AUTH_BENCHMARK),
@@ -117,6 +118,7 @@ fn verification_never_rewrites_sources() {
             .chain(POSTGRES_LOCAL)
             .chain(POSTGRES_LINUX)
             .chain(AUTH_LINUX)
+            .chain(REDIS)
             .chain(CADDY)
             .chain(AUTH_E2E)
             .chain(AUTH_BENCHMARK)

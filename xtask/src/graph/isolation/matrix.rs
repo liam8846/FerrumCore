@@ -2,7 +2,7 @@ use super::*;
 use serde_json::Value;
 use std::process::Command;
 
-const SAFETY: &[&str] = &["http", "auth", "openapi", "postgres"];
+const SAFETY: &[&str] = &["redis", "http", "auth", "openapi", "postgres"];
 type Choice = (&'static str, &'static [Dependencies]);
 
 fn singles(cases: &[Case]) -> Vec<Choice> {
@@ -120,6 +120,7 @@ pub(super) fn inventory(root: &Path) -> io::Result<()> {
         ("ferrumcore-metrics", METRIC_CASES),
         ("ferrumcore-server", APPLICATION),
         ("ferrumcore-runtime", LIFECYCLE),
+        ("ferrumcore-redis", REDIS_CASES),
     ] {
         verify_names(&metadata, name, cases)?;
     }
@@ -146,6 +147,7 @@ pub(super) fn platforms(root: &Path) -> io::Result<usize> {
         for (package, features, controlled) in [
             ("ferrumcore-runtime", "", false),
             ("ferrumcore-runtime", "controlled-files", true),
+            ("ferrumcore", "redis", true),
         ] {
             let graph = tree(root, "Cargo.toml", Some(package), Some(features), target)?;
             let parsed = validate(&graph, false)?;

@@ -21,6 +21,7 @@ fn preview_contains_only_portable_inputs_and_refuses_to_replace_files() -> io::R
     assert!(output.join("config/default.toml").is_file());
     assert!(output.join("modules/example/README.md").is_file());
     assert!(output.join("Cargo.lock").is_file());
+    assert_portable_packages(&root, &output)?;
     assert_cookie_defaults(&output)?;
     assert!(!output.join("deploy").exists());
     assert!(!output.join("target").exists());
@@ -81,6 +82,7 @@ fn standard_contains_only_the_necessary_migration_and_offline_inputs() -> io::Re
     ] {
         assert!(output.join(name).is_file(), "{name}");
     }
+    assert_portable_packages(&root, &output)?;
     assert_cookie_defaults(&output)?;
     assert_deployment_files(&root, &output)?;
     assert_auth_files(&root, &output)?;
@@ -124,6 +126,23 @@ fn existing_destinations_and_source_directories_are_protected() -> io::Result<()
     assert!(export(&root, "invalid", &root).is_err());
     assert!(export(&root, "minimal", &root).is_err());
     assert!(new_directory(&root, &root.join("templates/minimal/output")).is_err());
+    Ok(())
+}
+
+fn assert_portable_packages(root: &Path, output: &Path) -> io::Result<()> {
+    for directory in fs::read_dir(output.join("framework/crates"))? {
+        let path = directory?.path();
+        let relative = path
+            .strip_prefix(output.join("framework"))
+            .map_err(io::Error::other)?;
+        for name in ["Cargo.toml", "README.md", "LICENSE-MIT", "LICENSE-APACHE"] {
+            assert_eq!(
+                fs::read(root.join(relative).join(name))?,
+                fs::read(path.join(name))?,
+                "{relative:?} {name}"
+            );
+        }
+    }
     Ok(())
 }
 

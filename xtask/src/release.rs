@@ -24,6 +24,7 @@ const INDEPENDENT: &[&str] = &[
     "ferrumcore-migration",
     "ferrumcore-observability",
     "ferrumcore-openapi",
+    "ferrumcore-redis",
     "ferrumcore-validation",
 ];
 const PRIVATE: &[&str] = &[

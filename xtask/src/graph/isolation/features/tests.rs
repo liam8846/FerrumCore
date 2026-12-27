@@ -3,8 +3,19 @@ use proptest::prelude::*;
 
 #[test]
 fn unchanged_packages_cannot_mask_a_removed_or_expanded_driver_feature() -> io::Result<()> {
-    for (name, version, features) in [("rustix", "1.1.7", "std,alloc,fs")] {
-        let license = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT";
+    for (name, version, features) in [
+        (
+            "redis",
+            "1.8.5",
+            "acl,aio,bytes,tls-rustls,tokio-comp,tokio-rustls-comp",
+        ),
+        ("rustix", "1.1.7", "std,alloc,fs"),
+    ] {
+        let license = if name == "rustix" {
+            "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
+        } else {
+            "MIT"
+        };
         let input = format!("{name} v{version}|{license}|");
         for (features, valid) in [
             (features.to_owned(), true),

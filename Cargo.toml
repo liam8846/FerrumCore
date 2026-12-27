@@ -9,6 +9,7 @@ members = [
     "crates/health",
     "crates/observability",
     "crates/http",
+    "crates/redis",
     "crates/db",
     "crates/migration",
     "crates/db-postgres",
@@ -40,7 +41,10 @@ ferrumcore-runtime = { path = "crates/runtime", version = "0.1.0" }
 ferrumcore-health = { path = "crates/health", version = "0.1.0" }
 ferrumcore-http = { path = "crates/http", version = "0.1.0" }
 ferrumcore-observability = { path = "crates/observability", version = "0.1.0" }
+ferrumcore-redis = { path = "crates/redis", version = "0.1.0" }
+redis = { version = "=1.8.5", default-features = false, features = ["tokio-rustls-comp", "acl"] }
 rustix = { version = "=1.1.7", default-features = false, features = ["std", "fs"] }
+rustls = { version = "0.23.49", default-features = false, features = ["std", "ring", "tls12"] }
 ferrumcore-db = { path = "crates/db", version = "0.1.0" }
 ferrumcore-db-postgres = { path = "crates/db-postgres", version = "0.1.0" }
 ferrumcore-migration = { path = "crates/migration", version = "0.1.0" }

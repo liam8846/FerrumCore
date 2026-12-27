@@ -125,15 +125,14 @@ fn validate(graph: &str, fixture: bool) -> io::Result<Graph<'_>> {
 
 fn approved(name: &str, version: &str, license: &str, fixture: bool) -> bool {
     match name {
-        "rustix" if fixture && version == "1.1.6" => {
-            return license == "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT";
-        }
         "rustix" | "linux-raw-sys" => {
             return matches!(
                 (name, version),
                 ("rustix", "1.1.7") | ("linux-raw-sys", "0.12.1")
             ) && license == "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT";
         }
+        "xxhash-rust" => return (version, license) == ("0.8.21", "BSL-1.0"),
+        "arcstr" => return (version, license) == ("1.2.0", "Apache-2.0 OR MIT OR Zlib"),
         "notify" => return (version, license) == ("8.2.2", "CC0-1.0"),
         "webpki-roots" => return (version, license) == ("1.0.12", "CDLA-Permissive-2.0"),
         "webpki-root-certs" => {

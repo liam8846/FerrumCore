@@ -29,6 +29,8 @@ const SCHEMA: Dependencies = &["ferrumcore-openapi", "utoipa"];
 const METRICS: Dependencies = &["ferrumcore-metrics", "metrics"];
 const PROMETHEUS: Dependencies = &["metrics-exporter-prometheus"];
 const EXAMPLE: Dependencies = &["ferrumcore-module-example"];
+const REDIS_BASE: Dependencies = &["ferrumcore-redis"];
+const REDIS: Dependencies = &["redis", "tokio-rustls", "xxhash-rust", "arcstr"];
 const FILES: Dependencies = &["rustix", "linux-raw-sys"];
 const EXCLUDED: Dependencies = &[
     "fred",
@@ -42,6 +44,7 @@ const EXCLUDED: Dependencies = &[
 const FACADE: &[Case] = &[
     (None, &[]),
     (Some(""), &[]),
+    (Some("redis"), &[REDIS]),
     (Some("config"), &[CONFIG, VALIDATION]),
     (Some("runtime"), &[RUNTIME]),
     (Some("validation"), &[VALIDATION]),
@@ -134,6 +137,11 @@ const METRIC_CASES: &[Case] = &[
     (Some(""), &[METRICS]),
     (Some("prometheus"), &[METRICS, PROMETHEUS]),
 ];
+const REDIS_CASES: &[Case] = &[
+    (None, &[REDIS_BASE]),
+    (Some(""), &[REDIS_BASE]),
+    (Some("driver"), &[REDIS]),
+];
 const LIFECYCLE: &[Case] = &[
     (None, &[RUNTIME]),
     (Some(""), &[RUNTIME]),
@@ -146,6 +154,7 @@ pub(super) fn check(root: &Path) -> io::Result<bool> {
     let mut failed = 0;
     for (manifest, name, cases) in [
         ("Cargo.toml", "ferrumcore", FACADE),
+        ("Cargo.toml", "ferrumcore-redis", REDIS_CASES),
         ("Cargo.toml", "ferrumcore-runtime", LIFECYCLE),
         ("Cargo.toml", "ferrumcore-module-example", EXAMPLE_CASES),
         ("Cargo.toml", "ferrumcore-metrics", METRIC_CASES),
@@ -267,6 +276,8 @@ fn mismatches(packages: &BTreeSet<&str>, expected: &[Dependencies]) -> Vec<&'sta
         METRICS,
         PROMETHEUS,
         EXAMPLE,
+        REDIS_BASE,
+        REDIS,
         EXCLUDED,
         CONFIG,
         VALIDATION,
@@ -277,8 +288,12 @@ fn mismatches(packages: &BTreeSet<&str>, expected: &[Dependencies]) -> Vec<&'sta
     .into_iter()
     .flat_map(|group| {
         let required = expected.contains(&group)
+            || (group == REDIS_BASE && expected.contains(&REDIS))
             || (expected.contains(&HTTP) && FOUNDATION.contains(&group))
-            || (group == RUNTIME && expected.contains(&POSTGRES));
+            || (group == RUNTIME
+                && [POSTGRES, REDIS]
+                    .iter()
+                    .any(|driver| expected.contains(driver)));
         group
             .iter()
             .copied()

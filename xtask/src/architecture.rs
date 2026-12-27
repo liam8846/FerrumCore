@@ -85,6 +85,7 @@ pub(super) fn check(root: &Path) -> io::Result<bool> {
         (EXAMPLE, &[ERROR, KERNEL, VALIDATION][..]),
         (OBSERVABILITY, OBSERVABILITY_DEPS),
         (HTTP, HTTP_DEPS),
+        ("ferrumcore-redis", &[ERROR, "thiserror"][..]),
         (DB, &[ERROR, "thiserror"][..]),
         (MIGRATION, &[ERROR, KERNEL, "thiserror", "sha2"][..]),
         (

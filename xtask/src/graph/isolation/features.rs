@@ -26,8 +26,9 @@ pub(super) fn differences(
     let mut invalid = Vec::new();
     let has = |group| expected.contains(&group);
     let http = has(HTTP);
-    let files = http || has(POSTGRES) || has(FILES);
-    let tls = has(POSTGRES);
+    let redis = has(REDIS);
+    let files = http || redis || has(POSTGRES) || has(FILES);
+    let tls = redis || has(POSTGRES);
     if !graph.names.contains(root) || active(graph, root, "default") != selected.is_none() {
         invalid.push(format!("{root} 根套件或預設功能不符"));
     }
@@ -43,6 +44,7 @@ pub(super) fn differences(
     for (package, feature, required) in [
         ("hyper", "http1", http),
         ("hyper", "server", http),
+        ("ferrumcore-redis", "driver", redis),
         ("ferrumcore-runtime", "controlled-files", files),
         ("rustix", "fs", files),
         ("rustls", "ring", tls),
@@ -86,14 +88,29 @@ pub(super) fn differences(
 }
 
 fn check_drivers(graph: &Graph<'_>, invalid: &mut Vec<String>) {
-    if graph
-        .versions
-        .iter()
-        .any(|(name, version)| *name == "hyper" && *version != "1.13.1")
-    {
-        invalid.push("hyper 版本須為 1.13.1".to_owned());
+    for (name, version) in [("hyper", "1.13.1"), ("redis", "1.8.5")] {
+        if graph
+            .versions
+            .iter()
+            .any(|(package, actual)| *package == name && *actual != version)
+        {
+            invalid.push(format!("{name} 版本須為 {version}"));
+        }
     }
-    let guarded: &[(&str, &[&str])] = &[("rustix", &["alloc", "fs", "std"])];
+    let guarded: &[(&str, &[&str])] = &[
+        ("rustix", &["alloc", "fs", "std"]),
+        (
+            "redis",
+            &[
+                "acl",
+                "aio",
+                "bytes",
+                "tls-rustls",
+                "tokio-comp",
+                "tokio-rustls-comp",
+            ],
+        ),
+    ];
     for &(name, features) in guarded {
         if graph.names.contains(name) && !exact(graph, name, features) {
             invalid.push(format!("{name} 驅動功能不符"));

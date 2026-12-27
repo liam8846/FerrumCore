@@ -48,7 +48,7 @@ fn workspace_must_keep_the_release_lock_and_synchronized_core() -> io::Result<()
             "repository":REPOSITORY,"license":"MIT OR Apache-2.0","dependencies":[]})
         })
         .collect();
-    assert_eq!(candidates(&members)?.len(), 14);
+    assert_eq!(candidates(&members)?.len(), 15);
     let first = members.first_mut().expect("應有核心成員");
     *first.get_mut("version").expect("已有版本") = json!("0.2.0");
     assert!(candidates(&members).is_err());
