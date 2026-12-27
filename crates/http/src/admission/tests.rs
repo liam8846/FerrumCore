@@ -4,6 +4,19 @@ use serde_json::json;
 use super::*;
 use crate::fixtures::{ENABLED, ids, json, local, post, probe, start};
 
+mod deadlines;
+
+proptest::proptest! {
+    #[test]
+    fn distributed_limits_and_service_queue_consume_one_budget(ms in 0u64..30000) {
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(ms);
+        let until = queue_until(start, deadline);
+        proptest::prop_assert_eq!(until - start, Duration::from_millis(ms.min(100)));
+        proptest::prop_assert_eq!(queue_until(start, until), until);
+    }
+}
+
 #[tokio::test]
 async fn missing_duplicate_or_external_hosts_never_reach_handlers() {
     let service = start("").await;

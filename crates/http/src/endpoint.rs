@@ -1,3 +1,5 @@
+mod dispatch;
+use dispatch::{run_json_context, run_query_context};
 use std::any::TypeId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -198,17 +200,7 @@ impl Endpoint {
         let action = move |meta: Option<Extension<RequestMeta>>,
                            value: Result<Json<I>, JsonRejection>| {
             let handler = handler.clone();
-            async move {
-                let (limit, default_status) = meta_limits(meta.as_ref());
-                let input = match extract_json(value) {
-                    Ok(input) => input,
-                    Err(response) => return response,
-                };
-                consumed(match handler(input).await {
-                    Ok(output) => encode_value(output, default_status, limit),
-                    Err(error) => error.into_response(),
-                })
-            }
+            async move { dispatch::legacy_json(meta, value, handler).await }
         };
         let router = write_method_router(method, action)?;
         Ok(Self::new_entry(
@@ -385,25 +377,13 @@ impl Endpoint {
                 move |meta: Option<Extension<RequestMeta>>,
                       Path(params): Path<BTreeMap<String, String>>| {
                     let handler = handler.clone();
-                    async move {
-                        let (limit, default_status) = meta_limits(meta.as_ref());
-                        match handler(PathParams(params)).await {
-                            Ok(output) => encode_value(output, default_status, limit),
-                            Err(error) => error.into_response(),
-                        }
-                    }
+                    async move { dispatch::legacy_query(meta, PathParams(params), handler).await }
                 };
             read_method_router(method, action)?
         } else {
             let action = move |meta: Option<Extension<RequestMeta>>| {
                 let handler = handler.clone();
-                async move {
-                    let (limit, default_status) = meta_limits(meta.as_ref());
-                    match handler(PathParams::default()).await {
-                        Ok(output) => encode_value(output, default_status, limit),
-                        Err(error) => error.into_response(),
-                    }
-                }
+                async move { dispatch::legacy_query(meta, PathParams::default(), handler).await }
             };
             read_method_router(method, action)?
         };
@@ -583,70 +563,6 @@ fn validate_json_route(
         return Err(ServerError::InvalidRoute);
     }
     Ok(())
-}
-
-fn meta_limits(meta: Option<&Extension<RequestMeta>>) -> (usize, SuccessStatus) {
-    match meta {
-        Some(Extension(meta)) => (meta.response_limit, meta.default_status),
-        None => (DEFAULT_RESPONSE_LIMIT, SuccessStatus::Ok),
-    }
-}
-
-fn extract_json<I>(value: Result<Json<I>, JsonRejection>) -> Result<I, Response> {
-    match value {
-        Ok(Json(input)) => Ok(input),
-        Err(rejection @ (JsonRejection::JsonDataError(_) | JsonRejection::JsonSyntaxError(_))) => {
-            Err(consumed(rejection.status().into_response()))
-        }
-        Err(rejection) => Err(rejection.status().into_response()),
-    }
-}
-
-async fn run_json_context<I, O, F, Fut>(
-    meta: Option<Extension<RequestMeta>>,
-    params: PathParams,
-    value: Result<Json<I>, JsonRejection>,
-    handler: F,
-) -> Response
-where
-    F: Fn(RequestContext, I) -> Fut,
-    Fut: Future<Output = Result<Reply<O>, ApiError>>,
-    O: Serialize,
-{
-    let Some(Extension(meta)) = meta else {
-        return consumed(StatusCode::INTERNAL_SERVER_ERROR.into_response());
-    };
-    let limit = meta.response_limit;
-    let input = match extract_json(value) {
-        Ok(input) => input,
-        Err(response) => return response,
-    };
-    let ctx = meta.into_context(params);
-    consumed(match handler(ctx, input).await {
-        Ok(reply) => encode_reply(reply, limit),
-        Err(error) => error.into_response(),
-    })
-}
-
-async fn run_query_context<O, F, Fut>(
-    meta: Option<Extension<RequestMeta>>,
-    params: PathParams,
-    handler: F,
-) -> Response
-where
-    F: Fn(RequestContext) -> Fut,
-    Fut: Future<Output = Result<Reply<O>, ApiError>>,
-    O: Serialize,
-{
-    let Some(Extension(meta)) = meta else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let limit = meta.response_limit;
-    let ctx = meta.into_context(params);
-    match handler(ctx).await {
-        Ok(reply) => encode_reply(reply, limit),
-        Err(error) => error.into_response(),
-    }
 }
 
 fn write_method_router<H, T>(method: HttpMethod, handler: H) -> Result<MethodRouter, ServerError>

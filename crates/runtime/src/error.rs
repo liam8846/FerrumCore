@@ -57,6 +57,9 @@ pub enum RuntimeError {
     /// 世代控制資料無法安全取得。
     #[error("無法確認目前執行狀態")]
     InvalidState,
+    /// 阻塞工作已交付但完成狀態未明。不可未查證就重播。
+    #[error("阻塞工作結果尚未確認")]
+    ResultUnknown,
     /// 指定階段已超時，保留仍需清理的資源。
     #[error("生命週期階段 {0:?} 超過期限，受影響模組 {1:?}")]
     Timeout(Phase, Option<ModuleId>),
@@ -95,6 +98,13 @@ impl FerrumError for RuntimeError {
             Self::PendingCleanup => (error_code!("runtime.pending_cleanup"), Unavailable),
             Self::Closed => (error_code!("runtime.closed"), Unavailable),
             Self::InvalidState => (error_code!("runtime.invalid_state"), Internal),
+            Self::ResultUnknown => {
+                return ErrorMetadata::new(
+                    error_code!("runtime.result_unknown"),
+                    ResultUnknown,
+                    Retry::VerifyFirst,
+                );
+            }
             Self::Timeout(..) => (error_code!("runtime.timeout"), Timeout),
             Self::Operation(..) => (error_code!("runtime.operation_failed"), Internal),
             Self::Rollback(..) => (error_code!("runtime.rollback_failed"), Internal),

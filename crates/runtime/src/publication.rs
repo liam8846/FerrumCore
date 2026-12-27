@@ -108,11 +108,15 @@ impl<T> Publisher<T> {
 
     pub(crate) fn swap(
         &self,
-        next: Option<Snapshot<T>>,
+        next: Option<(Snapshot<T>, Instant)>,
     ) -> Result<Option<Arc<Snapshot<T>>>, RuntimeError> {
         let mut guard = self.0.write().map_err(|_| RuntimeError::InvalidState)?;
-        let next = next.map(|mut snapshot| {
-            snapshot.published_at = Instant::now();
+        let now = Instant::now();
+        if next.as_ref().is_some_and(|(_, end)| now >= *end) {
+            return Err(RuntimeError::Timeout(Phase::Prepare, None));
+        }
+        let next = next.map(|(mut snapshot, _)| {
+            snapshot.published_at = now;
             Arc::new(snapshot)
         });
         Ok(std::mem::replace(&mut *guard, next))
@@ -138,7 +142,7 @@ pub(crate) async fn drain_all(
             cancellation.closed().await;
         }
     };
-    if timeout_at(signal, wait_all).await.is_ok() {
+    if timeout_at(signal, wait_all).await.is_ok() && Instant::now() < deadline {
         return Ok(());
     }
     for cancellation in cancellations {
@@ -149,7 +153,9 @@ pub(crate) async fn drain_all(
             cancellation.closed().await;
         }
     };
-    timeout_at(deadline, wait_rest)
-        .await
-        .map_err(|_| RuntimeError::Timeout(Phase::Drain, None))
+    if timeout_at(deadline, wait_rest).await.is_ok() && Instant::now() < deadline {
+        Ok(())
+    } else {
+        Err(RuntimeError::Timeout(Phase::Drain, None))
+    }
 }

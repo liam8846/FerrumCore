@@ -14,7 +14,7 @@ use tokio::{
     sync::Semaphore,
     time::{Instant, timeout_at},
 };
-use tower::{ServiceExt, limit::ConcurrencyLimit, timeout::Timeout};
+use tower::{ServiceExt, limit::ConcurrencyLimit};
 
 use crate::ClientInfo;
 use crate::context::QueryParams;
@@ -281,7 +281,7 @@ impl Gate {
             origin: ctx.origin,
             allow_credentials: ctx.allow_credentials,
         });
-        let queue_deadline = deadline.min(start + Duration::from_millis(100));
+        let queue_deadline = queue_until(start, deadline);
         let service =
             ConcurrencyLimit::with_semaphore(routes.router.clone(), Arc::clone(&self.running));
         let work = execute_service(service, request, queue_deadline, deadline);
@@ -423,10 +423,18 @@ async fn execute_service(
     if now >= queue_deadline {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-    Timeout::new(ready, deadline - now)
-        .oneshot(request)
-        .await
-        .map_err(|_| StatusCode::GATEWAY_TIMEOUT)
+    let work = ready.oneshot(request);
+    tokio::pin!(work);
+    let guarded = std::future::poll_fn(|cx| {
+        if Instant::now() >= deadline {
+            return std::task::Poll::Ready(None);
+        }
+        work.as_mut().poll(cx).map(Some)
+    });
+    match timeout_at(deadline, guarded).await {
+        Ok(Some(Ok(response))) if Instant::now() < deadline => Ok(response),
+        _ => Err(StatusCode::GATEWAY_TIMEOUT),
+    }
 }
 
 async fn preflight_response(
@@ -496,6 +504,10 @@ fn allowed_cors_header(name: &str, credentials: bool) -> bool {
         .iter()
         .any(|allowed| name.eq_ignore_ascii_case(allowed))
         || (credentials && name.eq_ignore_ascii_case(CSRF_HEADER))
+}
+
+fn queue_until(start: Instant, deadline: Instant) -> Instant {
+    deadline.min(start + Duration::from_millis(100))
 }
 
 fn drain_until(start: Instant, deadline: Instant) -> Instant {

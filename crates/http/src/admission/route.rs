@@ -102,6 +102,9 @@ impl RoutePolicy {
                 &lifetime,
             )
             .await;
+        if Instant::now() >= admission.deadline {
+            return StatusCode::GATEWAY_TIMEOUT.into_response();
+        }
         let mut response = match principal {
             Ok(principal) => {
                 request.extensions_mut().insert(RequestMeta {
