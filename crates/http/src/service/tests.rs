@@ -183,3 +183,57 @@ async fn module_bundle_config_validator_and_hot_reload_update_context_safely()
     );
     service.shutdown().await
 }
+
+#[tokio::test(start_paused = true)]
+async fn parent_deadline_limits_the_grace_period_before_lease_cancellation()
+-> Result<(), ServerError> {
+    let mut service = start("runtime.drain_timeout='240ms'").await;
+    let mut lease = service.runtime.reader().acquire()?;
+    let end = service.begin_shutdown();
+    tokio::time::advance(Duration::from_millis(180)).await;
+    let now = Instant::now();
+    let release = async move {
+        lease.cancelled().await;
+        drop(lease);
+        Instant::now()
+    };
+    let (stopped, when) = timeout_at(end, async { tokio::join!(service.shutdown(), release) })
+        .await
+        .expect("期限內必須發出取消並釋放租約");
+    stopped?;
+    assert_eq!(when, now + Duration::from_millis(30));
+    assert!(Instant::now() < end);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_uses_the_remaining_prepare_budget_after_an_interrupted_drain()
+-> Result<(), ServerError> {
+    let limits = "runtime.drain_timeout='240ms'\nruntime.prepare_timeout='60ms'";
+    let mut service = start(limits).await;
+    let mut old = service.runtime.reader().acquire()?;
+    let next = settings(&format!("{limits}\n{ENABLED}"));
+    assert!(
+        timeout_at(Instant::now(), service.reload(next.clone()))
+            .await
+            .is_err()
+    );
+    let published = service.runtime.reader().acquire()?.generation();
+    assert_ne!(old.generation(), published);
+    let now = Instant::now();
+    let end = now + Duration::from_millis(60);
+    let release = async move {
+        old.cancelled().await;
+        drop(old);
+        Instant::now()
+    };
+    let (result, when) = timeout_at(end, async {
+        tokio::join!(service.reload_from(next, now), release)
+    })
+    .await
+    .expect("回收前一代時必須在這次準備期限內通知取消");
+    assert!(!result?);
+    assert_eq!(when, now + Duration::from_millis(30));
+    assert_eq!(service.runtime.reader().acquire()?.generation(), published);
+    service.shutdown().await
+}

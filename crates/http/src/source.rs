@@ -5,8 +5,9 @@ use std::time::Duration;
 use ferrum_config::{Loader, Settings, Source};
 use ferrum_error::error_code;
 use notify::{EventKind, RecursiveMode, Watcher};
-use tokio::io::AsyncReadExt;
+use secrecy::ExposeSecret;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use tokio::time::{sleep, timeout};
 
 use crate::ServerError;
@@ -16,6 +17,7 @@ use crate::service::Service;
 mod tests;
 
 pub(crate) struct Input {
+    pub(crate) jobs: ferrum_runtime::Blocking,
     pub(crate) file: PathBuf,
     pub(crate) port: Option<u16>,
     pub(crate) environment: Vec<(String, String)>,
@@ -38,14 +40,15 @@ impl Input {
             }
         }
         Ok(Self {
+            jobs: ferrum_runtime::Blocking::new(4)?,
             file: PathBuf::from("config/default.toml"),
             environment,
             port,
         })
     }
 
-    pub(crate) async fn read(&self) -> Result<Settings, ServerError> {
-        let raw = read_document(&self.file).await?;
+    pub(crate) async fn read(&self, end: Instant) -> Result<Settings, ServerError> {
+        let raw = self.read_document(end).await?;
         self.parse(&raw)
     }
 
@@ -67,29 +70,34 @@ impl Input {
         Ok(settings)
     }
 
-    async fn stable(&self) -> Result<Settings, ServerError> {
-        let first = read_document(&self.file).await?;
+    async fn stable(&self, end: Instant) -> Result<Settings, ServerError> {
+        let first = self.read_document(end).await?;
+        self.confirm_document(&first, end).await
+    }
+
+    async fn confirm_document(&self, first: &str, end: Instant) -> Result<Settings, ServerError> {
         sleep(Duration::from_millis(100)).await;
-        let second = read_document(&self.file).await?;
+        let second = self.read_document(end).await?;
         if first != second {
             return Err(ServerError::Unstable);
         }
         self.parse(&second)
     }
+
+    async fn read_document(&self, end: Instant) -> Result<String, ServerError> {
+        let path = self.file.clone();
+        self.jobs
+            .run(end.into_std(), move || read_document(&path, end.into_std()))
+            .await?
+    }
 }
 
-async fn read_document(path: &Path) -> Result<String, ServerError> {
-    let meta = tokio::fs::symlink_metadata(path).await?;
-    if !meta.is_file() || meta.len() > 65_536 {
-        return Err(ServerError::Unstable);
-    }
-    let file = tokio::fs::File::open(path).await?;
-    let mut raw = String::new();
-    file.take(65_537).read_to_string(&mut raw).await?;
-    if raw.len() > 65_536 || raw.len() as u64 != meta.len() {
-        return Err(ServerError::Unstable);
-    }
-    Ok(raw)
+fn read_document(path: &Path, end: std::time::Instant) -> Result<String, ServerError> {
+    let raw =
+        ferrum_runtime::read_controlled(path, 65_536, end).map_err(|_| ServerError::Unstable)?;
+    std::str::from_utf8(raw.expose_secret())
+        .map(str::to_owned)
+        .map_err(|_| ServerError::Unstable)
 }
 
 fn watch(file: PathBuf, notify: mpsc::Sender<()>) -> notify::Result<notify::RecommendedWatcher> {
@@ -120,9 +128,11 @@ fn watch(file: PathBuf, notify: mpsc::Sender<()>) -> notify::Result<notify::Reco
 pub(crate) async fn monitor(service: &mut Service, input: Arc<Input>) -> Result<(), ServerError> {
     let (tx, mut notifications) = mpsc::channel(1);
     let path = input.file.clone();
-    let watcher = tokio::task::spawn_blocking(move || watch(path, tx))
-        .await
-        .map_err(|_| ServerError::State)?;
+    let end = Instant::now() + Duration::from_secs(5).min(service.prepare_timeout);
+    let watcher = input
+        .jobs
+        .run(end.into_std(), move || watch(path, tx))
+        .await?;
     if watcher.is_err() {
         ferrum_observability::event("reload.polling", Some(error_code!("config.watcher_failed")));
     }
@@ -135,12 +145,15 @@ pub(crate) async fn monitor(service: &mut Service, input: Arc<Input>) -> Result<
             sleep(interval).await;
         }
         let reload = async {
-            let settings = timeout(Duration::from_secs(5), input.stable())
+            let started = tokio::time::Instant::now();
+            let limit = Duration::from_secs(5).min(service.prepare_timeout);
+            let settings = tokio::time::timeout_at(started + limit, input.stable(started + limit))
                 .await
                 .map_err(|_| ServerError::Unstable)??;
-            service.reload(settings).await
+            service.reload_from(settings, started).await
         };
-        match reload.await {
+        let result = reload.await;
+        match result {
             Ok(changed) => {
                 if changed {
                     ferrum_observability::event("reload.applied", None);

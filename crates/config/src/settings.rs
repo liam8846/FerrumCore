@@ -387,7 +387,7 @@ fn validate_cookie_settings(
     proxies: &[IpNet],
     origins: &[String],
 ) -> Result<(), ConfigError> {
-    if enabled && (proxies.is_empty() || proxies.iter().any(IpNet::matches_every_address)) {
+    if enabled && !IpNet::restricted_proxies(proxies) {
         return Err(ConfigError::new(
             "http.trusted_proxies",
             Issue::InvalidValue,
@@ -414,10 +414,8 @@ fn validate_cookie_settings(
 
 fn diff_restart(old: &Settings, next: &Settings) -> Vec<&'static str> {
     let mut restart = Vec::new();
-    if diff_modules(old, next)
-        .iter()
-        .any(|id| id.as_str() == "auth")
-    {
+    let changed = diff_modules(old, next);
+    if changed.iter().any(|id| id.as_str() == "auth") {
         restart.push("modules.auth");
     }
     if old.bind != next.bind {

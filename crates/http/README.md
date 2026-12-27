@@ -2,6 +2,8 @@
 
 以不可變的設定與路由快照提供本機 HTTP 服務。
 
+使用 `ServerPlan::prepare` 一次讀取設定，再以回傳的最早期限組裝相依。一般服務以 `ServerPlan::run` 接收系統訊號。已有停機通知的宿主可選 `ServerPlan::run_until`，兩者只可擇一執行，通知失敗會回報錯誤。所有結束路徑均須以同一個 `shutdown_deadline` 反序釋放相依。
+
 在 FerrumCore 儲存庫根目錄執行 `cargo doc --locked --no-deps -p ferrumcore-http --open` 可查看 API 文件。
 
 ## 使用範例
@@ -31,6 +33,12 @@ HTTP/1.1 使用從接收請求起算的絕對期限。等待取得處理名額�
 各連線共用解析後的來源 IP。僅信任核准代理，轉送資料無效時使用對端。IPv4 映射位址與對應 IPv4 共用，原生 IPv6 按完整位址區分。共用 NAT 的使用者會共用額度，多副本則分別計數。部署前請按實際流量調整。
 
 限流回傳 429 與 `Retry-After: 1`，每個桶每秒至少補充一個權杖。來源表按雜湊分片，單片滿載可在總量達上限前對新來源回傳 503。新增來源時每次最多回收同片四個閒置且補滿的桶。透過 `Application::rate_limit_stats()` 讀取來源數、各類拒絕和代理回退次數。詳細設定見[設定套件](../config/README.md)。
+
+## 設定、代理與認證標頭
+
+僅信任實體對端命中白名單的轉送資訊。啟動和重載的設定檔讀取方式見[執行期套件](../runtime/README.md)。
+
+`AuthHeaders` 最多保留 16 個單值標頭，每值上限 4,096 位元組。先處理唯一的 `Authorization`，剩餘欄位供 `x-*`，偵錯只顯示計數。
 
 ## Cookie Session 與 Refresh Cookie
 

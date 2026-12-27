@@ -24,7 +24,7 @@ ferrumcore-error.workspace = true
 ferrumcore-health.workspace = true
 ferrumcore-kernel.workspace = true
 ferrumcore-observability.workspace = true
-ferrumcore-runtime.workspace = true
+ferrumcore-runtime = { workspace = true, features = ["controlled-files"] }
 ferrumcore-validation.workspace = true
 secrecy.workspace = true
 serde.workspace = true

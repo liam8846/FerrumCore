@@ -31,8 +31,7 @@ pub(crate) async fn bind(address: SocketAddr) -> Result<TcpListener, ServerError
 pub(crate) async fn serve(
     listener: TcpListener,
     render: MetricsRenderer,
-    mut stop: watch::Receiver<()>,
-    drain_timeout: Duration,
+    mut stop: watch::Receiver<Option<Instant>>,
 ) -> Result<(), ServerError> {
     let mut tasks = JoinSet::new();
     loop {
@@ -54,10 +53,11 @@ pub(crate) async fn serve(
         }
     }
     drop(listener);
-    drain(&mut tasks, Instant::now() + drain_timeout).await
+    let deadline = (*stop.borrow()).ok_or(ServerError::Shutdown)?;
+    drain(&mut tasks, deadline).await
 }
 
-async fn accept_backoff(stop: &mut watch::Receiver<()>) -> bool {
+async fn accept_backoff(stop: &mut watch::Receiver<Option<Instant>>) -> bool {
     tokio::select! {
         biased;
         _ = stop.changed() => true,
@@ -74,8 +74,8 @@ async fn drain(tasks: &mut JoinSet<()>, deadline: Instant) -> Result<(), ServerE
     })
     .await
     {
-        Ok(result) => result,
-        Err(_) => {
+        Ok(result) if Instant::now() < deadline => result,
+        _ => {
             tasks.abort_all();
             Err(ServerError::Shutdown)
         }
@@ -85,7 +85,7 @@ async fn drain(tasks: &mut JoinSet<()>, deadline: Instant) -> Result<(), ServerE
 async fn handle_connection(
     mut stream: TcpStream,
     render: MetricsRenderer,
-    mut stop: watch::Receiver<()>,
+    mut stop: watch::Receiver<Option<Instant>>,
 ) {
     if stream.set_nodelay(true).is_err() {
         return;

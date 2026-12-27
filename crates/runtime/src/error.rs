@@ -57,6 +57,9 @@ pub enum RuntimeError {
     /// 世代控制資料無法安全取得。
     #[error("無法確認目前執行狀態")]
     InvalidState,
+    /// 無法在指定上限內取得穩定、無連結的受控一般檔案。
+    #[error("受控檔案無法安全讀取")]
+    InvalidSource,
     /// 阻塞工作已交付但完成狀態未明。不可未查證就重播。
     #[error("阻塞工作結果尚未確認")]
     ResultUnknown,
@@ -98,6 +101,7 @@ impl FerrumError for RuntimeError {
             Self::PendingCleanup => (error_code!("runtime.pending_cleanup"), Unavailable),
             Self::Closed => (error_code!("runtime.closed"), Unavailable),
             Self::InvalidState => (error_code!("runtime.invalid_state"), Internal),
+            Self::InvalidSource => (error_code!("runtime.invalid_source"), Configuration),
             Self::ResultUnknown => {
                 return ErrorMetadata::new(
                     error_code!("runtime.result_unknown"),

@@ -1,6 +1,25 @@
 use super::*;
 use proptest::prelude::*;
 
+#[test]
+fn unchanged_packages_cannot_mask_a_removed_or_expanded_driver_feature() -> io::Result<()> {
+    for (name, version, features) in [("rustix", "1.1.7", "std,alloc,fs")] {
+        let license = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT";
+        let input = format!("{name} v{version}|{license}|");
+        for (features, valid) in [
+            (features.to_owned(), true),
+            (format!("{features},unexpected"), false),
+            (String::new(), false),
+        ] {
+            let raw = format!("{input}{features}");
+            let mut problems = Vec::new();
+            check_drivers(&validate(&raw, false)?, &mut problems);
+            assert_eq!(problems.is_empty(), valid);
+        }
+    }
+    Ok(())
+}
+
 proptest! {
     #[test]
     fn empty_names_and_delimiters_never_become_features(n in 0usize..24,split in 0usize..4){

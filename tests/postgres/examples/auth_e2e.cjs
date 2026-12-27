@@ -35,7 +35,7 @@ let child,
 const user = "drill.user",
   pass = fs.readFileSync(0, "utf8"),
   secrets = [user, "drill.control", pass, "__Host-session=", "$argon2id$"];
-const env = { FERRUM_POSTGRES: "required" };
+const env = { FERRUM_POSTGRES: "required", PGHOST: "127.0.0.1" };
 if (windows) env.SystemRoot = process.env.SystemRoot;
 for (const k of ["PORT", "NAME", "SERVICE_PASSWORD_FILE", "CA_FILE"])
   env["FERRUM_DB_" + k] = process.env["FERRUM_DB_" + k];
@@ -88,7 +88,7 @@ async function server(exe = binary) {
     cwd: work,
     env,
     windowsHide: true,
-    stdio: ["ignore", "ignore", fd],
+    stdio: [windows && exe === standard ? "pipe" : "ignore", "ignore", fd],
   });
   fs.closeSync(fd);
   child.on("error", () => {
@@ -433,14 +433,19 @@ async function failure(live, stale) {
 async function drain() {
   refresh();
   let pos = logs.length;
-  if (windows) fs.writeFileSync(file("drain.signal"), "");
-  else child.kill("SIGTERM");
+  if (windows) {
+    const input = child.stdin;
+    verify(input?.writable, "missing drain input");
+    await new Promise((resolve, reject) => {
+      input.once("error", reject);
+      input.end("D", (error) => error ? reject(error) : resolve());
+    });
+  } else child.kill("SIGTERM");
   await until(() => logs.slice(pos).includes("server.draining"), 2500, "draining");
 }
 async function stopped() {
   await until(() => child.exitCode !== null, 9500, "drain complete");
   verify(child.exitCode === 0 && logs.includes("server.stopped"), "unclean shutdown");
-  if (windows) fs.unlinkSync(file("drain.signal"));
 }
 async function rollback(live, stale) {
   stopProxy();

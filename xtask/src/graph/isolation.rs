@@ -29,6 +29,7 @@ const SCHEMA: Dependencies = &["ferrumcore-openapi", "utoipa"];
 const METRICS: Dependencies = &["ferrumcore-metrics", "metrics"];
 const PROMETHEUS: Dependencies = &["metrics-exporter-prometheus"];
 const EXAMPLE: Dependencies = &["ferrumcore-module-example"];
+const FILES: Dependencies = &["rustix", "linux-raw-sys"];
 const EXCLUDED: Dependencies = &[
     "fred",
     "jwt-simple",
@@ -133,13 +134,19 @@ const METRIC_CASES: &[Case] = &[
     (Some(""), &[METRICS]),
     (Some("prometheus"), &[METRICS, PROMETHEUS]),
 ];
+const LIFECYCLE: &[Case] = &[
+    (None, &[RUNTIME]),
+    (Some(""), &[RUNTIME]),
+    (Some("controlled-files"), &[RUNTIME, FILES]),
+];
 
 pub(super) fn check(root: &Path) -> io::Result<bool> {
     matrix::inventory(root)?;
-    let mut checked = 0;
+    let mut checked = matrix::platforms(root)?;
     let mut failed = 0;
     for (manifest, name, cases) in [
         ("Cargo.toml", "ferrumcore", FACADE),
+        ("Cargo.toml", "ferrumcore-runtime", LIFECYCLE),
         ("Cargo.toml", "ferrumcore-module-example", EXAMPLE_CASES),
         ("Cargo.toml", "ferrumcore-metrics", METRIC_CASES),
         ("Cargo.toml", "ferrumcore-module-auth", MODULE),

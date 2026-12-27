@@ -251,13 +251,36 @@ pub(super) fn install(
     Ok((application, Some(report)))
 }
 
-pub(super) fn finish(report: Option<Arc<Report>>) {
-    if let Some(report) = report
-        && io::stdout()
+pub(super) async fn finish(
+    report: Option<Arc<Report>>,
+    end: std::time::Instant,
+) -> Result<(), ServerError> {
+    let Some(report) = report else {
+        return Ok(());
+    };
+    if std::time::Instant::now() >= end {
+        return Err(ServerError::Shutdown);
+    }
+    let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn_blocking(move || {
+        let text = report.render();
+        if std::time::Instant::now() >= end {
+            return Err(ServerError::Shutdown);
+        }
+        io::stdout()
             .lock()
-            .write_all(report.render().as_bytes())
-            .is_err()
-    {
-        ferrum_observability::event("metrics.delivery_failed", Some(ServerError::State.code()));
+            .write_all(text.as_bytes())
+            .map_err(ServerError::Io)
+    });
+    let result = tokio::time::timeout_at(end.into(), tasks.join_next()).await;
+    match result {
+        Ok(Some(Ok(Ok(())))) if std::time::Instant::now() < end => Ok(()),
+        _ => {
+            ferrum_observability::event(
+                "metrics.delivery_failed",
+                Some(ServerError::Shutdown.code()),
+            );
+            Err(ServerError::Shutdown)
+        }
     }
 }

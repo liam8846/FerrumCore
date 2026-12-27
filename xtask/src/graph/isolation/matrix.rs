@@ -119,6 +119,7 @@ pub(super) fn inventory(root: &Path) -> io::Result<()> {
         ("ferrumcore-module-example", EXAMPLE_CASES),
         ("ferrumcore-metrics", METRIC_CASES),
         ("ferrumcore-server", APPLICATION),
+        ("ferrumcore-runtime", LIFECYCLE),
     ] {
         verify_names(&metadata, name, cases)?;
     }
@@ -133,6 +134,38 @@ pub(super) fn inventory(root: &Path) -> io::Result<()> {
         verify_names(&declarations(root, manifest)?, name, cases)?;
     }
     Ok(())
+}
+
+pub(super) fn platforms(root: &Path) -> io::Result<usize> {
+    let mut checked = 0;
+    for (target, unix) in [
+        ("x86_64-unknown-linux-gnu", true),
+        ("aarch64-unknown-linux-gnu", true),
+        ("x86_64-pc-windows-msvc", false),
+    ] {
+        for (package, features, controlled) in [
+            ("ferrumcore-runtime", "", false),
+            ("ferrumcore-runtime", "controlled-files", true),
+        ] {
+            let graph = tree(root, "Cargo.toml", Some(package), Some(features), target)?;
+            let parsed = validate(&graph, false)?;
+            let present = |name: &str, flag: &str| {
+                parsed.features.get(name).is_some_and(|s| s.contains(flag))
+            };
+            if present("ferrumcore-runtime", "controlled-files") != controlled
+                || present("rustix", "fs") != (unix && controlled)
+                || FILES
+                    .iter()
+                    .any(|name| parsed.names.contains(name) != (unix && controlled))
+            {
+                return Err(io::Error::other(format!(
+                    "FC-DEP-008 {target} {package}/{features} 受控檔案相依不符"
+                )));
+            }
+            checked += 1;
+        }
+    }
+    Ok(checked)
 }
 
 #[cfg(test)]

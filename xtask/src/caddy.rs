@@ -5,6 +5,9 @@ use std::process::{Command, Stdio};
 
 use super::{forward, template};
 
+#[cfg(test)]
+mod tests;
+
 const TARGET: &str = "target/auth-e2e";
 
 fn image(root: &Path) -> io::Result<String> {
@@ -107,26 +110,38 @@ fn standard(root: &Path) -> io::Result<bool> {
     result
 }
 
+fn windows_drain(source: &str) -> io::Result<String> {
+    let entry = "plan.run(application).await";
+    if source.matches(entry).count() != 1 {
+        return Err(io::Error::other("無法連接 Windows 測試副本的排空訊號"));
+    }
+    Ok(source.replace(
+        entry,
+        r#"plan.run_until(application, async {
+            let mut signal = tokio::task::JoinSet::new();
+            signal.spawn_blocking(|| {
+                let mut byte = [0u8; 1];
+                std::io::Read::read_exact(&mut std::io::stdin(), &mut byte)?;
+                if byte != *b"D" {
+                    return Err(std::io::Error::other("無效的排空訊號"));
+                }
+                Ok(())
+            });
+            let wait = std::time::Duration::from_secs(300);
+            tokio::time::timeout(wait, signal.join_next())
+                .await
+                .map_err(|_| std::io::ErrorKind::TimedOut)?
+                .ok_or(std::io::ErrorKind::BrokenPipe)?
+                .map_err(std::io::Error::other)?
+        }).await"#,
+    ))
+}
+
 fn build_standard(root: &Path, output: &Path) -> io::Result<bool> {
     if cfg!(windows) {
         let path = output.join("src/main.rs");
         let source = fs::read_to_string(&path)?;
-        let entry = "let result = ferrum_http::run(application).await;";
-        if source.matches(entry).count() != 1 {
-            return Err(io::Error::other("無法連接 Windows 測試副本的排空訊號"));
-        }
-        fs::write(
-            path,
-            source.replace(
-                entry,
-                r#"let result = ferrum_http::run_until(application,async {
-            while !std::path::Path::new("drain.signal").exists(){
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-            Ok(())
-        }).await;"#,
-            ),
-        )?;
+        fs::write(path, windows_drain(&source)?)?;
     }
     forward(
         Command::new("cargo")

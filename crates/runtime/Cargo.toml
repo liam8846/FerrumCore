@@ -14,7 +14,15 @@ name = "ferrum_runtime"
 [lints]
 workspace = true
 
+[features]
+default = []
+controlled-files = ["dep:rustix", "dep:secrecy"]
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, optional = true }
+
 [dependencies]
+secrecy = { workspace = true, optional = true }
 ferrumcore-error.workspace = true
 ferrumcore-kernel.workspace = true
 thiserror.workspace = true

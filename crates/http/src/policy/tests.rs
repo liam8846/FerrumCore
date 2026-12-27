@@ -17,6 +17,13 @@ fn trusted_proxy_extracts_rightmost_untrusted_client_and_ignores_spoofed_headers
     assert_eq!(direct.client_ip(), untrusted);
     assert!(!direct.is_https());
     assert!(!direct.is_trusted_proxy());
+    for ip in ["2001:db8::10", "::ffff:127.0.0.1"] {
+        let ip = ip.parse().expect("有效 IPv6");
+        let forged = resolve_client(ip, &headers, &nets);
+        assert_eq!(forged.client_ip(), ip);
+        assert!(!forged.is_https());
+        assert!(!forged.is_trusted_proxy());
+    }
     let proxied = resolve_client(proxy, &headers, &nets);
     assert_eq!(
         proxied.client_ip(),

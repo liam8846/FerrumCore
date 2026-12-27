@@ -7,6 +7,7 @@ use std::time::Duration;
 use ferrum_config::Settings;
 use ferrum_kernel::ModuleId;
 use ferrum_runtime::{Budget, Lifecycle, Preparation, Runtime, Selection};
+use tokio::time::{Instant, timeout_at};
 
 use crate::ServerError;
 use crate::admission::Gate;
@@ -78,17 +79,30 @@ pub(crate) struct Service {
     authenticators: Authenticators,
     pub(crate) gate: Arc<Gate>,
     version: NonZeroU64,
+    pub(crate) prepare_timeout: Duration,
     pub(crate) drain_timeout: Duration,
+    pub(crate) shutdown_by: Option<Instant>,
     pub(crate) connection_limit: usize,
 }
 
 impl Service {
+    #[cfg(test)]
     pub(crate) async fn start(
         application: Application,
         settings: Settings,
     ) -> Result<Self, ServerError> {
+        let end = Instant::now() + settings.prepare_timeout();
+        Self::start_until(application, settings, end).await
+    }
+
+    pub(crate) async fn start_until(
+        application: Application,
+        settings: Settings,
+        end: Instant,
+    ) -> Result<Self, ServerError> {
         let runtime = Runtime::new(application.registry, Stateless, budget(&settings)?);
         let capacity = usize::from(settings.max_in_flight().get());
+        let connection_limit = capacity + 32;
         let gate = Arc::new(Gate::new(
             runtime.reader(),
             capacity,
@@ -108,10 +122,12 @@ impl Service {
             contract: application.contract,
             authenticators: application.authenticators,
             version: NonZeroU64::MIN,
+            prepare_timeout: settings.prepare_timeout(),
             drain_timeout: settings.drain_timeout(),
-            connection_limit: capacity + 32,
+            shutdown_by: None,
+            connection_limit,
         };
-        service.apply(settings).await?;
+        service.apply(settings, end).await?;
         service
             .health
             .write()
@@ -120,46 +136,88 @@ impl Service {
         Ok(service)
     }
 
+    #[cfg(test)]
     pub(crate) async fn reload(&mut self, settings: Settings) -> Result<bool, ServerError> {
-        self.runtime.recover().await?;
+        self.reload_from(settings, Instant::now()).await
+    }
+
+    pub(crate) async fn reload_from(
+        &mut self,
+        settings: Settings,
+        started: Instant,
+    ) -> Result<bool, ServerError> {
+        let end = started + self.prepare_timeout.min(settings.prepare_timeout());
+        if Instant::now() >= end {
+            return Err(ServerError::Dependency);
+        }
+        timeout_at(end, self.runtime.recover_until(end.into_std()))
+            .await
+            .map_err(|_| ServerError::Dependency)??;
         {
             let lease = self.runtime.reader().acquire()?;
             let previous = &lease.data().settings;
-            if previous == &settings {
+            let unchanged = previous == &settings;
+            if Instant::now() >= end {
+                return Err(ServerError::Dependency);
+            }
+            if unchanged {
                 return Ok(false);
             }
-            if !previous.changes(&settings).restart.is_empty() {
+            if self.requires_restart(previous, &settings) {
                 return Err(ServerError::RestartRequired);
             }
         }
         self.version = self.version.checked_add(1).ok_or(ServerError::State)?;
-        self.apply(settings).await
+        self.apply(settings, end).await
     }
 
-    async fn apply(&mut self, settings: Settings) -> Result<bool, ServerError> {
+    pub(crate) fn requires_restart(&self, previous: &Settings, next: &Settings) -> bool {
+        let changed = previous.changes(next);
+        !changed.restart.is_empty()
+    }
+
+    async fn apply(&mut self, settings: Settings, end: Instant) -> Result<bool, ServerError> {
+        if Instant::now() >= end {
+            return Err(ServerError::Dependency);
+        }
         let selection = selection(&settings)?;
-        let budget = budget(&settings)?;
-        let drain_timeout = settings.drain_timeout();
+        let budget = budget(&settings)?.prepare_before(end.into_std());
         let prepare_timeout = settings.prepare_timeout();
+        let drain_timeout = settings.drain_timeout();
+        let authenticators = self.authenticators.clone();
         let routes = Routes::build(
             settings,
             &self.health,
             &self.endpoints,
             &self.validators,
             self.contract.as_ref(),
-            &self.authenticators,
+            &authenticators,
         )?;
         for monitor in &self.monitors {
-            tokio::time::timeout(prepare_timeout, monitor.check())
-                .await
-                .map_err(|_| ServerError::Dependency)??;
+            monitor.check_until(end).await?;
         }
         let outcome = self
             .runtime
-            .apply(self.version, &selection, routes, budget)
+            .apply_with(
+                self.version,
+                &selection,
+                &Default::default(),
+                budget,
+                |_, _| {
+                    if tokio::time::Instant::now() >= end {
+                        return Err(ferrum_runtime::RuntimeError::Timeout(
+                            ferrum_runtime::Phase::Prepare,
+                            None,
+                        ));
+                    }
+                    Ok(routes)
+                },
+            )
             .await?;
-        self.drain_timeout = drain_timeout;
         if outcome.published {
+            self.prepare_timeout = prepare_timeout;
+            self.drain_timeout = drain_timeout;
+            self.authenticators = authenticators;
             self.gate.publish_limits()?;
         }
         if let Some(error) = outcome.cleanup_error {
@@ -169,9 +227,24 @@ impl Service {
         Ok(outcome.published)
     }
 
+    pub(crate) fn begin_shutdown(&mut self) -> Instant {
+        *self.shutdown_by.get_or_insert_with(|| {
+            let current = self.runtime.reader().acquire();
+            let timeout = current.map_or(self.drain_timeout, |lease| {
+                lease.data().settings.drain_timeout()
+            });
+            Instant::now() + timeout
+        })
+    }
+
     pub(crate) async fn shutdown(&mut self) -> Result<(), ServerError> {
+        let end = self.begin_shutdown();
         self.health.write().map_err(|_| ServerError::State)?.drain();
-        self.runtime.shutdown().await?;
+        let stopped = timeout_at(end, self.runtime.shutdown_until(end.into_std())).await;
+        stopped.map_err(|_| ServerError::Shutdown)??;
+        if Instant::now() >= end {
+            return Err(ServerError::Shutdown);
+        }
         self.health.write().map_err(|_| ServerError::State)?.stop();
         Ok(())
     }

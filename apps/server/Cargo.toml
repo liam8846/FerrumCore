@@ -30,7 +30,7 @@ ferrumcore-module-auth = { workspace = true, optional = true, features = ["postg
 ferrumcore-module-example = { workspace = true, optional = true }
 ferrumcore-observability.workspace = true
 serde = { workspace = true, optional = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
 utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]

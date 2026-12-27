@@ -19,11 +19,32 @@ fn license_exceptions_are_versioned_and_scoped_to_tests() {
     for (package, version, license) in [
         ("winx", "0.36.5", "Apache-2.0 WITH LLVM-exception"),
         ("webpki-root-certs", "1.0.12", "CDLA-Permissive-2.0"),
+        (
+            "rustix",
+            "1.1.6",
+            "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+        ),
         ("testcontainers", "0.29.2", "MIT OR Apache-2.0"),
     ] {
         assert!(approved(package, version, license, true));
         assert!(!approved(package, version, license, false));
         assert!(!approved(package, "9.0.0", license, true));
+    }
+    for (name, version, license) in [
+        (
+            "rustix",
+            "1.1.7",
+            "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+        ),
+        (
+            "linux-raw-sys",
+            "0.12.1",
+            "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+        ),
+    ] {
+        assert!(approved(name, version, license, false));
+        assert!(!approved(name, "9.0.0", license, false));
+        assert!(!approved(name, version, "unknown", false));
     }
     assert!(!approved("other", "1.0.12", "CDLA-Permissive-2.0", true));
     assert!(!approved("ring", "1.0.0", "MIT", true));

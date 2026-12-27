@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use ferrum_health::Check;
 use tokio::sync::Mutex;
-use tokio::time::timeout;
+use tokio::time::{Instant as Clock, timeout_at};
 
 use crate::routes::HealthState;
 use crate::{Application, Endpoint, ServerError};
@@ -108,19 +108,36 @@ impl Drop for Timing<'_> {
 pub(crate) struct Monitor {
     pub(crate) check: Check,
     state: HealthState,
-    observe: Box<dyn Fn() -> Observation + Send + Sync>,
+    observe: Box<dyn Fn(Instant) -> Observation + Send + Sync>,
     serial: Mutex<()>,
 }
 
 impl Monitor {
     pub(crate) async fn check(&self) -> Result<(), ServerError> {
-        let _guard = self.serial.lock().await;
-        let start = Instant::now();
-        let passed = timeout(self.check.timeout, (self.observe)())
+        self.observe_until(None).await
+    }
+
+    pub(crate) async fn check_until(&self, parent: Clock) -> Result<(), ServerError> {
+        self.observe_until(Some(parent)).await
+    }
+
+    async fn observe_until(&self, parent: Option<Clock>) -> Result<(), ServerError> {
+        let start = Clock::now();
+        let local = start + self.check.timeout;
+        let end = parent.map_or(local, |until| until.min(local));
+        let _guard = timeout_at(end, self.serial.lock())
             .await
-            .unwrap_or(false);
+            .map_err(|_| ServerError::Dependency)?;
+        if Clock::now() >= end {
+            return Err(ServerError::Dependency);
+        }
+        let observed = timeout_at(end, (self.observe)(end.into_std())).await;
+        let elapsed = start.elapsed();
+        if end < local && Clock::now() >= end {
+            return Err(ServerError::Dependency);
+        }
+        let passed = observed.unwrap_or(false) && Clock::now() < end;
         let now = Instant::now();
-        let elapsed = now.duration_since(start);
         self.state
             .write()
             .map_err(|_| ServerError::State)?
@@ -173,9 +190,29 @@ impl Application {
     /// let app=ferrum_http::Application::default().require(check,||async{true})?;
     /// # Ok(())}
     /// ```
-    pub fn require<F, Fut>(mut self, check: Check, observe: F) -> Result<Self, ServerError>
+    pub fn require<F, Fut>(self, check: Check, observe: F) -> Result<Self, ServerError>
     where
         F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = bool> + Send + 'static,
+    {
+        self.require_until(check, move |_| observe())
+    }
+
+    /// 登錄必要能力並傳遞包含等候鎖在內的最早絕對期限。重複、逾量或期限無效時拒絕。
+    ///
+    /// ```
+    /// # fn main()->Result<(),ferrum_http::ServerError>{
+    /// use std::time::{Duration, Instant};
+    /// let check = ferrum_health::Check { id:"db.ready".parse()?, owner:"db".parse()?,
+    ///     required:true, timeout:Duration::from_secs(1), ttl:Duration::from_secs(6) };
+    /// let app = ferrum_http::Application::default()
+    ///     .require_until(check, |end| async move { Instant::now() < end })?;
+    /// assert_eq!(app.module_count(), 0);
+    /// # Ok(()) }
+    /// ```
+    pub fn require_until<F, Fut>(mut self, check: Check, observe: F) -> Result<Self, ServerError>
+    where
+        F: Fn(Instant) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = bool> + Send + 'static,
     {
         if self.monitors.len() >= 16
@@ -196,7 +233,7 @@ impl Application {
         self.monitors.push(Arc::new(Monitor {
             check,
             state: Arc::clone(&self.health),
-            observe: Box::new(move || Box::pin(observe())),
+            observe: Box::new(move |end| Box::pin(observe(end))),
             serial: Mutex::new(()),
         }));
         Ok(self)

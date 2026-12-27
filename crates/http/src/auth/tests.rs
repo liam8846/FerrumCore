@@ -11,6 +11,30 @@ mod route_authorization;
 
 struct StaticBearer;
 
+proptest::proptest! {
+    #[test]
+    fn authorization_cannot_be_crowded_out_or_formatted(before in 0usize..40) {
+        let mut map = HeaderMap::new();
+        for n in 0..=40 {
+            if n == before {
+                map.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer example-value"));
+            }
+            let key = header::HeaderName::from_bytes(format!("x-key-{n}").as_bytes()).expect("合法自訂標頭");
+            map.insert(key, HeaderValue::from_static("example-header"));
+        }
+        let parsed = AuthHeaders::from_header_map(&map);
+        assert_eq!(parsed.headers.len(), MAX_AUTH_HEADERS);
+        assert_eq!(parsed.bearer_token(), Some("example-value"));
+        assert_eq!(parsed, parsed.clone());
+        let debug = format!("{parsed:#?}");
+        assert!(!debug.contains("example") && !debug.contains("x-key"));
+        map.append(header::AUTHORIZATION, HeaderValue::from_static("Bearer duplicate"));
+        let duplicate = AuthHeaders::from_header_map(&map);
+        assert!(duplicate.authorization().is_none());
+        assert_ne!(parsed, duplicate);
+    }
+}
+
 impl Authenticator for StaticBearer {
     fn authenticate<'a>(
         &'a self,

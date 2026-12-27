@@ -11,6 +11,12 @@ fn active(graph: &Graph<'_>, package: &str, feature: &str) -> bool {
         .is_some_and(|enabled| enabled.contains(feature))
 }
 
+fn exact(graph: &Graph<'_>, package: &str, expected: &[&str]) -> bool {
+    graph.features.get(package).is_some_and(|features| {
+        features.len() == expected.len() && expected.iter().all(|item| features.contains(item))
+    })
+}
+
 pub(super) fn differences(
     graph: &Graph<'_>,
     root: &str,
@@ -20,6 +26,7 @@ pub(super) fn differences(
     let mut invalid = Vec::new();
     let has = |group| expected.contains(&group);
     let http = has(HTTP);
+    let files = http || has(FILES);
     let tls = has(POSTGRES);
     if !graph.names.contains(root) || active(graph, root, "default") != selected.is_none() {
         invalid.push(format!("{root} 根套件或預設功能不符"));
@@ -36,6 +43,8 @@ pub(super) fn differences(
     for (package, feature, required) in [
         ("hyper", "http1", http),
         ("hyper", "server", http),
+        ("ferrumcore-runtime", "controlled-files", files),
+        ("rustix", "fs", files),
         ("rustls", "ring", tls),
         ("rustls", "tls12", tls),
         (
@@ -58,7 +67,12 @@ pub(super) fn differences(
             invalid.push(format!("{package}/{feature} 預期啟用={required}"));
         }
     }
-    for (package, required) in [("rustls", tls), ("ring", tls)] {
+    for (package, required) in [
+        ("linux-raw-sys", files),
+        ("rustix", files),
+        ("rustls", tls),
+        ("ring", tls),
+    ] {
         if graph.names.contains(package) != required {
             invalid.push(format!("{package} 預期存在={required}"));
         }
@@ -78,5 +92,11 @@ fn check_drivers(graph: &Graph<'_>, invalid: &mut Vec<String>) {
         .any(|(name, version)| *name == "hyper" && *version != "1.13.1")
     {
         invalid.push("hyper 版本須為 1.13.1".to_owned());
+    }
+    let guarded: &[(&str, &[&str])] = &[("rustix", &["alloc", "fs", "std"])];
+    for &(name, features) in guarded {
+        if graph.names.contains(name) && !exact(graph, name, features) {
+            invalid.push(format!("{name} 驅動功能不符"));
+        }
     }
 }
