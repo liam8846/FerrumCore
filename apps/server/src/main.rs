@@ -76,6 +76,8 @@ struct RuntimeDeps {
 
 fn assemble(deps: &RuntimeDeps) -> Result<Application, ServerError> {
     let application = Application::default();
+    #[cfg(feature = "redis")]
+    let application = application.with_redis();
     #[cfg(feature = "openapi")]
     let catalog = ferrum_openapi::Catalog::default();
     #[cfg(all(feature = "example", feature = "openapi"))]

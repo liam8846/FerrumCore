@@ -69,6 +69,10 @@ pub(crate) fn check(application: &Application, settings: &Settings) -> Result<()
 }
 
 pub(crate) struct Service {
+    #[cfg(feature = "redis")]
+    redis_registered: bool,
+    #[cfg(feature = "redis")]
+    pub(crate) redis: Option<Arc<ferrum_redis::Redis>>,
     pub(crate) maintenance: Option<crate::integration::Maintenance>,
     runtime: Runtime<Stateless, Routes>,
     endpoints: BTreeMap<ModuleId, Vec<Endpoint>>,
@@ -112,6 +116,10 @@ impl Service {
             application.observer,
         ));
         let mut service = Self {
+            #[cfg(feature = "redis")]
+            redis_registered: application.redis_registered,
+            #[cfg(feature = "redis")]
+            redis: application.redis,
             maintenance: application.maintenance,
             runtime,
             gate,
@@ -184,6 +192,10 @@ impl Service {
 
     pub(crate) fn requires_restart(&self, previous: &Settings, next: &Settings) -> bool {
         let changed = previous.changes(next);
+        #[cfg(feature = "redis")]
+        if self.redis_registered && changed.modules.iter().any(|id| id.as_str() == "redis") {
+            return true;
+        }
         !changed.restart.is_empty()
     }
 

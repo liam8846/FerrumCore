@@ -205,6 +205,11 @@ fn shared_quota(settings: &Settings, generation: GenerationId, preflight: bool) 
 }
 
 impl Limits {
+    #[cfg(feature = "redis")]
+    pub(super) fn distributed(&self) -> Option<&crate::redis_support::Distributed> {
+        self.stats.redis.get()
+    }
+
     pub(super) fn new(settings: &Settings, stats: Arc<RateLimitStats>) -> Self {
         let capacity = settings.per_ip_capacity();
         let count = (capacity / 64).clamp(1, 32);

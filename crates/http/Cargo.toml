@@ -14,7 +14,12 @@ name = "ferrum_http"
 [lints]
 workspace = true
 
+[features]
+default = []
+redis = ["dep:ferrumcore-redis"]
+
 [dependencies]
+ferrumcore-redis = { workspace = true, optional = true, features = ["driver"] }
 axum.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true

@@ -31,6 +31,8 @@ pub enum RequestEvent {
 /// 單一服務的限流計數器，不含來源位址或請求識別碼。
 #[derive(Default)]
 pub struct RateLimitStats {
+    #[cfg(feature = "redis")]
+    pub(crate) redis: std::sync::OnceLock<crate::redis_support::Distributed>,
     pub(crate) sources: AtomicUsize,
     pub(crate) per_ip: AtomicUsize,
     pub(crate) global: AtomicUsize,
@@ -40,6 +42,16 @@ pub struct RateLimitStats {
 }
 
 impl RateLimitStats {
+    /// Redis 身分核對成功與命令未明次數。未啟用時不提供，連線釋放後仍保留最終計數。
+    ///
+    /// ```
+    /// assert!(ferrum_http::RateLimitStats::default().redis_counts().is_none());
+    /// ```
+    #[cfg(feature = "redis")]
+    pub fn redis_counts(&self) -> Option<(u64, u64)> {
+        Some(self.redis.get()?.stats.counts())
+    }
+
     /// 目前保留的來源桶數，含等待回收的閒置桶。
     pub fn sources(&self) -> usize {
         self.sources.load(Ordering::Relaxed)

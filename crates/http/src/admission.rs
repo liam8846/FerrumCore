@@ -59,6 +59,18 @@ struct CorsResponse {
     credentials: bool,
 }
 
+impl CorsResponse {
+    fn for_origin(policy: &OriginPolicy, credentials: bool) -> Option<Self> {
+        match policy {
+            OriginPolicy::AllowCors(origin) | OriginPolicy::Preflight(origin) => Some(Self {
+                origin: origin.clone(),
+                credentials,
+            }),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) struct Gate {
     reader: Reader<Routes>,
     namespace: &'static str,
@@ -186,6 +198,36 @@ impl Gate {
         Ok(())
     }
 
+    #[cfg(feature = "redis")]
+    async fn distributed(
+        &self,
+        path: &str,
+        post: bool,
+        ip: IpAddr,
+        deadline: Instant,
+        lease: &mut ferrum_runtime::Lease<Routes>,
+    ) -> Option<Response> {
+        use ferrum_error::FerrumError;
+        let quotas = self.limits.distributed()?;
+        if is_probe(path) {
+            return None;
+        }
+        let login = post && path == crate::SessionRoute::Login.contract().2;
+        let result = tokio::select! {
+            biased;
+            ()=lease.cancelled()=>Err(ferrum_redis::RedisError::Unknown),
+            result=quotas.check(ip,login,deadline.into_std())=>result,
+        };
+        match result {
+            Ok(true) => None,
+            Ok(false) => Some(rejection(StatusCode::TOO_MANY_REQUESTS)),
+            Err(error) => Some(
+                crate::ApiError::new(StatusCode::SERVICE_UNAVAILABLE, error.metadata().code())
+                    .into_response(),
+            ),
+        }
+    }
+
     async fn dispatch(
         &self,
         request: Request<Body>,
@@ -209,19 +251,25 @@ impl Gate {
         let (client, origin_policy) = request_origin(&request, peer_ip, &lease.data().settings)?;
         let https = client.is_https();
         let allow_credentials = https && lease.data().settings.allow_credentials();
-        let cors = match &origin_policy {
-            OriginPolicy::AllowCors(origin) | OriginPolicy::Preflight(origin) => {
-                Some(CorsResponse {
-                    origin: origin.clone(),
-                    credentials: allow_credentials,
-                })
-            }
-            _ => None,
-        };
+        let cors = CorsResponse::for_origin(&origin_policy, allow_credentials);
         let preflight = matches!(origin_policy, OriginPolicy::Preflight(_));
         if let Err(status) = self.check_source(request.uri().path(), client, preflight, &lease) {
             drain_on_reject(request, drain_until(start, deadline), body_pending).await;
             return Ok(dispatch_outcome(rejection(status), cors, https));
+        }
+        #[cfg(feature = "redis")]
+        if let Some(response) = self
+            .distributed(
+                request.uri().path(),
+                request.method() == Method::POST,
+                client.client_ip(),
+                queue_until(start, deadline),
+                &mut lease,
+            )
+            .await
+        {
+            drain_on_reject(request, drain_until(start, deadline), body_pending).await;
+            return Ok(dispatch_outcome(response, cors, https));
         }
         if let OriginPolicy::Preflight(origin) = origin_policy {
             let response =

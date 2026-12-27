@@ -119,6 +119,7 @@ pub(super) fn inventory(root: &Path) -> io::Result<()> {
         ("ferrumcore-module-example", EXAMPLE_CASES),
         ("ferrumcore-metrics", METRIC_CASES),
         ("ferrumcore-server", APPLICATION),
+        ("ferrumcore-http", HTTP_ONLY),
         ("ferrumcore-runtime", LIFECYCLE),
         ("ferrumcore-redis", REDIS_CASES),
     ] {
@@ -148,6 +149,7 @@ pub(super) fn platforms(root: &Path) -> io::Result<usize> {
             ("ferrumcore-runtime", "", false),
             ("ferrumcore-runtime", "controlled-files", true),
             ("ferrumcore", "redis", true),
+            ("ferrumcore-server", "auth,redis", true),
         ] {
             let graph = tree(root, "Cargo.toml", Some(package), Some(features), target)?;
             let parsed = validate(&graph, false)?;

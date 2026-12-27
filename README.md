@@ -2,7 +2,7 @@
 
 **安全優先的 Rust 模組化後端模板**
 
-從本機 JSON API 起步，按需加入 PostgreSQL、OpenAPI、Prometheus 與 Caddy。預設只監聽本機，啟動與開發第一個端點都不需要外部服務。
+從本機 JSON API 起步，按需加入 PostgreSQL、OpenAPI、Prometheus 與 Caddy。[第二階段選配功能](#第二階段選配功能)提供 Redis 分散式限流、JWT 驗證和內網 HTTP/2。預設只監聽本機，啟動與開發第一個端點都不需要外部服務。
 
 [架構](#系統架構與技術棧) · [目錄](#目錄結構) · [前置需求](#前置需求) · [環境變數](#環境變數設定) · [資料庫初始化](#啟動相依服務與資料庫初始化) · [啟動](#啟動應用程式) · [API 與測試](#api-文件與測試) · [遷移](#資料庫變更規範) · [部署](#部署與維運)
 
@@ -265,6 +265,15 @@ Caddy 自行產生的 5xx 回應保留原狀態，使用 `http.upstream_failed`�
 | 熱重載 | 修改受支援的 TOML 欄位時，服務先驗證新設定，再切換並排空舊快照。無效設定會被拒絕，現有快照繼續服務。變更環境變數或監聽位址時，請安排重啟。 |
 | 優雅停機 | 傳送 `SIGTERM`（Unix）或在本機按 Ctrl+C。服務停止接收新流量並依設定期限排空。 |
 | 連線容量 | 調整連線池大小時，以副本數乘上每副本的連線上限估算服務總額，另外保留 PostgreSQL 管理與遷移所需的連線。 |
+
+## 第二階段選配功能
+
+伺服器與 standard 可單獨或合併編入下列 Feature。編入後仍須在設定檔明確開啟，所有開關預設關閉。minimal 維持無外部服務。編譯範例為 `cargo build --locked -p ferrumcore-server --features redis`。
+
+| Feature | 執行期設定 | 必要條件與操作 |
+|---|---|---|
+| redis | modules.redis.enabled | [TLS 與 ACL](crates/redis/README.md)，另選 source_limit 或 login_limit。後者要求 auth。保留本機限制與 PostgreSQL Session。 |
+整合測試需 Docker、Node.js 及 OpenSSL。Redis 測試使用固定摘要映像，檢查 TLS、ACL、故障復原與 Release 延遲。執行 `cargo xtask redis` 檢查真實服務。
 
 ---
 

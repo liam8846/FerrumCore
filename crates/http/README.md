@@ -1,5 +1,7 @@
 # ferrumcore-http
 
+選配 redis 後由 Application::with_redis 登錄，啟動時依 modules.redis.enabled 載入。靜態登錄與執行期設定缺一不可。必要探針與原有 readiness 共用，已知失敗拒絕操作。變更須重啟。
+
 以不可變的設定與路由快照提供本機 HTTP 服務。
 
 使用 `ServerPlan::prepare` 一次讀取設定，再以回傳的最早期限組裝相依。一般服務以 `ServerPlan::run` 接收系統訊號。已有停機通知的宿主可選 `ServerPlan::run_until`，兩者只可擇一執行，通知失敗會回報錯誤。所有結束路徑均須以同一個 `shutdown_deadline` 反序釋放相依。
@@ -24,7 +26,7 @@ fn main() {
 
 ## 請求期限與取消
 
-HTTP/1.1 使用從接收請求起算的絕對期限。等待取得處理名額最多 100 毫秒，父期限較早時依父期限。認證返回、本文解析完成、處理器每次恢復輪詢前及送回結果時，均不得讓已到期的操作繼續取得成功回應。純讀取逾期回覆 504。已登記寫入且無法確認結果時回覆 503 與原操作的結果未明錯誤碼，不附 Retry-After，須先查證。同步處理器執行途中無法被強制中斷。寫入操作須在可能送出前使用 `RequestContext::mark_mutation` 並向下傳遞 `lifetime().deadline()`。
+HTTP/1.1 使用從接收請求起算的絕對期限。等待分散式限流及取得處理名額合計最多 100 毫秒，父期限較早時依父期限。認證返回、本文解析完成、處理器每次恢復輪詢前及送回結果時，均不得讓已到期的操作繼續取得成功回應。純讀取逾期回覆 504。已登記寫入且無法確認結果時回覆 503 與原操作的結果未明錯誤碼，不附 Retry-After，須先查證。同步處理器執行途中無法被強制中斷。寫入操作須在可能送出前使用 `RequestContext::mark_mutation` 並向下傳遞 `lifetime().deadline()`。
 
 ## 來源 IP 限流
 
@@ -47,3 +49,5 @@ HTTP/1.1 使用從接收請求起算的絕對期限。等待取得處理名額�
 `RequestContext::cookie` 只提供端點宣告可讀的值。`Reply::with_cookie` 簽發，`Reply::clear_cookie` 清除。`ApiError::clear_cookie` 須在非安全方法通過 HTTPS 及 CSRF 檢查，且端點可寫入該名稱。每個回應最多 4 筆變更，各用獨立的 `Set-Cookie` 欄位。受管理名稱在同一欄位或跨欄位重複時回傳 `400`。
 
 Cookie 須經可信任 HTTPS 反代，固定使用 `__Host-`、`Secure`、`HttpOnly` 和 `Path=/`。`SameSite` 預設 `strict`。非安全方法須攜帶核准的 `Origin` 與 `X-CSRF-Protection: 1`。最終回應強制 `Cache-Control: no-store`。
+
+在 [modules.redis] 下分別以 source_limit=true 啟用來源額度、login_limit=true 啟用登入額度，兩者預設關閉，均須 enabled=true。登入額度另需啟用 auth 並登錄固定 POST /api/auth/login。以可信代理解析後的 IP 計算。本機來源保護先執行，健康探針豁免，其他請求包含預檢適用來源額度。登入嘗試在本文及認證前計入，因此無效本文仍消耗額度。兩個桶獨立扣取，後續失敗不退款。本機登入保護、CSRF、Session、授權及資料庫撤銷檢查保留。超額回 429 及 Retry-After，容量不足、取消或 Redis 故障回 503，禁止轉用單機配額放行。調整任一開關須重啟。回退先於邊緣封鎖依賴配額的流量，再停用設定與 Feature。

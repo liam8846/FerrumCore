@@ -526,6 +526,7 @@ dependencies = [
  "ferrumcore-health",
  "ferrumcore-kernel",
  "ferrumcore-observability",
+ "ferrumcore-redis",
  "ferrumcore-runtime",
  "ferrumcore-validation",
  "hyper",

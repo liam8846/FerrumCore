@@ -24,3 +24,8 @@ enabled = false
 
 [modules.auth]
 enabled = false
+
+[modules.redis]
+enabled = false
+# source_limit = true
+# login_limit = true  # 須同時啟用 auth

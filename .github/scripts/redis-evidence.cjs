@@ -1,4 +1,5 @@
 const { spawn, spawnSync } = require("node:child_process");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -6,7 +7,7 @@ const readline = require("node:readline");
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
 
-const {start,docker,run}=require("./redis-fixture.cjs");
+const {start,docker,run,key}=require("./redis-fixture.cjs");
 const {docCases,docCounts,docResults,confirmed,binary,permissions,corruptions,capacity,jointCapacity,verifyExpiry,lostReplies,continuity}=require("./redis-faults.cjs");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "ferrum-redis-"));
 const file = name => path.join(root, name);
@@ -42,6 +43,39 @@ async function exercise(node) {
   }
 }
 
+function verifyServer({env,control}) {
+  const server = path.resolve("target/release/ferrumcore-server" + (process.platform === "win32" ? ".exe" : ""));
+  fs.mkdirSync(file("config"));
+  const check = (enabled, variables, success, options = "") => {
+    fs.writeFileSync(file("config/default.toml"), "version=1\n[modules.redis]\nenabled=" + enabled + "\n" + options);
+    const result = spawnSync(server, ["--check"], {env:variables,cwd:root,timeout:8000,encoding:"utf8"});
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, success ? 0 : 1);
+    assert.ok(!result.stderr.includes(fs.readFileSync(file("service.pass"),"utf8")));
+  };
+  const clean = { SystemRoot:process.env.SystemRoot };
+  check(false, clean, true);
+  check(true, clean, false);
+  check(true, {...env,FERRUM_REDIS_CA_FILE:file("other.crt")},false);
+  check(true, env, true);
+  check(true, env, true, "source_limit=true");
+  const password=key();
+  fs.writeFileSync(file("probe.pass"),password,{mode:0o600});
+  const digest=createHash("sha256").update(password).digest("hex");
+  password.fill(0);
+  assert.equal(control("ACL","SETUSER","probe_only","reset","on","#"+digest,"-@all","+ping","+acl|whoami"),"OK");
+  const probe={...env,FERRUM_REDIS_USER:"probe_only",FERRUM_REDIS_PASSWORD_FILE:file("probe.pass")};
+  delete probe.FERRUM_REDIS_RUN_ID;
+  delete probe.FERRUM_REDIS_EPOCH;
+  check(true,probe,true);
+  check(true,probe,false,"source_limit=true");
+  assert.equal(control("ACL","DELUSER","probe_only"),1);
+  check(true,{...env,FERRUM_REDIS_EPOCH:""},false,"source_limit=true");
+  check(true,{...env,FERRUM_REDIS_RUN_ID:""},false,"source_limit=true");
+  check(true, env, false, "login_limit=true");
+  console.log("PASS server disabled required TLS checks");
+}
+
 async function examples() {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),"ferrum-redis-doc-"));
   let node;
@@ -75,13 +109,17 @@ async function examples() {
 }
 
 async function main() {
+  run("cargo", ["build","--locked","--release","-p","ferrumcore-server","--features","redis,metrics"],
+    { timeout: 600000, stdio: "inherit" });
   run("cargo", ["build","--locked","--release","-p","ferrumcore-redis","--features","driver","--example","redis_check"],
     { timeout: 600000, stdio: "inherit" });
-  await examples();
-  fs.mkdirSync(file("joint"));
-  await jointCapacity(file("joint"));
+  if(process.argv[2]!=="--http-only") {
+    await examples();
+    fs.mkdirSync(file("joint"));
+    await jointCapacity(file("joint"));
+  }
   const node = await start(root);
-  const {env}=node;
+  const {id,env}=node;
   try {
     node.provision("first-deployment");
     permissions(node);
@@ -91,14 +129,22 @@ async function main() {
       const wrong=Object.fromEntries(Object.entries({...env,...change}).filter(([,value])=>value!==undefined));
       run(binary, ["reject"], {env:wrong});
     }
-    await exercise(node);
-    await lostReplies(node);
-    corruptions(node);
-    await continuity(node,root);
+    verifyServer(node);
+    if(process.argv[2]==="--http-only") console.log("診斷模式，未執行驅動故障與容量測試");
+    else await exercise(node);
+    run("cargo",["build","--locked","--release","-p","ferrumcore-server","--features","redis,metrics,auth"],
+      {timeout:600000,stdio:"inherit"});
+    run("cargo",["run","--locked","--manifest-path","tests/postgres/Cargo.toml","--target-dir","target/pg-suite","--example","auth_e2e","--","--redis"],
+      {timeout:600000,stdio:"inherit",env:{...process.env,...env,DRILL_REDIS_ID:id}});
+    if(process.argv[2]!=="--http-only") {
+      await lostReplies(node);
+      corruptions(node);
+      await continuity(node,root);
+    }
   } finally {
     node.dispose();
   }
-  require("./redis-maintenance.cjs").verifyMaintenance(root);
+  if(process.argv[2]!=="--http-only")require("./redis-maintenance.cjs").verifyMaintenance(root);
 }
 main().catch(error => { console.error(error.message); process.exitCode = 1; })
   .finally(() => fs.rmSync(root, { recursive:true, force:true }));

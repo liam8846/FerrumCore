@@ -52,6 +52,25 @@ impl Report {
             ),
         ]
         .into_iter();
+        #[cfg(feature = "redis")]
+        let http = http.chain(
+            Some(limits.redis_counts().unwrap_or_default())
+                .into_iter()
+                .flat_map(|(connections, failures)| {
+                    [
+                        (
+                            "ferrum_redis_connections_total",
+                            "Redis 驗證成功的連線總次數",
+                            connections,
+                        ),
+                        (
+                            "ferrum_redis_unknown_total",
+                            "Redis 命令結果未明總次數",
+                            failures,
+                        ),
+                    ]
+                }),
+        );
         #[cfg(feature = "auth")]
         let http = http
             .chain(self.login_samples())
@@ -171,6 +190,8 @@ impl Report {
                 description,
                 owner: if name.starts_with("ferrum_http_") {
                     "http"
+                } else if name.starts_with("ferrum_redis_") {
+                    "redis"
                 } else {
                     "auth"
                 },
@@ -229,8 +250,12 @@ pub(super) fn install(
     } else {
         None
     };
-    let mut registry = Registry::new(25 + 6 + if cfg!(feature = "auth") { 18 } else { 0 })
-        .map_err(|_| ServerError::State)?;
+    let mut registry = Registry::new(
+        25 + 6
+            + if cfg!(feature = "redis") { 2 } else { 0 }
+            + if cfg!(feature = "auth") { 18 } else { 0 },
+    )
+    .map_err(|_| ServerError::State)?;
     let report = Arc::new(Report {
         requests: Prometheus::http(&mut registry).map_err(|_| ServerError::State)?,
         limits: application.rate_limit_stats(),

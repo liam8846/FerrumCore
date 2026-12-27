@@ -1,5 +1,9 @@
 # FerrumCore Standard
 
+選用 `--features redis` 且明確設定 `[modules.redis]` 的 `enabled = true` 才會連線。需以 FERRUM_REDIS_HOST、FERRUM_REDIS_PORT、FERRUM_REDIS_USER、FERRUM_REDIS_PASSWORD_FILE、FERRUM_REDIS_CA_FILE 指定主機、連接埠、受限 ACL 角色與受控檔案。啟用或停用須重啟，失去依賴將停止就緒。不得用 Redis 取代 PostgreSQL 工作階段。
+
+啟用分散式配額前，必須在專用的 Redis 8 單主設定 noeviction、停用資料及 ACL 持久化，使用 deploy/redis-quota.cjs 預置該程序專屬的角色、唯讀世代權威及雙份配額。應用另需 FERRUM_REDIS_RUN_ID 與 FERRUM_REDIS_EPOCH。兩者是識別資料，須另配獨立服務密碼。禁止賦予應用 INFO、CONFIG 或 ACL 管理權限。復原須先封鎖受保護的流量並隔離舊主，確認最後可能寫入後至少 65 秒再換代。舊標記不存在時，須依可信部署紀錄給定 FC_OLD_EPOCH。狀態不明維持封鎖。完整步驟見匯出專案的 framework/crates/redis/README.md。
+
 面向正式環境的模組化安全後端起點，使用 Rust 1.100.1。在儲存庫根目錄執行 `cargo xtask template standard ../my-service` 即可匯出完全獨立的新專案目錄（內含 `framework/` 原始碼快照、SQLx 離線查詢資料與 `Cargo.lock`，無需外部套件庫）。
 
 ## 預設啟動
@@ -91,3 +95,5 @@ Cookie 路由的非安全方法，包括首次登入，須攜帶核准的 `Origi
 | `POST /api/auth/logout-all` | 傳送 `{}`。驗證後撤銷該帳號所有工作階段並清除 Cookie。 |
 
 Cookie 使用 32 位元組安全亂數的小寫十六進位編碼，設定 `Path=/; Secure; HttpOnly` 且無 Domain。主庫只保存傳輸值的 SHA-256 摘要。工作階段閒置 30 分鐘或累計 12 小時失效。回應不包含憑證本文。錯誤帳密與冷卻均回覆 401，來源超額回覆 429，儲存或密碼工作容量不足回覆 503。
+
+在 [modules.redis] 下分別以 source_limit=true 啟用來源額度、login_limit=true 啟用登入額度，兩者預設關閉，均須 enabled=true。登入額度另需啟用 auth 並登錄固定 POST /api/auth/login。以可信代理解析後的 IP 計算。本機來源保護先執行，健康探針豁免，其他請求包含預檢適用來源額度。登入嘗試在本文及認證前計入，因此無效本文仍消耗額度。兩個桶獨立扣取，後續失敗不退款。本機登入保護、CSRF、Session、授權及資料庫撤銷檢查保留。超額回 429 及 Retry-After，容量不足、取消或 Redis 故障回 503，禁止轉用單機配額放行。調整任一開關須重啟。回退先於邊緣封鎖依賴配額的流量，再停用設定與 Feature。

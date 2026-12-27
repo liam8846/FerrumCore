@@ -2,6 +2,35 @@ use super::*;
 use crate::fixtures::{ENABLED, application, ids, local, post, probe, settings, start};
 
 #[tokio::test]
+async fn unrelated_modules_keep_their_own_activation_and_reload_contract() -> Result<(), ServerError>
+{
+    use ferrum_kernel::{ModuleDescriptor, Version};
+    let mut app = Application::default();
+    let mut raw = String::new();
+    for name in ["jwt", "identity", "redis", "http2"] {
+        let descriptor =
+            ModuleDescriptor::new(name.parse()?, name, Version::new(1, 0, 0), "自訂模組")?;
+        app = app.register(descriptor, [])?;
+        raw.push_str(&format!("[modules.{name}]\nenabled=true\nvalue=1\n"));
+    }
+    let on = settings(&raw);
+    let off = settings("");
+    assert!(off.changes(&on).restart.is_empty());
+    #[cfg(feature = "redis")]
+    let app = crate::redis_support::attach(app, &on, false, Instant::now().into_std()).await?;
+    check(&app, &on)?;
+    let mut service = Service::start(app, off.clone()).await?;
+    assert!(service.reload(on).await?);
+    assert!(
+        service
+            .reload(settings(&raw.replace("value=1", "value=2")))
+            .await?
+    );
+    assert!(service.reload(off).await?);
+    service.shutdown().await
+}
+
+#[tokio::test]
 async fn contract_and_routes_publish_together_or_reject_the_entire_change()
 -> Result<(), ServerError> {
     let app = application().contract(|routes| {

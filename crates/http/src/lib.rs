@@ -19,6 +19,8 @@ mod integration;
 mod metrics_server;
 mod policy;
 mod problem;
+#[cfg(feature = "redis")]
+mod redis_support;
 mod routes;
 mod server;
 mod service;

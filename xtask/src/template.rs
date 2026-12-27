@@ -126,6 +126,7 @@ fn new_directory(root: &Path, destination: &Path) -> io::Result<std::path::PathB
 }
 
 fn standard(root: &Path, input: &Path, output: &Path, framework: &Path) -> io::Result<()> {
+    copy_file(root, output, "deploy/redis-quota.cjs")?;
     for name in [
         ".cargo/config.toml",
         "apps/migrator/Cargo.toml",

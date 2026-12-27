@@ -11,6 +11,7 @@ workspace = true
 
 [features]
 default = []
+redis = ["ferrumcore-http/redis"]
 example = ["dep:ferrumcore-module-example", "dep:serde"]
 auth = ["auth-storage", "ferrumcore-module-auth/http"]
 auth-storage = ["postgres", "dep:ferrumcore-module-auth"]

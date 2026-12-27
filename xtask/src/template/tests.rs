@@ -171,6 +171,7 @@ fn assert_cookie_defaults(output: &Path) -> io::Result<()> {
 
 fn assert_deployment_files(root: &Path, output: &Path) -> io::Result<()> {
     for name in [
+        "deploy/redis-quota.cjs",
         "deploy/Caddyfile",
         "deploy/Caddy.Dockerfile",
         "deploy/test-caddy.sh",

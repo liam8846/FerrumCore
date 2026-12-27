@@ -82,6 +82,11 @@ const MODULE: &[Case] = &[
     ),
 ];
 
+const HTTP_ONLY: &[Case] = &[
+    (None, &[HTTP]),
+    (Some(""), &[HTTP]),
+    (Some("redis"), &[HTTP, REDIS]),
+];
 const BASIC: &[Case] = &[
     (None, &[HTTP]),
     (Some(""), &[HTTP]),
@@ -89,6 +94,7 @@ const BASIC: &[Case] = &[
 ];
 
 const APPLICATION: &[Case] = &[
+    (Some("redis"), &[HTTP, REDIS]),
     (
         Some("example,postgres"),
         &[HTTP, EXAMPLE, DB, POSTGRES, MIGRATION],
@@ -154,6 +160,7 @@ pub(super) fn check(root: &Path) -> io::Result<bool> {
     let mut failed = 0;
     for (manifest, name, cases) in [
         ("Cargo.toml", "ferrumcore", FACADE),
+        ("Cargo.toml", "ferrumcore-http", HTTP_ONLY),
         ("Cargo.toml", "ferrumcore-redis", REDIS_CASES),
         ("Cargo.toml", "ferrumcore-runtime", LIFECYCLE),
         ("Cargo.toml", "ferrumcore-module-example", EXAMPLE_CASES),

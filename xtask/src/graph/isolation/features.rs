@@ -44,6 +44,7 @@ pub(super) fn differences(
     for (package, feature, required) in [
         ("hyper", "http1", http),
         ("hyper", "server", http),
+        ("ferrumcore-http", "redis", http && redis),
         ("ferrumcore-redis", "driver", redis),
         ("ferrumcore-runtime", "controlled-files", files),
         ("rustix", "fs", files),

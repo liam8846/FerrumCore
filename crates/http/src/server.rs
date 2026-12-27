@@ -162,6 +162,12 @@ async fn assemble(
             return Err(ServerError::InvalidRoute);
         }
     }
+    #[cfg(feature = "redis")]
+    {
+        application =
+            crate::redis_support::attach(application, settings, options.openapi, end.into_std())
+                .await?;
+    }
     service::check(&application, settings)?;
     if Instant::now() >= end {
         return Err(ServerError::Dependency);
@@ -299,6 +305,13 @@ async fn serve(
         timeout_at(deadline, maintenance.join_next()),
         input.jobs.drain(deadline.into_std()),
     );
+    #[cfg(feature = "redis")]
+    if let Some(redis) = &service.redis {
+        redis
+            .close(deadline.into_std())
+            .await
+            .map_err(|_| ServerError::Dependency)?;
+    }
     if let Some(outcome) = maintained.map_err(|_| ServerError::Dependency)? {
         outcome.map_err(|_| ServerError::State)??;
     }
