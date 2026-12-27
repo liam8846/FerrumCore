@@ -45,4 +45,6 @@ pub use ferrum_config::{ModuleConfig, Settings};
 pub use integration::{RateLimitStats, RequestEvent};
 pub use policy::ClientInfo;
 pub use routes::{Application, ModuleBundle};
-pub use server::{ServerPlan, run, run_on_ephemeral_port, run_until};
+pub use server::{
+    ServerPlan, bootstrap, bootstrap_with_plan, run, run_on_ephemeral_port, run_until,
+};

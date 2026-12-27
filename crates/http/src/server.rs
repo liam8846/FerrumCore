@@ -21,9 +21,11 @@ use crate::service::{self, Service};
 use crate::source::{Input, monitor};
 use crate::{Application, ServerError};
 
+mod bootstrap;
 #[cfg(feature = "http2")]
 pub(crate) mod h2;
 mod plan;
+pub use bootstrap::{bootstrap, bootstrap_with_plan};
 pub use plan::ServerPlan;
 #[cfg(test)]
 mod tests;
@@ -139,6 +141,7 @@ async fn inspect(
         &application.health,
         &application.endpoints,
         &application.validators,
+        &application.typed_loaders,
         application.contract.as_ref(),
         &application.authenticators,
     )?;

@@ -48,13 +48,15 @@ pub(super) fn register(
             )
         })?;
     let bundle = ModuleBundle::new(ferrum_module_example::descriptor()?, [endpoint])
-        .with_config_validator(validate_config);
+        .with_typed_config(load_config);
     application.register_module(bundle)
 }
 
-fn validate_config(section: Option<&ModuleConfig>) -> Result<(), ServerError> {
+fn load_config(
+    section: Option<&ModuleConfig>,
+) -> Result<ferrum_module_example::ExampleConfig, ServerError> {
     let Some(section) = section else {
-        return Ok(());
+        return Ok(ferrum_module_example::ExampleConfig::default());
     };
     let module = ferrum_module_example::descriptor()?.id().clone();
     let parsed: ExampleSettings = section.deserialize().map_err(|_| {
@@ -62,8 +64,7 @@ fn validate_config(section: Option<&ModuleConfig>) -> Result<(), ServerError> {
     })?;
     ferrum_module_example::ExampleConfig::new(parsed.greeting_prefix).map_err(|err| {
         ServerError::module_config(ModuleConfigDiagnostic::from_validation(module, &err))
-    })?;
-    Ok(())
+    })
 }
 
 fn endpoint(store: Store) -> Result<Endpoint, ServerError> {
@@ -77,9 +78,9 @@ fn endpoint(store: Store) -> Result<Endpoint, ServerError> {
             let () = store;
             async move {
                 let prefix = ctx
-                    .module_config::<ExampleSettings>()?
-                    .and_then(|cfg| cfg.greeting_prefix);
-                let message = ferrum_module_example::greet_with(prefix.as_deref(), &input.name)
+                    .typed_config::<ferrum_module_example::ExampleConfig>()
+                    .and_then(ferrum_module_example::ExampleConfig::greeting_prefix);
+                let message = ferrum_module_example::greet_with(prefix, &input.name)
                     .map_err(ApiError::from)?;
                 #[cfg(feature = "postgres")]
                 if let Some(database) = &store {
@@ -105,7 +106,7 @@ async fn persist_greeting(
     database
         .transaction(
             ferrum_db_postgres::Isolation::ReadCommitted,
-            ctx.lifetime().deadline().into(),
+            ctx.lifetime().deadline(),
             async move |conn| {
                 ferrum_db_postgres::sqlx::query(
                     "INSERT INTO ferrum_example.greetings (operation_id, message) VALUES ($1, $2)",

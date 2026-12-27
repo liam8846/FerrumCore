@@ -236,6 +236,122 @@ async fn module_bundle_config_validator_and_hot_reload_update_context_safely()
     service.shutdown().await
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CachedDemoCfg {
+    prefix: Option<String>,
+}
+
+fn load_cached_demo_cfg(
+    section: Option<&ferrum_config::ModuleConfig>,
+    loads: &std::sync::atomic::AtomicUsize,
+) -> Result<CachedDemoCfg, ServerError> {
+    loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let Some(section) = section else {
+        return Ok(CachedDemoCfg { prefix: None });
+    };
+    let module = crate::fixtures::descriptor().id().clone();
+    let parsed: CachedDemoCfg = section.deserialize().map_err(|_| {
+        ServerError::module_config(crate::ModuleConfigDiagnostic::invalid_document(
+            module.clone(),
+        ))
+    })?;
+    if parsed.prefix.as_deref().is_some_and(str::is_empty) {
+        return Err(ServerError::module_config(
+            crate::ModuleConfigDiagnostic::invalid_value(
+                module,
+                Some("prefix"),
+                Some(ferrum_error::error_code!("demo.invalid_prefix")),
+            ),
+        ));
+    }
+    Ok(parsed)
+}
+
+#[tokio::test]
+async fn typed_module_config_caches_per_generation_and_rolls_back_on_reload_error()
+-> Result<(), ServerError> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::context::{Reply, RequestContext};
+    use crate::fixtures::descriptor;
+    use crate::routes::ModuleBundle;
+
+    let loads = Arc::new(AtomicUsize::new(0));
+    let app_for = |counter: Arc<AtomicUsize>| -> Result<Application, ServerError> {
+        let endpoint = Endpoint::post(
+            "demo.greet",
+            "/api/v1/greet",
+            |ctx: RequestContext, name: String| async move {
+                assert!(ctx.typed_config::<u64>().is_none());
+                let prefix = ctx
+                    .typed_config::<CachedDemoCfg>()
+                    .and_then(|cfg| cfg.prefix.as_deref())
+                    .unwrap_or("Hello");
+                Ok(Reply::ok(format!("{prefix}, {name}")))
+            },
+        )?
+        .public();
+        let bundle = ModuleBundle::new(descriptor(), [endpoint])
+            .with_typed_config(move |section| load_cached_demo_cfg(section, &counter));
+        Application::default().register_module(bundle)
+    };
+    let invalid = settings("[modules.demo]\nenabled=true\nprefix=''");
+    let check_loads = Arc::new(AtomicUsize::new(0));
+    assert!(matches!(
+        check(&app_for(Arc::clone(&check_loads))?, &invalid),
+        Err(ref err)
+            if err.module_config_diagnostic().is_some_and(|d| {
+                d.issue() == crate::ModuleConfigIssue::InvalidValue && d.field() == Some("prefix")
+            })
+    ));
+    assert_eq!(check_loads.load(Ordering::SeqCst), 1);
+
+    let mut service = Service::start(
+        app_for(Arc::clone(&loads))?,
+        settings("[modules.demo]\nenabled=true\nprefix='Hi'"),
+    )
+    .await?;
+    assert_eq!(loads.load(Ordering::SeqCst), 1);
+    let call = || {
+        axum::http::Request::post("/api/v1/greet")
+            .header(axum::http::header::HOST, "localhost")
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from("\"Ada\""))
+            .expect("建立請求")
+    };
+    for _ in 0..3 {
+        assert_eq!(
+            crate::fixtures::json(service.gate.respond(call(), ids(), local()).await).await,
+            serde_json::json!("Hi, Ada")
+        );
+    }
+    assert_eq!(loads.load(Ordering::SeqCst), 1);
+    assert!(
+        service
+            .reload(settings("[modules.demo]\nenabled=true\nprefix='Hey'"))
+            .await?
+    );
+    assert_eq!(loads.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        crate::fixtures::json(service.gate.respond(call(), ids(), local()).await).await,
+        serde_json::json!("Hey, Ada")
+    );
+    assert!(matches!(
+        service.reload(invalid).await,
+        Err(ref err)
+            if err.module_config_diagnostic().is_some_and(|d| {
+                d.issue() == crate::ModuleConfigIssue::InvalidValue && d.field() == Some("prefix")
+            })
+    ));
+    assert_eq!(loads.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        crate::fixtures::json(service.gate.respond(call(), ids(), local()).await).await,
+        serde_json::json!("Hey, Ada")
+    );
+    service.shutdown().await
+}
+
 #[tokio::test(start_paused = true)]
 async fn parent_deadline_limits_the_grace_period_before_lease_cancellation()
 -> Result<(), ServerError> {

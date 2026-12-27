@@ -7,7 +7,7 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, get};
-use ferrum_config::{ModuleConfig, Settings};
+use ferrum_config::Settings;
 use ferrum_health::{Health, Snapshot};
 use ferrum_kernel::{ModuleDescriptor, ModuleId};
 use ferrum_runtime::Registry;
@@ -22,8 +22,15 @@ use crate::{RouteDiagnostic, RouteIssue, ServerError};
 #[cfg(test)]
 pub(crate) use crate::endpoint::{BODY_LIMIT, encode, valid_path};
 
+mod bundle;
 #[cfg(test)]
 mod tests;
+
+pub use bundle::ModuleBundle;
+use bundle::collect_module_configs;
+pub(crate) use bundle::{
+    ConfigValidator, TypedConfig, TypedConfigLoader, load_typed_configs, validate_enabled_modules,
+};
 
 const NEVER_READY: u64 = 0;
 const ALWAYS_READY: u64 = u64::MAX;
@@ -84,42 +91,6 @@ impl SharedHealth {
 }
 
 pub(crate) type HealthState = Arc<SharedHealth>;
-pub(crate) type ConfigValidator =
-    Arc<dyn Fn(Option<&ModuleConfig>) -> Result<(), ServerError> + Send + Sync>;
-
-/// 封裝模組描述、端點與選配設定驗證器的組裝單位，支援設定熱重載前驗證。
-pub struct ModuleBundle {
-    descriptor: ModuleDescriptor,
-    endpoints: Vec<Endpoint>,
-    validator: Option<ConfigValidator>,
-}
-
-impl ModuleBundle {
-    /// 建立模組組裝單位，預設不附帶自訂設定驗證器。
-    pub fn new(
-        descriptor: ModuleDescriptor,
-        endpoints: impl IntoIterator<Item = Endpoint>,
-    ) -> Self {
-        Self {
-            descriptor,
-            endpoints: endpoints.into_iter().collect(),
-            validator: None,
-        }
-    }
-
-    /// 掛載在啟動與熱重載前執行的模組設定驗證器。驗證失敗將拒絕整批設定切換。
-    pub fn with_config_validator<F>(mut self, validator: F) -> Self
-    where
-        F: Fn(Option<&ModuleConfig>) -> Result<(), ServerError> + Send + Sync + 'static,
-    {
-        self.validator = Some(Arc::new(validator));
-        self
-    }
-
-    pub(crate) fn into_parts(self) -> (ModuleDescriptor, Vec<Endpoint>, Option<ConfigValidator>) {
-        (self.descriptor, self.endpoints, self.validator)
-    }
-}
 
 /// 本機與反向代理服務的組裝清單。未登錄任何業務模組時只提供三個最低限度的公開探針。
 pub struct Application {
@@ -134,6 +105,7 @@ pub struct Application {
     pub(crate) registry: Registry,
     pub(crate) endpoints: BTreeMap<ModuleId, Vec<Endpoint>>,
     pub(crate) validators: BTreeMap<ModuleId, ConfigValidator>,
+    pub(crate) typed_loaders: BTreeMap<ModuleId, TypedConfigLoader>,
     ids: BTreeSet<&'static str>,
     paths: BTreeSet<(HttpMethod, &'static str)>,
     pub(crate) namespace: &'static str,
@@ -160,6 +132,7 @@ impl Default for Application {
             registry: Registry::default(),
             endpoints: BTreeMap::new(),
             validators: BTreeMap::new(),
+            typed_loaders: BTreeMap::new(),
             ids: BTreeSet::new(),
             paths: BTreeSet::new(),
             namespace: "urn:ferrum:problem:",
@@ -257,13 +230,16 @@ impl Application {
         self.register_module(ModuleBundle::new(module, endpoints))
     }
 
-    /// 登錄完整的模組組裝單位（含選配設定驗證器）。
+    /// 登錄完整的模組組裝單位（含選配設定驗證器與強型別設定載入器）。
     pub fn register_module(mut self, bundle: ModuleBundle) -> Result<Self, ServerError> {
-        let (module, endpoints, validator) = bundle.into_parts();
+        let (module, endpoints, validator, typed_loader) = bundle.into_parts();
         let owner = module.id().clone();
         self.registry.register(module)?;
         if let Some(validator) = validator {
             self.validators.insert(owner.clone(), validator);
+        }
+        if let Some(typed_loader) = typed_loader {
+            self.typed_loaders.insert(owner.clone(), typed_loader);
         }
         let routes = self.endpoints.entry(owner.clone()).or_default();
         for route in endpoints {
@@ -323,11 +299,13 @@ impl Routes {
         health: &HealthState,
         endpoints: &BTreeMap<ModuleId, Vec<Endpoint>>,
         validators: &BTreeMap<ModuleId, ConfigValidator>,
+        typed_loaders: &BTreeMap<ModuleId, TypedConfigLoader>,
         contract: Option<&Contract>,
         authenticators: &Authenticators,
     ) -> Result<Self, ServerError> {
         check_auth_coverage(endpoints, authenticators.headers.is_some())?;
         validate_enabled_modules(&settings, validators)?;
+        let typed_configs = load_typed_configs(&settings, typed_loaders)?;
         let active: Vec<_> = settings
             .enabled()
             .filter_map(|id| {
@@ -352,6 +330,7 @@ impl Routes {
             health_routes(health, &settings),
             &active,
             &settings,
+            &typed_configs,
             authenticators,
         );
         let limit = settings.max_request_bytes();
@@ -486,33 +465,11 @@ fn check_single_endpoint(
     Ok(())
 }
 
-pub(crate) fn validate_enabled_modules(
-    settings: &Settings,
-    validators: &BTreeMap<ModuleId, ConfigValidator>,
-) -> Result<(), ServerError> {
-    for id in settings.enabled() {
-        if let Some(validate) = validators.get(id) {
-            validate(settings.module_section(id).as_ref())?;
-        }
-    }
-    Ok(())
-}
-
-fn collect_module_configs(settings: &Settings) -> BTreeMap<ModuleId, Arc<ModuleConfig>> {
-    settings
-        .enabled()
-        .filter_map(|id| {
-            settings
-                .module_section(id)
-                .map(|section| (id.clone(), Arc::new(section)))
-        })
-        .collect()
-}
-
 fn mount_active_routes(
     mut router: Router,
     active: &[(ModuleId, &Endpoint)],
     settings: &Settings,
+    typed_configs: &BTreeMap<ModuleId, TypedConfig>,
     authenticators: &Authenticators,
 ) -> Router {
     let module_configs = collect_module_configs(settings);
@@ -538,6 +495,7 @@ fn mount_active_routes(
             request_limit: req_limit,
             response_limit: resp_limit,
             module_config: module_configs.get(module_id).cloned(),
+            typed_config: typed_configs.get(module_id).cloned(),
         };
         let bound = policy.bind(endpoint.contract_router(), authenticators.clone());
         let method_router = grouped

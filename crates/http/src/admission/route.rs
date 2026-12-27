@@ -51,6 +51,7 @@ pub(crate) struct RoutePolicy {
     pub(crate) request_limit: usize,
     pub(crate) response_limit: usize,
     pub(crate) module_config: Option<Arc<ModuleConfig>>,
+    pub(crate) typed_config: Option<crate::routes::TypedConfig>,
 }
 
 struct BoundPolicy {
@@ -136,6 +137,7 @@ impl RoutePolicy {
                     query: admission.query,
                     principal,
                     module_config: self.module_config.clone(),
+                    typed_config: self.typed_config.clone(),
                     response_limit: self.response_limit,
                 });
                 next.run(request).await
