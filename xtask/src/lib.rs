@@ -167,6 +167,22 @@ const JWT: &[Step] = &[
         "cargo build --release --locked -p ferrumcore-jwt --features verify --example jwt_check",
     ),
     ("jwt-verification", "node .github/scripts/jwt-evidence.cjs"),
+    (
+        "jwt-standalone",
+        "cargo build --locked --release -p ferrumcore-server --features jwt",
+    ),
+    (
+        "jwt-http",
+        "node tests/postgres/examples/jwt_http.cjs --standalone",
+    ),
+    (
+        "jwt-combined",
+        "cargo build --locked --release -p ferrumcore-server --features jwt,auth,openapi",
+    ),
+    (
+        "jwt-session",
+        "cargo run --locked --manifest-path tests/postgres/Cargo.toml --target-dir target/pg-suite --example auth_e2e -- --jwt",
+    ),
 ];
 const REDIS: &[Step] = &[("redis", "node .github/scripts/redis-evidence.cjs")];
 const CADDY: &[Step] = &[("caddy", "caddy")];

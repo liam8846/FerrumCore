@@ -221,6 +221,8 @@ impl Application {
 
 #[derive(Clone, Default)]
 pub(crate) struct Authenticators {
+    #[cfg(feature = "jwt")]
+    pub(crate) jwt: Option<Arc<crate::jwt::Access>>,
     pub(crate) headers: Option<Arc<dyn Authenticator>>,
     pub(crate) cookie: Option<Arc<dyn CookieAuthenticator>>,
 }
@@ -295,6 +297,7 @@ pub(crate) fn check_auth_coverage(
     if !has_authenticator
         && endpoints.values().flatten().any(|ep| {
             ep.auth() != AuthRequirement::Public
+                && !ep.accepts_jwt()
                 && ep
                     .cookie_policy()
                     .and_then(crate::CookiePolicy::credential)
@@ -311,6 +314,13 @@ pub(crate) fn check_endpoint_coverage(
     settings: &Settings,
     authenticators: &Authenticators,
 ) -> Result<(), ServerError> {
+    #[cfg(feature = "jwt")]
+    if crate::jwt::registered(endpoints)
+        && settings.enabled().any(|id| id.as_str() == "jwt")
+        && !ferrum_config::IpNet::restricted_proxies(settings.trusted_proxies())
+    {
+        return Err(ServerError::Argument);
+    }
     for endpoint in settings
         .enabled()
         .filter_map(|id| endpoints.get(id))
@@ -321,6 +331,9 @@ pub(crate) fn check_endpoint_coverage(
             .unwrap_or(settings.max_response_bytes())
             < endpoint.min_response_bytes
         {
+            return Err(ServerError::InvalidRoute);
+        }
+        if endpoint.accepts_jwt() && !settings.enabled().any(|id| id.as_str() == "jwt") {
             return Err(ServerError::InvalidRoute);
         }
         if let Some(policy) = endpoint.cookie_policy()
@@ -373,6 +386,14 @@ fn mount_active_routes(
         let resp_limit = endpoint.max_response_bytes().unwrap_or(default_resp);
         let policy = RoutePolicy {
             name: endpoint.id(),
+            #[cfg(feature = "jwt")]
+            jwt: endpoint.jwt_requirement(),
+            #[cfg(feature = "jwt")]
+            session_route: crate::SessionRoute::allows(
+                endpoint.method(),
+                endpoint.id(),
+                endpoint.path(),
+            ),
             auth: endpoint.auth(),
             cookies: endpoint.cookie_policy().cloned().map(Arc::new),
             same_site: settings.cookie_same_site(),
@@ -403,6 +424,10 @@ fn health_routes(health: &HealthState, settings: &Settings) -> Router {
         let state = Arc::clone(health);
         let policy = RoutePolicy {
             name,
+            #[cfg(feature = "jwt")]
+            jwt: None,
+            #[cfg(feature = "jwt")]
+            session_route: false,
             auth: AuthRequirement::Public,
             cookies: None,
             same_site: settings.cookie_same_site(),

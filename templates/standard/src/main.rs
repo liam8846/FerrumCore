@@ -7,6 +7,8 @@ use ferrum_http::{Application, ServerError};
 
 #[cfg(feature = "example")]
 mod example;
+#[cfg(feature = "jwt")]
+mod identity;
 #[cfg(feature = "metrics")]
 mod metrics;
 #[cfg(feature = "postgres")]
@@ -80,8 +82,14 @@ fn assemble(deps: &RuntimeDeps) -> Result<Application, ServerError> {
     let application = application.with_redis();
     #[cfg(feature = "openapi")]
     let catalog = ferrum_openapi::Catalog::default();
-    #[cfg(all(feature = "example", feature = "openapi"))]
+    #[cfg(all(any(feature = "example", feature = "jwt"), feature = "openapi"))]
     let mut catalog = catalog;
+    #[cfg(feature = "jwt")]
+    let application = identity::register(
+        application,
+        #[cfg(feature = "openapi")]
+        &mut catalog,
+    )?;
     #[cfg(feature = "example")]
     let application = {
         #[cfg(feature = "postgres")]

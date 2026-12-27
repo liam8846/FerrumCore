@@ -196,6 +196,10 @@ impl Service {
         if self.redis_registered && changed.modules.iter().any(|id| id.as_str() == "redis") {
             return true;
         }
+        #[cfg(feature = "jwt")]
+        if crate::jwt::requires_restart(&self.endpoints, previous, next) {
+            return true;
+        }
         !changed.restart.is_empty()
     }
 
@@ -208,6 +212,12 @@ impl Service {
         let prepare_timeout = settings.prepare_timeout();
         let drain_timeout = settings.drain_timeout();
         let authenticators = self.authenticators.clone();
+        #[cfg(feature = "jwt")]
+        let authenticators = if crate::jwt::registered(&self.endpoints) {
+            crate::jwt::prepare(authenticators, &settings, end.into_std()).await?
+        } else {
+            authenticators
+        };
         let routes = Routes::build(
             settings,
             &self.health,
@@ -264,6 +274,10 @@ impl Service {
         let end = self.begin_shutdown();
         self.health.write().map_err(|_| ServerError::State)?.drain();
         let stopped = timeout_at(end, self.runtime.shutdown_until(end.into_std())).await;
+        #[cfg(feature = "jwt")]
+        if let Some(access) = &self.authenticators.jwt {
+            access.jobs.drain(end.into_std()).await?;
+        }
         stopped.map_err(|_| ServerError::Shutdown)??;
         if Instant::now() >= end {
             return Err(ServerError::Shutdown);

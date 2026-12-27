@@ -89,6 +89,8 @@ const HTTP_ONLY: &[Case] = &[
     (None, &[HTTP]),
     (Some(""), &[HTTP]),
     (Some("redis"), &[HTTP, REDIS]),
+    (Some("jwt"), &[HTTP, JWT]),
+    (Some("redis,jwt"), &[HTTP, REDIS, JWT]),
 ];
 const BASIC: &[Case] = &[
     (None, &[HTTP]),
@@ -97,6 +99,7 @@ const BASIC: &[Case] = &[
 ];
 
 const APPLICATION: &[Case] = &[
+    (Some("jwt"), &[HTTP, JWT]),
     (Some("redis"), &[HTTP, REDIS]),
     (
         Some("example,postgres"),

@@ -90,6 +90,7 @@ async fn client(f: &Fixture<'_>, password: &SecretString) -> Result {
         .current_dir(root)
         .arg(match std::env::args().nth(1).as_deref() {
             None => "tests/postgres/examples/auth_e2e.cjs",
+            Some("--jwt") => "tests/postgres/examples/jwt_http.cjs",
             Some("--redis") => "tests/postgres/examples/redis_http.cjs",
             _ => return Err("未知的驗證模式".into()),
         })

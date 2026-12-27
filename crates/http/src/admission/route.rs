@@ -40,6 +40,10 @@ pub(super) struct BodyLimitRejected;
 
 #[derive(Clone)]
 pub(crate) struct RoutePolicy {
+    #[cfg(feature = "jwt")]
+    pub(crate) jwt: Option<AuthRequirement>,
+    #[cfg(feature = "jwt")]
+    pub(crate) session_route: bool,
     pub(crate) name: &'static str,
     pub(crate) auth: AuthRequirement,
     pub(crate) cookies: Option<Arc<CookiePolicy>>,
@@ -153,6 +157,23 @@ impl RoutePolicy {
         Ok(cookies)
     }
 
+    #[cfg(feature = "jwt")]
+    fn conflicts_with_authorization(&self, headers: &HeaderMap) -> bool {
+        use axum::http::header::{AUTHORIZATION, COOKIE};
+
+        if !headers.contains_key(AUTHORIZATION) {
+            return false;
+        }
+        let cookie_only = self.jwt.is_none()
+            && self
+                .cookies
+                .as_deref()
+                .and_then(CookiePolicy::credential)
+                .is_some();
+        let mixed = headers.contains_key(COOKIE) && self.name.starts_with("auth.");
+        self.session_route || cookie_only || mixed
+    }
+
     async fn authorize(
         &self,
         authenticators: &Authenticators,
@@ -161,8 +182,20 @@ impl RoutePolicy {
         cookies: &RequestCookies,
         lifetime: &crate::AuthenticationContext,
     ) -> Result<Option<Principal>, ApiError> {
+        #[cfg(feature = "jwt")]
+        if authenticators.jwt.is_some() && self.conflicts_with_authorization(headers) {
+            return Err(ApiError::unauthorized());
+        }
         if self.auth == AuthRequirement::Public {
             return Ok(None);
+        }
+        #[cfg(feature = "jwt")]
+        if let Some(extra) = self.jwt
+            && (headers.contains_key(axum::http::header::AUTHORIZATION) || self.cookies.is_none())
+        {
+            let principal = crate::jwt::authenticate(authenticators, headers, admission).await?;
+            Self::check_scope(&principal, extra)?;
+            return self.authorized(principal);
         }
         let auth_headers;
         let task = if let Some(name) = self.cookies.as_deref().and_then(CookiePolicy::credential) {
@@ -194,12 +227,21 @@ impl RoutePolicy {
                 ferrum_error::error_code!("http.timeout"),
             )
         })??;
-        if let AuthRequirement::Scope(required) = self.auth
+        self.authorized(principal)
+    }
+
+    fn authorized(&self, principal: Principal) -> Result<Option<Principal>, ApiError> {
+        Self::check_scope(&principal, self.auth)?;
+        Ok(Some(principal))
+    }
+
+    fn check_scope(principal: &Principal, requirement: AuthRequirement) -> Result<(), ApiError> {
+        if let AuthRequirement::Scope(required) = requirement
             && !principal.has_scope(required)
         {
             return Err(ApiError::forbidden());
         }
-        Ok(Some(principal))
+        Ok(())
     }
 
     fn commit_cookies(&self, response: &mut Response, unsafe_method: bool) {

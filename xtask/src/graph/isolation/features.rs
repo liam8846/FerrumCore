@@ -45,6 +45,7 @@ pub(super) fn differences(
     for (package, feature, required) in [
         ("hyper", "http1", http),
         ("hyper", "server", http),
+        ("ferrumcore-http", "jwt", http && jwt),
         ("ferrumcore-http", "redis", http && redis),
         ("ferrumcore-jwt", "verify", jwt),
         ("ferrumcore-redis", "driver", redis),

@@ -25,6 +25,13 @@ enabled = false
 [modules.auth]
 enabled = false
 
+[modules.jwt]
+enabled = false
+# generation = 1
+
+[modules.identity]
+enabled = false
+
 [modules.redis]
 enabled = false
 # source_limit = true

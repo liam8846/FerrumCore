@@ -145,15 +145,35 @@ pub(super) fn for_endpoint(
     operation: &Operation,
     endpoint: &Endpoint,
 ) -> Result<Operation, ContractError> {
-    let Some(policy) = endpoint.cookie_policy() else {
+    if endpoint.cookie_policy().is_none() && !endpoint.accepts_jwt() {
         return Ok(operation.clone());
-    };
+    }
     let mut operation = serde_json::to_value(operation).map_err(|_| ContractError::Invalid)?;
     let operation_fields = operation.as_object_mut().ok_or(ContractError::Invalid)?;
+    if let Some(extra) = endpoint.jwt_requirement() {
+        let scopes: BTreeSet<_> = [endpoint.auth(), extra]
+            .into_iter()
+            .filter_map(|requirement| match requirement {
+                AuthRequirement::Scope(name) => Some(name),
+                _ => None,
+            })
+            .collect();
+        operation_fields.insert("x-jwt-required-scopes".into(), json!(scopes));
+    }
+    let Some(policy) = endpoint.cookie_policy() else {
+        return serde_json::from_value(operation).map_err(|_| ContractError::Invalid);
+    };
     if let Some(name) = policy.credential() {
         let mut security = Map::new();
         security.insert(cookie_scheme(name), json!([]));
-        operation_fields.insert("security".into(), json!([security]));
+        operation_fields.insert(
+            "security".into(),
+            if endpoint.accepts_jwt() {
+                json!([security,{"bearerAuth":[]}])
+            } else {
+                json!([security])
+            },
+        );
     }
     if endpoint.method() != HttpMethod::Get {
         let parameters = operation_fields

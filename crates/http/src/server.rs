@@ -169,6 +169,11 @@ async fn assemble(
                 .await?;
     }
     service::check(&application, settings)?;
+    #[cfg(feature = "jwt")]
+    if options.check && crate::jwt::registered(&application.endpoints) {
+        application.authenticators =
+            crate::jwt::prepare(application.authenticators, settings, end.into_std()).await?;
+    }
     if Instant::now() >= end {
         return Err(ServerError::Dependency);
     }

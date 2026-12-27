@@ -54,6 +54,7 @@ struct Binding {
     method: HttpMethod,
     path: &'static str,
     auth: AuthRequirement,
+    jwt: Option<AuthRequirement>,
     compatible: fn(&Endpoint) -> bool,
     models: Vec<Model>,
     operation: Operation,
@@ -64,6 +65,7 @@ impl Binding {
         self.method == endpoint.method()
             && self.path == endpoint.path()
             && self.auth == endpoint.auth()
+            && self.jwt == endpoint.jwt_requirement()
             && (self.compatible)(endpoint)
     }
 }
@@ -163,6 +165,7 @@ impl Catalog {
                 method: endpoint.method(),
                 path: endpoint.path(),
                 auth: endpoint.auth(),
+                jwt: endpoint.jwt_requirement(),
                 compatible: Endpoint::matches::<I, O>,
                 models,
                 operation,
@@ -216,6 +219,7 @@ impl Catalog {
                 method: endpoint.method(),
                 path: endpoint.path(),
                 auth: endpoint.auth(),
+                jwt: endpoint.jwt_requirement(),
                 compatible: Endpoint::matches::<(), O>,
                 models,
                 operation,
@@ -281,6 +285,7 @@ impl Catalog {
                 .and_then(ferrum_http::CookiePolicy::credential)
             {
                 cookies.insert(name);
+                has_bearer |= endpoint.accepts_jwt();
             } else if entry.auth != AuthRequirement::Public {
                 has_bearer = true;
             }

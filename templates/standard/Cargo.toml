@@ -66,6 +66,7 @@ workspace = true
 
 [features]
 default = []
+jwt = ["ferrumcore-http/jwt","dep:ferrumcore-kernel","dep:serde"]
 redis = ["ferrumcore-http/redis"]
 example = ["dep:ferrumcore-module-example", "dep:serde"]
 auth = ["auth-storage", "ferrumcore-module-auth/http"]
@@ -75,6 +76,7 @@ metrics = ["dep:ferrumcore-metrics"]
 openapi = ["dep:ferrumcore-openapi", "dep:utoipa", "ferrumcore-module-auth?/schema"]
 
 [dependencies]
+ferrumcore-kernel = { workspace = true, optional = true }
 ferrumcore-db-postgres = { workspace = true, optional = true }
 ferrumcore-error = { workspace = true, optional = true }
 ferrumcore-health = { workspace = true, optional = true }

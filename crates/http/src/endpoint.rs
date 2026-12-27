@@ -1,3 +1,4 @@
+mod credentials;
 mod dispatch;
 use dispatch::{run_json_context, run_query_context};
 use std::any::TypeId;
@@ -140,6 +141,7 @@ pub struct Endpoint {
     pub(crate) min_response_bytes: usize,
     max_response_bytes: Option<usize>,
     success_status: SuccessStatus,
+    jwt: Option<AuthRequirement>,
     auth: AuthRequirement,
     cookies: Option<CookiePolicy>,
 }
@@ -413,6 +415,7 @@ impl Endpoint {
             min_response_bytes: 0,
             max_response_bytes: None,
             success_status: SuccessStatus::Ok,
+            jwt: None,
             auth: AuthRequirement::Public,
             cookies: None,
         }
@@ -453,6 +456,10 @@ impl Endpoint {
     /// ```
     pub fn with_cookie_policy(mut self, policy: CookiePolicy) -> Result<Self, ServerError> {
         if self.cookies.is_some()
+            || (self.accepts_jwt()
+                && (self.method != HttpMethod::Get
+                    || policy.credential().is_none()
+                    || policy.can_write()))
             || policy.is_empty()
             || (self.method == HttpMethod::Get && policy.can_write())
         {

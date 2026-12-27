@@ -268,12 +268,13 @@ Caddy 自行產生的 5xx 回應保留原狀態，使用 `http.upstream_failed`�
 
 ## 第二階段選配功能
 
-伺服器與 standard 可單獨或合併編入下列 Feature。編入後仍須在設定檔明確開啟，所有開關預設關閉。minimal 維持無外部服務。編譯範例為 `cargo build --locked -p ferrumcore-server --features redis`。
+伺服器與 standard 可單獨或合併編入下列 Feature。編入後仍須在設定檔明確開啟，所有開關預設關閉。minimal 維持無外部服務。編譯範例為 `cargo build --locked -p ferrumcore-server --features redis,jwt`。
 
 | Feature | 執行期設定 | 必要條件與操作 |
 |---|---|---|
 | redis | modules.redis.enabled | [TLS 與 ACL](crates/redis/README.md)，另選 source_limit 或 login_limit。後者要求 auth。保留本機限制與 PostgreSQL Session。 |
-整合測試需 Docker、Node.js 及 OpenSSL。Redis 測試使用固定摘要映像，檢查 TLS、ACL、故障復原與 Release 延遲。執行 `cargo xtask redis` 檢查真實服務。
+| jwt | modules.jwt.enabled、generation | [本機公鑰及即時撤銷](crates/jwt/README.md)，兩個身分查詢端點使用 JWT 時均要求 identity.read。共存端點另開 modules.identity、auth 與 Cookie。 |
+整合測試需 Docker、Node.js 及 OpenSSL。Redis 測試使用固定摘要映像，檢查 TLS、ACL、故障復原與 Release 延遲。執行 `cargo xtask redis`、`cargo xtask jwt` 檢查真實服務。
 
 ---
 

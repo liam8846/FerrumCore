@@ -16,6 +16,8 @@ mod error;
 #[cfg(test)]
 mod fixtures;
 mod integration;
+#[cfg(feature = "jwt")]
+mod jwt;
 mod metrics_server;
 mod policy;
 mod problem;

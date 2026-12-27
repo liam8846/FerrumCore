@@ -151,7 +151,7 @@ pub(super) fn platforms(root: &Path) -> io::Result<usize> {
             ("ferrumcore-runtime", "controlled-files", true),
             ("ferrumcore", "jwt", true),
             ("ferrumcore", "redis", true),
-            ("ferrumcore-server", "auth,redis", true),
+            ("ferrumcore-server", "auth,redis,jwt", true),
         ] {
             let graph = tree(root, "Cargo.toml", Some(package), Some(features), target)?;
             let parsed = validate(&graph, false)?;

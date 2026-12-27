@@ -38,9 +38,9 @@ HTTP/1.1 使用從接收請求起算的絕對期限。等待分散式限流及�
 
 ## 設定、代理與認證標頭
 
-僅信任實體對端命中白名單的轉送資訊。啟動和重載的設定檔讀取方式見[執行期套件](../runtime/README.md)。
+啟用內建 JWT 時，`http.trusted_proxies` 必須有明確限制。設定檢查、啟動和重載均拒絕空清單、涵蓋整個 IPv4、IPv6 或 IPv4 映射空間的單一或合併網段。僅信任實體對端命中白名單的轉送資訊。啟動和重載的設定檔讀取方式見[執行期套件](../runtime/README.md)。
 
-`AuthHeaders` 最多保留 16 個單值標頭，每值上限 4,096 位元組。先處理唯一的 `Authorization`，剩餘欄位供 `x-*`，偵錯只顯示計數。
+`AuthHeaders` 最多保留 16 個單值標頭，每值上限 4,096 位元組。先處理唯一的 `Authorization`，剩餘欄位供 `x-*`，偵錯只顯示計數。內建 JWT 驗證器遇到重複、混合或無效憑證時拒絕。
 
 ## Cookie Session 與 Refresh Cookie
 
@@ -51,3 +51,13 @@ HTTP/1.1 使用從接收請求起算的絕對期限。等待分散式限流及�
 Cookie 須經可信任 HTTPS 反代，固定使用 `__Host-`、`Secure`、`HttpOnly` 和 `Path=/`。`SameSite` 預設 `strict`。非安全方法須攜帶核准的 `Origin` 與 `X-CSRF-Protection: 1`。最終回應強制 `Cache-Control: no-store`。
 
 在 [modules.redis] 下分別以 source_limit=true 啟用來源額度、login_limit=true 啟用登入額度，兩者預設關閉，均須 enabled=true。登入額度另需啟用 auth 並登錄固定 POST /api/auth/login。以可信代理解析後的 IP 計算。本機來源保護先執行，健康探針豁免，其他請求包含預檢適用來源額度。登入嘗試在本文及認證前計入，因此無效本文仍消耗額度。兩個桶獨立扣取，後續失敗不退款。本機登入保護、CSRF、Session、授權及資料庫撤銷檢查保留。超額回 429 及 Retry-After，容量不足、取消或 Redis 故障回 503，禁止轉用單機配額放行。調整任一開關須重啟。回退先於邊緣封鎖依賴配額的流量，再停用設定與 Feature。
+
+## JWT 身分查詢
+
+編入 jwt，並在 [modules.jwt] 設 enabled=true 與正整數 generation。FERRUM_JWT_DIRECTORY 指向受控絕對目錄，放置 keys-1.json 等對應世代的不可變公鑰政策與 active.json。停用時不要求檔案或背景工作。只在可信代理確認 HTTPS 後使用。GET /api/v1/jwt/me 明確要求 Bearer 和 identity.read。另啟用 auth、Cookie 及 [modules.identity] 的 enabled=true 才開放 GET /api/v1/identity/me 以 Session 或 JWT 擇一。兩個端點以 JWT 存取時均須具備 `identity.read`。混合端點以 `with_jwt_scope` 附加 JWT 範圍，Session 沿用既有需求。額外範圍與端點共用範圍同時生效，OpenAPI 的 `x-jwt-required-scopes` 列出 JWT 所需的範圍。帶有 Authorization 和 Cookie 時拒絕，驗證失敗不切換。JWT 主體固定有 jwt. 前綴。Session 路徑維持原本 PostgreSQL 撤銷檢查。
+
+啟用 JWT 驗證器時，`SessionRoute` 以方法、操作識別碼和路徑三者辨識登入、身分查詢、輪替、登出與全部登出，這五個端點一律拒絕 `Authorization`。單純以 `auth.` 開頭的自訂標頭認證操作仍使用其登錄的 `Authenticator`，但此命名空間同送 Cookie 和 Authorization 仍遭拒絕。僅支援 Cookie 憑證的操作不接受替代標頭。
+
+active.json 是單行 JSON 物件，包含 issuer、audience 及 entries 陣列，各項必須包含 sub、jti、expires（Unix 秒）和 scopes（字串陣列）。簽發者與受眾必須為 1 至 256 個可見 ASCII 字元。每個 sub 為 1 至 120 個字元，jti 為 16 至 128 個字元，僅准英數與 `._-`。拒絕重複 jti、超過 64 項或重複的範圍、未知或重複欄位，以及把公鑰、宣告或授權物件改為位置陣列。任何無效項目都會使整份允許清單失效。撤銷時以同一目錄的原子替換移除對應項目，所有實例必須使用具一致讀取保證的同一權威來源。禁止非同步鏡像與本機權限快取。每次請求雙讀並比對，檔案最多 64 KiB、256 項。每服務最多 16 個阻塞工作，期限採父期限與 500 毫秒的較早者，已執行的阻塞工作即使逾時也持有許可至完成。缺少授權回 401、權限不足回 403、讀取異常或容量不足回 503。讀取後才撤銷不追溯已完成的授權決策。
+
+輪替先發布新世代檔，再原子更新設定 generation。只有整體路由準備成功才切換。失敗保留前一世代，執行中拒絕倒退。同世代不重讀金鑰，重啟時部署方須保障設定不可回滾。緊急撤銷先移除允許項目並封鎖端點。停用先封鎖兩個新增路徑，停用 identity 與 jwt 後重啟，再移除 Feature。不得將複製舊檔案作為撤銷復原方式。
