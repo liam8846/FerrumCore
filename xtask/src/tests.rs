@@ -71,6 +71,8 @@ fn standalone_commands_match_the_verified_steps() {
         ("coverage", COVERAGE),
         ("audit", AUDIT),
         ("templates", TEMPLATES),
+        ("http2", HTTP2),
+        ("http2-linux", HTTP2_LINUX),
         ("jwt", JWT),
         ("redis", REDIS),
         ("caddy", CADDY),

@@ -268,13 +268,17 @@ Caddy 自行產生的 5xx 回應保留原狀態，使用 `http.upstream_failed`�
 
 ## 第二階段選配功能
 
-伺服器與 standard 可單獨或合併編入下列 Feature。編入後仍須在設定檔明確開啟，所有開關預設關閉。minimal 維持無外部服務。編譯範例為 `cargo build --locked -p ferrumcore-server --features redis,jwt`。
+伺服器與 standard 可單獨或合併編入下列 Feature。編入後仍須在設定檔明確開啟，所有開關預設關閉。minimal 維持無外部服務。編譯範例為 `cargo build --locked -p ferrumcore-server --features redis,jwt,http2`。
 
 | Feature | 執行期設定 | 必要條件與操作 |
 |---|---|---|
 | redis | modules.redis.enabled | [TLS 與 ACL](crates/redis/README.md)，另選 source_limit 或 login_limit。後者要求 auth。保留本機限制與 PostgreSQL Session。 |
 | jwt | modules.jwt.enabled、generation | [本機公鑰及即時撤銷](crates/jwt/README.md)，兩個身分查詢端點使用 JWT 時均要求 identity.read。共存端點另開 modules.identity、auth 與 Cookie。 |
-整合測試需 Docker、Node.js 及 OpenSSL。Redis 測試使用固定摘要映像，檢查 TLS、ACL、故障復原與 Release 延遲。執行 `cargo xtask redis`、`cargo xtask jwt` 檢查真實服務。
+| http2 | modules.http2.enabled | [受控內網及容量](crates/http/README.md)，明確指定可信代理，啟用與停用需重啟。 |
+
+在部署設定中將 FERRUM_UPSTREAM_PROTOCOL 設為 h2c，對應上游必須專用於此協定。預設 1.1。Caddy 對外 TLS 與 HTTP/2、HTTP/3 設定不隨之變動。切換時先在新埠準備服務並驗證健康，再切換代理，保留舊埠至排空。不要把明文埠公開。若環境改寫 SETTINGS，請維持 HTTP/1.1，直到能確認代理至上游的交握與預算。
+
+整合測試需 Docker、Node.js 及 OpenSSL。Redis 測試使用固定摘要映像，檢查 TLS、ACL、故障復原與 Release 延遲。執行 `cargo xtask redis`、`cargo xtask jwt`、`cargo xtask http2` 檢查真實服務、認證與本機傳輸。另以 `cargo fetch --locked` 備齊原始碼後執行 `cargo xtask http2-linux`，需要 Linux 容器、tar、Node.js 與 Docker。測試在隔離網路內以鎖定版本離線建置，驗證協定、真實 Caddy TLS、跨連線容量及停機。建置測試映像需可取得固定版本的工具與 Caddy 外掛。
 
 ---
 

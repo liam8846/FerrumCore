@@ -2,7 +2,11 @@ use super::*;
 use serde_json::Value;
 use std::process::Command;
 
-const SAFETY: &[&str] = &["redis", "jwt", "http", "auth", "openapi", "postgres"];
+const SAFETY: &[&str] = &[
+    "redis", "jwt", "http2", "http", "auth", "openapi", "postgres",
+];
+#[cfg(test)]
+const FACADE_WIDTH: usize = 16;
 type Choice = (&'static str, &'static [Dependencies]);
 
 fn singles(cases: &[Case]) -> Vec<Choice> {
@@ -151,7 +155,7 @@ pub(super) fn platforms(root: &Path) -> io::Result<usize> {
             ("ferrumcore-runtime", "controlled-files", true),
             ("ferrumcore", "jwt", true),
             ("ferrumcore", "redis", true),
-            ("ferrumcore-server", "auth,redis,jwt", true),
+            ("ferrumcore-server", "auth,redis,jwt,http2", true),
         ] {
             let graph = tree(root, "Cargo.toml", Some(package), Some(features), target)?;
             let parsed = validate(&graph, false)?;

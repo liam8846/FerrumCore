@@ -65,6 +65,8 @@ impl ModuleBundle {
 
 /// 本機與反向代理服務的組裝清單。未登錄任何業務模組時只提供三個最低限度的公開探針。
 pub struct Application {
+    #[cfg(feature = "http2")]
+    pub(crate) http2: bool,
     #[cfg(feature = "redis")]
     pub(crate) redis: Option<Arc<ferrum_redis::Redis>>,
     #[cfg(feature = "redis")]
@@ -89,6 +91,8 @@ pub struct Application {
 impl Default for Application {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "http2")]
+            http2: false,
             #[cfg(feature = "redis")]
             redis: None,
             #[cfg(feature = "redis")]

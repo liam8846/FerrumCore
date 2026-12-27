@@ -63,6 +63,25 @@ test("基準參數及取樣器不可缺漏或靜默變更",()=>{
   }
 });
 
+test("兩種 HTTP 並行度採等量交錯，按整批用時重算吞吐量",()=>{
+  const {distribution}=require("./http2-measure.cjs");
+  for(const width of [1,8]){
+    const rows=[1,2,3,4].map(round=>({round,width,first:round<=2,warmups:width===1?10:40,
+      samples_ns:Array(200).fill(round*1000),batches_ns:Array(200/width).fill(10000),
+      cpu:{user:30,kernel:10,frequency:100,peak:4096}}));
+    const stats=distribution(rows,width);
+    assert.equal(stats.n,800);
+    assert.equal(stats.user_ms,120);
+    assert.equal(stats.kernel_ms,40);
+    assert.equal(stats.p50_us,2);
+    assert.equal(stats.p99_us,4);
+    assert.equal(stats.active_rps,100000*width);
+    for(const invalid of [{first:false},{round:2},{warmups:0},{samples_ns:[]},{batches_ns:[]},
+      {samples_ns:rows[0].samples_ns.with(3,10001)},{cpu:{...rows[0].cpu,frequency:1000}}])
+      assert.throws(()=>distribution([{...rows[0],...invalid},...rows.slice(1)],width));
+  }
+});
+
 test("分辨原始樣本、各自處理時間與交錯量測的共同經過時間",()=>{
   const a=meter.windows("10000\n20000\n1024\n");
   const b=meter.windows("20000\n40000\n2048\n");

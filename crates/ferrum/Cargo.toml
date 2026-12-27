@@ -16,6 +16,7 @@ workspace = true
 
 [features]
 default = []
+http2 = ["http", "ferrumcore-http/http2"]
 jwt = ["dep:ferrumcore-jwt","ferrumcore-http?/jwt"]
 redis = ["dep:ferrumcore-redis", "ferrumcore-http?/redis"]
 auth = ["http"]

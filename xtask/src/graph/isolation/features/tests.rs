@@ -33,6 +33,22 @@ fn unchanged_packages_cannot_mask_a_removed_or_expanded_driver_feature() -> io::
     Ok(())
 }
 
+#[test]
+fn features_are_unioned_across_build_and_normal_edges() -> io::Result<()> {
+    let graph = validate(
+        "hyper v1.13.1|MIT|http1,server\nhyper v1.13.1|MIT|http2 (*)",
+        false,
+    )?;
+    assert!(active(&graph, "hyper", "http1"));
+    assert!(active(&graph, "hyper", "http2"));
+    assert!(
+        differences(&graph, "hyper", Some("http1"), &[HTTP])
+            .iter()
+            .any(|s| s.contains("hyper/http2"))
+    );
+    Ok(())
+}
+
 proptest! {
     #[test]
     fn empty_names_and_delimiters_never_become_features(n in 0usize..24,split in 0usize..4){

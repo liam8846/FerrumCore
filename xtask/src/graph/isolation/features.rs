@@ -25,9 +25,7 @@ pub(super) fn differences(
 ) -> Vec<String> {
     let mut invalid = Vec::new();
     let has = |group| expected.contains(&group);
-    let http = has(HTTP);
-    let redis = has(REDIS);
-    let jwt = has(JWT);
+    let (http, redis, jwt, h2) = (has(HTTP), has(REDIS), has(JWT), has(HTTP2));
     let files = http || redis || jwt || has(POSTGRES) || has(FILES);
     let tls = redis || has(POSTGRES);
     if !graph.names.contains(root) || active(graph, root, "default") != selected.is_none() {
@@ -43,6 +41,8 @@ pub(super) fn differences(
         }
     }
     for (package, feature, required) in [
+        ("ferrumcore-http", "http2", h2),
+        ("hyper", "http2", h2),
         ("hyper", "http1", http),
         ("hyper", "server", http),
         ("ferrumcore-http", "jwt", http && jwt),
@@ -94,6 +94,7 @@ pub(super) fn differences(
 fn check_drivers(graph: &Graph<'_>, invalid: &mut Vec<String>) {
     for (name, version) in [
         ("hyper", "1.13.1"),
+        ("h2", "0.4.21"),
         ("redis", "1.8.5"),
         ("jsonwebtoken", "12.0.0"),
         ("ed25519-dalek", "3.0.0"),

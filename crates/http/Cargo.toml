@@ -16,10 +16,12 @@ workspace = true
 
 [features]
 default = []
+http2 = ["hyper/http2", "dep:h2"]
 jwt = ["dep:ferrumcore-jwt"]
 redis = ["dep:ferrumcore-redis"]
 
 [dependencies]
+h2 = { workspace=true,optional=true }
 ferrumcore-jwt = { workspace = true, optional = true, features = ["verify"] }
 ferrumcore-redis = { workspace = true, optional = true, features = ["driver"] }
 axum.workspace = true

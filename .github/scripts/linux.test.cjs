@@ -11,7 +11,7 @@ test("隔離建置僅收錄允許的來源、設定及 SQLx 離線資料",()=>{
     assert.equal(accepted(name),false);
   const files = inputNames();
   for (const name of ["config/default.toml",".cargo/config.toml","crates/jwt/examples/public.json","apps/server/src/main.rs",
-    "tests/postgres/Cargo.lock",".github/scripts/postgres-linux.cjs","deploy/Caddyfile"])
+    "tests/postgres/Cargo.lock",".github/scripts/http2-linux.cjs","deploy/Caddyfile"])
     assert.ok(files.includes(name),name);
   for (const dir of ["crates/db-postgres","modules/auth"])
     assert.ok(files.some(name=>name.startsWith(dir+"/.sqlx/query-")));

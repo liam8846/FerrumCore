@@ -29,6 +29,7 @@ const SCHEMA: Dependencies = &["ferrumcore-openapi", "utoipa"];
 const METRICS: Dependencies = &["ferrumcore-metrics", "metrics"];
 const PROMETHEUS: Dependencies = &["metrics-exporter-prometheus"];
 const EXAMPLE: Dependencies = &["ferrumcore-module-example"];
+const HTTP2: Dependencies = &["h2"];
 const JWT_BASE: Dependencies = &["ferrumcore-jwt"];
 const JWT: Dependencies = &["jsonwebtoken", "ed25519-dalek", "fiat-crypto"];
 const REDIS_BASE: Dependencies = &["ferrumcore-redis"];
@@ -55,6 +56,7 @@ const FACADE: &[Case] = &[
     (Some("observability"), &[OBSERVABILITY]),
     (Some("config,runtime,health,observability"), FOUNDATION),
     (Some("http"), &[HTTP]),
+    (Some("http2"), &[HTTP, HTTP2]),
     (Some("auth"), &[HTTP]),
     (Some("db"), &[DB]),
     (Some("migration"), &[MIGRATION]),
@@ -91,6 +93,10 @@ const HTTP_ONLY: &[Case] = &[
     (Some("redis"), &[HTTP, REDIS]),
     (Some("jwt"), &[HTTP, JWT]),
     (Some("redis,jwt"), &[HTTP, REDIS, JWT]),
+    (Some("http2"), &[HTTP, HTTP2]),
+    (Some("redis,http2"), &[HTTP, REDIS, HTTP2]),
+    (Some("jwt,http2"), &[HTTP, JWT, HTTP2]),
+    (Some("redis,jwt,http2"), &[HTTP, REDIS, JWT, HTTP2]),
 ];
 const BASIC: &[Case] = &[
     (None, &[HTTP]),
@@ -99,6 +105,7 @@ const BASIC: &[Case] = &[
 ];
 
 const APPLICATION: &[Case] = &[
+    (Some("http2"), &[HTTP, HTTP2]),
     (Some("jwt"), &[HTTP, JWT]),
     (Some("redis"), &[HTTP, REDIS]),
     (
@@ -299,6 +306,7 @@ fn mismatches(packages: &BTreeSet<&str>, expected: &[Dependencies]) -> Vec<&'sta
         REDIS,
         JWT_BASE,
         JWT,
+        HTTP2,
         EXCLUDED,
         CONFIG,
         VALIDATION,

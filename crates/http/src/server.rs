@@ -21,6 +21,8 @@ use crate::service::{self, Service};
 use crate::source::{Input, monitor};
 use crate::{Application, ServerError};
 
+#[cfg(feature = "http2")]
+pub(crate) mod h2;
 mod plan;
 pub use plan::ServerPlan;
 #[cfg(test)]
@@ -167,6 +169,10 @@ async fn assemble(
         application =
             crate::redis_support::attach(application, settings, options.openapi, end.into_std())
                 .await?;
+    }
+    #[cfg(feature = "http2")]
+    {
+        application = h2::attach(application, settings)?;
     }
     service::check(&application, settings)?;
     #[cfg(feature = "jwt")]
@@ -432,6 +438,13 @@ async fn connection(
 ) {
     if stream.set_nodelay(true).is_err() {
         event("http.transport_failed", Some(error_code!("http.transport")));
+        return;
+    }
+    #[cfg(feature = "http2")]
+    if gate.http2 {
+        if gate.accepts_peer(peer_ip) {
+            h2::serve(stream, peer_ip, gate, stop).await;
+        }
         return;
     }
     transport(stream, peer_ip, gate, stop).await;

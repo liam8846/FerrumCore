@@ -16,7 +16,7 @@ HTTP 與認證量測以 Git hash-object 識別排序後的相對路徑、長度�
 node .github/scripts/http-evidence.cjs target/benchmarks/run-ID --current
 ```
 
-檢查每輪逐筆狀態、順序、時間範圍與 p50、p95、p99、p99.9。standard 與 diagnostic 另須有 1,534 個觀測樣本、零遺失及正數日誌位元組。CPU 取服務程序在固定負載前後的使用者與核心時間差。Windows 以停用設定檔的系統 PowerShell 讀取，Linux 以 procfs 與 CLK_TCK 換算。記憶體為該程序自啟動至取樣的工作集或 RSS 高水位。超載與關閉時間另列。建置時間含本機快取差異。
+檢查每輪逐筆狀態、順序、時間範圍與 p50、p95、p99、p99.9。standard 與 diagnostic 另須有 1,534 個觀測樣本、零遺失及正數日誌位元組。CPU 取服務程序在固定負載前後的使用者與核心時間差。Windows 以停用設定檔的系統 PowerShell 讀取，Linux 以 procfs 與 CLK_TCK 換算。記憶體為該程序自啟動至取樣的工作集或 RSS 高水位。超載與關閉時間另列。建置時間含本機快取差異。跨版本與分平台結果見 [B11 交錯量測](../../../../docs/b11-performance.md)。
 
 ## B01 八輪歷史參考值
 
@@ -112,4 +112,4 @@ Release 整合測試僅在 target/session-measurement 內編入 ferrum_reload_me
 
 ## 持續負載逐筆驗證
 
-執行 `cargo xtask soak` 後，以 `node .github/scripts/http-evidence.cjs target/benchmarks/soak-ID --current --soak` 核對該次目錄。每個窗口重新建立四條連線，快照分開記錄，個別確認 1,000 筆完整回應、排程與請求分布、CPU 和記憶體，並核對同一程序最後的限流及觀測總數。30 個窗口的請求速率分母取實際負載時間總和。整體經過時間另含取樣、超載和排空，不用來推定最大吞吐量。
+執行 `cargo xtask soak` 後，以 `node .github/scripts/http-evidence.cjs target/benchmarks/soak-ID --current --soak` 核對該次目錄。相同快照可用 `node .github/scripts/http2-linux.cjs --soak` 在本機 Docker Linux 固定 2 CPU 及 3 GiB 隔離執行。每個窗口重新建立四條連線，快照分開記錄，個別確認 1,000 筆完整回應、排程與請求分布、CPU 和記憶體，並核對同一程序最後的限流及觀測總數。30 個窗口的請求速率分母取實際負載時間總和。整體經過時間另含取樣、超載和排空，不用來推定最大吞吐量。

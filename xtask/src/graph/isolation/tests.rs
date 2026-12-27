@@ -5,12 +5,12 @@ fn every_application_and_module_subset_has_a_dependency_expectation() {
     for cases in [APPLICATION, MODULE] {
         let sets = combinations(cases);
         let names: BTreeSet<_> = sets.iter().map(|(name, _)| name).collect();
-        let count = if cases == APPLICATION { 8 } else { 6 };
+        let count = if cases == APPLICATION { 9 } else { 6 };
         assert_eq!(names.len(), (1usize << count) - 1 - count);
     }
     let sets = combinations(FACADE);
     assert!(sets.iter().any(|(name, _)| name == "config,runtime"));
-    assert!(sets.iter().any(|(name, _)| name.split(',').count() == 15));
+    assert!(sets.iter().any(|(name, _)| name.split(',').count() == 16));
 }
 
 #[test]
@@ -70,6 +70,7 @@ fn unselected_transports_and_providers_are_rejected_even_as_transitive_dependenc
     for name in [
         "redis",
         "jsonwebtoken",
+        "h2",
         "ferrumcore-jwt",
         "ferrumcore-redis",
     ] {

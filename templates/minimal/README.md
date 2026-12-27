@@ -40,3 +40,5 @@ Cookie 預設停用。以 `Endpoint::with_cookie_policy` 宣告各端點可讀�
 Cookie 路由的非安全方法，包括首次登入，須攜帶核准的 `Origin` 與 `X-CSRF-Protection: 1`。透過 `Reply::with_cookie` 或 `Reply::clear_cookie` 回傳變更。反代須原樣轉送每筆 `Set-Cookie` 與 `Cache-Control: no-store`。可使用 `--check` 驗證設定。
 
 minimal 不編入 PostgreSQL 或內建認證服務，啟用 `[modules.auth]` 時拒絕啟動。可使用 `CookieAuthenticator::authenticate_with_context` 將父請求的截止時間與取消通知交給自訂驗證器。需要內建帳號及工作階段儲存時請採用 standard。
+
+此模板未提供 redis、jwt 或 http2 的應用層 Feature。預設使用 HTTP/1.1，不需要額外秘密或外部服務。若需要上述整合，請使用 standard。

@@ -111,14 +111,7 @@ fn forwarded_https(headers: &HeaderMap) -> bool {
 }
 
 pub(crate) fn valid_host(request: &Request<Body>, allowed_hosts: &[String]) -> Option<String> {
-    let mut all = request.headers().get_all(header::HOST).iter();
-    let value = all.next().and_then(|v| v.to_str().ok())?;
-    if all.next().is_some()
-        || request.uri().authority().is_some()
-        || request.uri().scheme().is_some()
-    {
-        return None;
-    }
+    let value = authority_value(request)?;
     let (host, port) = split_host_header(value)?;
     let lower = host.to_ascii_lowercase();
     if !allowed_hosts.iter().any(|allowed| allowed == &lower) {
@@ -128,6 +121,29 @@ pub(crate) fn valid_host(request: &Request<Body>, allowed_hosts: &[String]) -> O
         Some(port) => format!("{lower}:{port}"),
         None => lower,
     })
+}
+
+fn authority_value(request: &Request<Body>) -> Option<&str> {
+    let mut all = request.headers().get_all(header::HOST).iter();
+    let first = all.next();
+    if all.next().is_some() {
+        return None;
+    }
+    #[cfg(feature = "http2")]
+    if request.version() == axum::http::Version::HTTP_2 {
+        let authority = request.uri().authority()?.as_str();
+        if !matches!(request.uri().scheme_str(), Some("http" | "https"))
+            || authority.contains('@')
+            || first.is_some_and(|host| !host.as_bytes().eq_ignore_ascii_case(authority.as_bytes()))
+        {
+            return None;
+        }
+        return Some(authority);
+    }
+    if request.uri().authority().is_some() || request.uri().scheme().is_some() {
+        return None;
+    }
+    first?.to_str().ok()
 }
 
 fn split_host_header(value: &str) -> Option<(&str, Option<u16>)> {

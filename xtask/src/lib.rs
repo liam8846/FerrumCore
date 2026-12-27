@@ -157,6 +157,22 @@ const POSTGRES_BUILD: &[Step] = &[
         "cargo test --locked --manifest-path tests/postgres/Cargo.toml --all-features --target-dir target/pg-suite --no-run",
     ),
 ];
+const HTTP2_LINUX: &[Step] = &[
+    ("http2-linux-fetch", "cargo fetch --locked"),
+    ("http2-linux", "node .github/scripts/http2-linux.cjs"),
+];
+const HTTP2: &[Step] = &[
+    (
+        "http2-tests",
+        "cargo test --locked -p ferrumcore-http --features http2",
+    ),
+    (
+        "http2-release",
+        "cargo build --locked --release -p ferrumcore-server --features http2,example",
+    ),
+    ("http2-network", "node .github/scripts/http2-evidence.cjs"),
+    ("http2-measure", "node .github/scripts/http2-measure.cjs"),
+];
 const JWT: &[Step] = &[
     (
         "jwt-tests",
@@ -231,6 +247,8 @@ fn plan(task: &str) -> Option<Vec<Step>> {
         "coverage" => Some(COVERAGE.to_vec()),
         "audit" => Some(AUDIT.to_vec()),
         "templates" => Some(TEMPLATES.to_vec()),
+        "http2-linux" => Some(HTTP2_LINUX.to_vec()),
+        "http2" => Some(HTTP2.to_vec()),
         "jwt" => Some(JWT.to_vec()),
         "redis" => Some(REDIS.to_vec()),
         "caddy" => Some(CADDY.to_vec()),
@@ -414,13 +432,13 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> io::Result<Exi
     else {
         writeln!(
             io::stderr(),
-            "用法 cargo xtask <doctor|check|features|fmt|lint|test|docs|contracts|audit|templates|template|new-module|dev-db|benchmark|pipeline|soak|coverage|jwt|redis|caddy|auth-e2e|auth-benchmark|auth-linux|postgres-build|postgres|postgres-linux|postgres-local|release-plan|verify>"
+            "用法 cargo xtask <doctor|check|features|fmt|lint|test|docs|contracts|audit|templates|template|new-module|dev-db|benchmark|pipeline|soak|coverage|http2|http2-linux|jwt|redis|caddy|auth-e2e|auth-benchmark|auth-linux|postgres-build|postgres|postgres-linux|postgres-local|release-plan|verify>"
         )?;
         return Ok(ExitCode::from(2));
     };
     let measured = matches!(
         task.as_deref().and_then(std::ffi::OsStr::to_str),
-        Some("auth-benchmark" | "auth-linux" | "redis" | "jwt")
+        Some("auth-benchmark" | "auth-linux" | "redis" | "jwt" | "http2" | "http2-linux")
     );
     run_steps(&steps, measured)
 }

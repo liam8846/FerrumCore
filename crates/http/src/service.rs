@@ -55,6 +55,10 @@ fn budget(settings: &Settings) -> Result<Budget, ServerError> {
 pub(crate) fn check(application: &Application, settings: &Settings) -> Result<(), ServerError> {
     application.registry.plan(&selection(settings)?)?;
     budget(settings)?;
+    #[cfg(feature = "http2")]
+    if application.http2 {
+        crate::server::h2::check(settings, &application.endpoints)?;
+    }
     check_auth_coverage(
         &application.endpoints,
         application.authenticators.headers.is_some(),
@@ -107,6 +111,12 @@ impl Service {
         let runtime = Runtime::new(application.registry, Stateless, budget(&settings)?);
         let capacity = usize::from(settings.max_in_flight().get());
         let connection_limit = capacity + 32;
+        #[cfg(feature = "http2")]
+        let connection_limit = if application.http2 {
+            connection_limit.min(32)
+        } else {
+            connection_limit
+        };
         let gate = Arc::new(Gate::new(
             runtime.reader(),
             capacity,
@@ -114,6 +124,8 @@ impl Service {
             application.rate_stats,
             application.namespace,
             application.observer,
+            #[cfg(feature = "http2")]
+            application.http2,
         ));
         let mut service = Self {
             #[cfg(feature = "redis")]
@@ -196,6 +208,12 @@ impl Service {
         if self.redis_registered && changed.modules.iter().any(|id| id.as_str() == "redis") {
             return true;
         }
+        #[cfg(feature = "http2")]
+        if (self.gate.http2 || !self.endpoints.keys().any(|id| id.as_str() == "http2"))
+            && crate::server::h2::requires_restart(previous, next)
+        {
+            return true;
+        }
         #[cfg(feature = "jwt")]
         if crate::jwt::requires_restart(&self.endpoints, previous, next) {
             return true;
@@ -211,6 +229,10 @@ impl Service {
         let budget = budget(&settings)?.prepare_before(end.into_std());
         let prepare_timeout = settings.prepare_timeout();
         let drain_timeout = settings.drain_timeout();
+        #[cfg(feature = "http2")]
+        if self.gate.http2 {
+            crate::server::h2::check(&settings, &self.endpoints)?;
+        }
         let authenticators = self.authenticators.clone();
         #[cfg(feature = "jwt")]
         let authenticators = if crate::jwt::registered(&self.endpoints) {

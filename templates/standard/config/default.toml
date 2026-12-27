@@ -25,6 +25,9 @@ enabled = false
 [modules.auth]
 enabled = false
 
+[modules.http2]
+enabled = false
+
 [modules.jwt]
 enabled = false
 # generation = 1

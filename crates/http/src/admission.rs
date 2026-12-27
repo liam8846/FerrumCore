@@ -72,6 +72,8 @@ impl CorsResponse {
 }
 
 pub(crate) struct Gate {
+    #[cfg(feature = "http2")]
+    pub(crate) http2: bool,
     reader: Reader<Routes>,
     namespace: &'static str,
     waiting: Semaphore,
@@ -81,6 +83,18 @@ pub(crate) struct Gate {
 }
 
 impl Gate {
+    #[cfg(feature = "http2")]
+    pub(crate) fn accepts_peer(&self, peer: IpAddr) -> bool {
+        self.reader.acquire().is_ok_and(|lease| {
+            lease
+                .data()
+                .settings
+                .trusted_proxies()
+                .iter()
+                .any(|net| net.contains(peer))
+        })
+    }
+
     pub(crate) fn publish_limits(&self) -> Result<(), crate::ServerError> {
         let lease = self.reader.acquire()?;
         self.limits.publish(
@@ -98,11 +112,14 @@ impl Gate {
         stats: Arc<crate::RateLimitStats>,
         namespace: &'static str,
         observer: Option<Observer>,
+        #[cfg(feature = "http2")] http2: bool,
     ) -> Self {
         Self {
             reader,
             namespace,
             observer,
+            #[cfg(feature = "http2")]
+            http2,
             waiting: Semaphore::new(capacity + 32),
             running: Arc::new(Semaphore::new(capacity)),
             limits: limit::Limits::new(settings, stats),
@@ -157,6 +174,10 @@ impl Gate {
 
     fn inspect_frame(&self, request: &Request<Body>) -> Result<(), StatusCode> {
         let headers = request.headers();
+        #[cfg(feature = "http2")]
+        if self.http2 && (headers.len() > 64 || request.method() == Method::CONNECT) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
         if headers.get_all(header::CONTENT_TYPE).iter().count() > 1 {
             return Err(StatusCode::BAD_REQUEST);
         }

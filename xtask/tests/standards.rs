@@ -35,7 +35,15 @@ fn owned_rust_sources_follow_standards() -> io::Result<()> {
         .parent()
         .expect("工作區根目錄");
     let mut files = Vec::new();
-    for folder in ["apps", "crates", "modules", "xtask", "templates", "tests"] {
+    for folder in [
+        ".github/scripts",
+        "apps",
+        "crates",
+        "modules",
+        "xtask",
+        "templates",
+        "tests",
+    ] {
         sources(&root.join(folder), &mut files)?;
     }
     files.sort();
