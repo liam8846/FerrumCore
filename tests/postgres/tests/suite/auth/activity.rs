@@ -115,11 +115,15 @@ pub(super) async fn measure(
     let mut normal = Vec::new();
     let mut contended = Vec::new();
     let rounds = if cfg!(debug_assertions) { 1 } else { 100 };
+    let window = crate::meter::Window::start(std::process::id()).await?;
     for _ in 0..rounds {
         let (baseline, elapsed) = compare(fixture, a, b).await?;
         normal.push(baseline);
         contended.push(elapsed);
     }
+    window
+        .finish("validate", normal.len() + contended.len())
+        .await?;
     if rounds >= 100 {
         super::super::report("validate.baseline", normal);
         super::super::report("validate.same_account_hold_50ms", contended);

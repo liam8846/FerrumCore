@@ -25,7 +25,11 @@ ferrumcore-module-example = { path = "../../modules/example", version = "0.1.0",
 secrecy = { version = "0.10.3", default-features = false }
 sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-webpki"] }
 testcontainers = { version = "=0.29.2", default-features = false, optional = true }
-tokio = { version = "1.54.2", default-features = false, features = ["rt-multi-thread", "macros", "time", "sync","net","io-util"] }
+tokio = { version = "1.54.2", default-features = false, features = ["rt-multi-thread", "macros", "time", "sync","net","io-util","fs","process"] }
+
+[dev-dependencies]
+ferrumcore-runtime = { path = "../../crates/runtime", version = "0.1.0", features = ["controlled-files"] }
+serde_json = "1.0.157"
 
 [lints.rust]
 unsafe_code = "forbid"

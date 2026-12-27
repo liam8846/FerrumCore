@@ -13,6 +13,9 @@ use tokio::time::{sleep, timeout};
 use crate::ServerError;
 use crate::service::Service;
 
+#[cfg(ferrum_reload_measurement)]
+mod measurement;
+
 #[cfg(test)]
 mod tests;
 
@@ -138,6 +141,8 @@ pub(crate) async fn monitor(service: &mut Service, input: Arc<Input>) -> Result<
     }
     let mut failed = None;
     loop {
+        #[cfg(ferrum_reload_measurement)]
+        measurement::rendezvous(&input).await?;
         let interval = Duration::from_secs(2);
         if watcher.is_ok() && !notifications.is_closed() {
             let _ = timeout(interval, notifications.recv()).await;
@@ -153,6 +158,8 @@ pub(crate) async fn monitor(service: &mut Service, input: Arc<Input>) -> Result<
             service.reload_from(settings, started).await
         };
         let result = reload.await;
+        #[cfg(ferrum_reload_measurement)]
+        measurement::record(&input, service, &result).await?;
         match result {
             Ok(changed) => {
                 if changed {

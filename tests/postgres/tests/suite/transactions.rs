@@ -116,7 +116,7 @@ pub(super) async fn pool_reuse(fixture: &Fixture<'_>) -> Result {
         }
         database.close().await?;
         println!(
-            "通過 PostgreSQL {} 同一連線三次重借，快取 {cache}",
+            "\n通過 PostgreSQL {} 同一連線三次重借，快取 {cache}",
             fixture.cluster.version
         );
     }

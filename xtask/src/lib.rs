@@ -159,10 +159,12 @@ const POSTGRES_BUILD: &[Step] = &[
 ];
 const CADDY: &[Step] = &[("caddy", "caddy")];
 const AUTH_E2E: &[Step] = &[("auth-e2e", "auth-e2e")];
-const AUTH_BENCHMARK: &[Step] = &[(
-    "auth-benchmark",
-    "cargo test --locked --release --manifest-path tests/postgres/Cargo.toml --target-dir target/pg-suite --test suite postgres_18_contracts -- --exact --nocapture",
-)];
+const AUTH_BENCHMARK: &[Step] = &[("auth-benchmark", "auth-benchmark")];
+const AUTH_COMMANDS: &[&str] = &[
+    "cargo fetch --locked",
+    "cargo fetch --locked --manifest-path tests/postgres/Cargo.toml",
+    "cargo test --frozen --release --manifest-path tests/postgres/Cargo.toml --target-dir target/pg-suite --test suite postgres_18_contracts -- --exact --nocapture",
+];
 const POSTGRES: &[Step] = &[
     ("postgres-fetch", "cargo fetch --locked"),
     (
@@ -170,10 +172,21 @@ const POSTGRES: &[Step] = &[
         "cargo test --locked --manifest-path tests/postgres/Cargo.toml --all-features --target-dir target/pg-suite -- --nocapture",
     ),
 ];
-const POSTGRES_LOCAL: &[Step] = &[(
-    "postgres-local",
-    "cargo test --locked --manifest-path tests/postgres/Cargo.toml --no-default-features --target-dir target/pg-suite -- --nocapture",
+const POSTGRES_LINUX: &[Step] = &[(
+    "postgres-linux",
+    "node .github/scripts/postgres-linux.cjs --contracts",
 )];
+const AUTH_LINUX: &[Step] = &[(
+    "auth-linux",
+    "node .github/scripts/postgres-linux.cjs --auth",
+)];
+const POSTGRES_LOCAL: &[Step] = &[
+    ("postgres-local-fetch", "cargo fetch --locked"),
+    (
+        "postgres-local",
+        "cargo test --locked --manifest-path tests/postgres/Cargo.toml --no-default-features --target-dir target/pg-suite -- --nocapture",
+    ),
+];
 
 fn plan(task: &str) -> Option<Vec<Step>> {
     match task {
@@ -195,6 +208,8 @@ fn plan(task: &str) -> Option<Vec<Step>> {
         "auth-e2e" => Some(AUTH_E2E.to_vec()),
         "postgres" => Some(POSTGRES.to_vec()),
         "postgres-local" => Some(POSTGRES_LOCAL.to_vec()),
+        "postgres-linux" => Some(POSTGRES_LINUX.to_vec()),
+        "auth-linux" => Some(AUTH_LINUX.to_vec()),
         "postgres-build" => Some(POSTGRES_BUILD.to_vec()),
         "fmt" => Some(vec![("format-write", "cargo fmt --all")]),
         "verify" => Some(
@@ -225,6 +240,9 @@ fn workspace_root(start: &Path) -> io::Result<PathBuf> {
 
 fn execute(command: &str) -> io::Result<bool> {
     let root = workspace_root(&env::current_dir()?)?;
+    if command == "auth-benchmark" {
+        return run_auth_commands(|command| external(command, &root));
+    }
     if matches!(command, "caddy" | "auth-e2e") {
         return caddy::verify(&root, command == "auth-e2e");
     }
@@ -240,7 +258,19 @@ fn execute(command: &str) -> io::Result<bool> {
     if matches!(command, "benchmark" | "soak" | "pipeline") {
         return artifacts::benchmark(&root, command);
     }
+    external(command, &root)
+}
 
+fn run_auth_commands(mut run: impl FnMut(&str) -> io::Result<bool>) -> io::Result<bool> {
+    for command in AUTH_COMMANDS {
+        if !run(command)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn external(command: &str, root: &Path) -> io::Result<bool> {
     let mut words = command.split_ascii_whitespace();
     let program = words.next().ok_or(io::ErrorKind::InvalidInput)?;
     forward(Command::new(program).args(words).current_dir(root))
@@ -354,13 +384,13 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> io::Result<Exi
     else {
         writeln!(
             io::stderr(),
-            "用法 cargo xtask <doctor|check|features|fmt|lint|test|docs|contracts|audit|templates|template|new-module|dev-db|benchmark|pipeline|soak|coverage|caddy|auth-e2e|auth-benchmark|postgres-build|postgres|postgres-local|release-plan|verify>"
+            "用法 cargo xtask <doctor|check|features|fmt|lint|test|docs|contracts|audit|templates|template|new-module|dev-db|benchmark|pipeline|soak|coverage|caddy|auth-e2e|auth-benchmark|auth-linux|postgres-build|postgres|postgres-linux|postgres-local|release-plan|verify>"
         )?;
         return Ok(ExitCode::from(2));
     };
     let measured = matches!(
         task.as_deref().and_then(std::ffi::OsStr::to_str),
-        Some("auth-benchmark")
+        Some("auth-benchmark" | "auth-linux")
     );
     run_steps(&steps, measured)
 }

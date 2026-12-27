@@ -26,7 +26,7 @@ pub(super) fn differences(
     let mut invalid = Vec::new();
     let has = |group| expected.contains(&group);
     let http = has(HTTP);
-    let files = http || has(FILES);
+    let files = http || has(POSTGRES) || has(FILES);
     let tls = has(POSTGRES);
     if !graph.names.contains(root) || active(graph, root, "default") != selected.is_none() {
         invalid.push(format!("{root} 根套件或預設功能不符"));

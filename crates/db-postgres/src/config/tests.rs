@@ -1,4 +1,5 @@
 use super::*;
+use proptest::prelude::*;
 
 #[test]
 fn role_names_and_inputs_are_fixed_and_disjoint() {
@@ -47,26 +48,12 @@ fn names_reject_options_and_secret_files_accept_one_line_only() {
 async fn file_limits_are_checked_before_connecting() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"));
     let file = path.join("Cargo.toml");
-    assert!(
-        read_file(path, 4096, &mut Vec::new(), SettingsIssue::CaFileUnreadable)
-            .await
-            .is_err()
-    );
-    assert!(
-        read_file(&file, 8, &mut Vec::new(), SettingsIssue::CaFileUnreadable)
-            .await
-            .is_err()
-    );
-    assert!(
-        read_file(
-            &file,
-            4096,
-            &mut Vec::new(),
-            SettingsIssue::CaFileUnreadable
-        )
-        .await
-        .is_ok()
-    );
+    let end = Instant::now() + Duration::from_secs(3);
+    let issue = SettingsIssue::CaFileUnreadable;
+    assert!(read_file(path, 4096, end, issue).is_err());
+    assert!(read_file(&file, 8, end, issue).is_err());
+    assert!(read_file(&file, 4096, end, issue).is_ok());
+    assert!(read_file(&file, 4096, Instant::now(), issue).is_err());
     assert_eq!(
         ConnectionSettings::local(Role::Service, 0, "test".into(), &file, &file)
             .await
@@ -121,6 +108,46 @@ fn sample_settings() -> ConnectionSettings {
         ca: b"-----BEGIN CERTIFICATE-----".to_vec(),
         password: SecretString::from("secret"),
     }
+}
+
+#[test]
+fn driver_initialization_queues_off_runtime_and_cannot_exceed_the_parent_deadline()
+-> Result<(), Box<dyn std::error::Error>> {
+    use tokio::time::{Instant as Clock, advance};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_time()
+        .start_paused(true)
+        .build()?;
+    runtime.block_on(async {
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let (release, held) = std::sync::mpsc::sync_channel(1);
+        let blocking = tokio::task::spawn_blocking(move || {
+            ready.send(()).expect("等待測試執行緒");
+            held.recv_timeout(Duration::from_secs(5))
+                .expect("受限的阻塞池協調");
+        });
+        started.await?;
+        let end = Clock::now() + Duration::from_secs(1);
+        let pending = sample_settings().options_until(end.into_std());
+        tokio::pin!(pending);
+        std::future::poll_fn(|cx| {
+            assert!(
+                pending.as_mut().poll(cx).is_pending(),
+                "不可在非同步執行緒初始化 SQLx"
+            );
+            std::task::Poll::Ready(())
+        })
+        .await;
+        advance(Duration::from_secs(2)).await;
+        assert_eq!(
+            pending.await.err(),
+            Some(ferrum_db::Failure::Timeout.into())
+        );
+        release.send(())?;
+        blocking.await?;
+        Ok(())
+    })
 }
 
 #[test]
@@ -182,5 +209,46 @@ fn env_overrides_reject_invalid_budget_and_instance_values() {
             Some(PostgresError::InvalidSetting(expected)),
             "{key}={value}"
         );
+    }
+}
+
+#[test]
+fn dns_rejects_any_host_address_and_all_targets_reject_forbidden_environment() {
+    let forbidden = Err(PostgresError::InvalidSetting(SettingsIssue::ForbiddenPgEnv));
+    for host in ["db.internal", "localhost", "127.0.0.1", "::1"] {
+        for key in ["PGOPTIONS", "PGSSLCERT", "PGSSLKEY", "PGPASSWORD"] {
+            assert_eq!(checked_address(host, |name| name == key), forbidden);
+            assert_eq!(
+                checked_address(host, |name| name == key || name == "PGHOSTADDR"),
+                forbidden
+            );
+        }
+    }
+    for name in ["db.internal", "localhost", "cluster-1", "DB.EXAMPLE"] {
+        assert_eq!(checked_address(name, |_| false), Ok(None));
+        assert_eq!(checked_address(name, |key| key == "PGHOSTADDR"), forbidden);
+    }
+}
+
+proptest! {
+    #[test]
+    fn pg_host_address_cannot_override_the_selected_destination(
+        v4 in any::<[u8; 4]>(),
+        v6 in any::<[u8; 16]>(),
+        suffix in any::<u64>(),
+        inherited in any::<bool>(),
+    ) {
+        let present = |key: &str| key == "PGHOSTADDR" && inherited;
+        for ip in [IpAddr::from(v4), IpAddr::from(v6)] {
+            prop_assert_eq!(checked_address(&ip.to_string(), present), Ok(Some(ip)));
+        }
+        let host = format!("db-{suffix}.internal");
+        prop_assert!(valid_host(&host));
+        let outcome = checked_address(&host, present);
+        if inherited {
+            prop_assert_eq!(outcome, Err(PostgresError::InvalidSetting(SettingsIssue::ForbiddenPgEnv)));
+        } else {
+            prop_assert_eq!(outcome, Ok(None));
+        }
     }
 }

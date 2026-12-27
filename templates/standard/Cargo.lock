@@ -412,6 +412,7 @@ dependencies = [
  "ferrumcore-db",
  "ferrumcore-error",
  "ferrumcore-migration",
+ "ferrumcore-runtime",
  "secrecy",
  "sqlx",
  "thiserror",

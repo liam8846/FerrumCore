@@ -61,6 +61,9 @@ pub(super) async fn contracts(fixture: &Fixture<'_>) -> Result {
         Err(AuthError::ResultUnknown)
     );
     exercise(fixture, &first, &second, name).await?;
+    let end = until();
+    a.compatible_until(&plan, end).await?;
+    a.close_until(end).await?;
     a.close().await?;
     b.close().await?;
     Ok(())

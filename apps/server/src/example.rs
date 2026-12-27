@@ -76,7 +76,7 @@ fn endpoint(store: Store) -> Result<Endpoint, ServerError> {
                     .map_err(ApiError::from)?;
                 #[cfg(feature = "postgres")]
                 if let Some(database) = &store {
-                    persist_greeting(database, ctx.request_id(), &message)
+                    persist_greeting(database, &ctx, &message)
                         .await
                         .map_err(|err| ApiError::from_error(&err))?;
                 }
@@ -89,14 +89,15 @@ fn endpoint(store: Store) -> Result<Endpoint, ServerError> {
 #[cfg(feature = "postgres")]
 async fn persist_greeting(
     database: &ferrum_db_postgres::Database,
-    operation_id: String,
+    ctx: &RequestContext,
     message: &str,
 ) -> Result<(), ferrum_db_postgres::PostgresError> {
+    let operation_id = ctx.request_id();
     let msg = message.to_owned();
     database
         .transaction(
             ferrum_db_postgres::Isolation::ReadCommitted,
-            database.operation_deadline(),
+            ctx.lifetime().deadline().into(),
             async move |conn| {
                 ferrum_db_postgres::sqlx::query(
                     "INSERT INTO ferrum_example.greetings (operation_id, message) VALUES ($1, $2)",
@@ -105,6 +106,7 @@ async fn persist_greeting(
                 .bind(msg)
                 .execute(conn)
                 .await?;
+                ctx.mark_mutation(ferrum_error::error_code!("db.commit_unknown"));
                 Ok(())
             },
         )

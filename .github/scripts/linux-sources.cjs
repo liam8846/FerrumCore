@@ -63,10 +63,11 @@ function snapshot(root) {
   return [...entries];
 }
 
-function archive(root) {
+function archive(root,postgres=false) {
   const file = name => path.join(root,name);
   const options = {stdio:"pipe",windowsHide:true,maxBuffer:8*1024*1024,timeout:900000};
-  execFileSync("cargo",["vendor","--locked","--offline","--versioned-dirs",file("vendor")],options);
+  const sync = postgres ? ["--sync","tests/postgres/Cargo.toml"] : [];
+  execFileSync("cargo",["vendor","--locked","--offline","--versioned-dirs",...sync,file("vendor")],options);
   fs.mkdirSync(file("offline"));
   fs.writeFileSync(file("offline/config.toml"),'[source.crates-io]\nreplace-with="local"\n[source.local]\ndirectory="/work/vendor"\n');
   const sources = snapshot(root);

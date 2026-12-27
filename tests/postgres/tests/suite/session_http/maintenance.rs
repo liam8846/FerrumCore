@@ -14,19 +14,14 @@ pub(super) async fn check(fixture: &Fixture<'_>, mut server: Server, program: &P
     sqlx::query("SELECT pg_advisory_unlock(1178949965, 2)")
         .execute(&mut admin)
         .await?;
-    let status = loop {
-        if let Some(status) = server.child.try_wait()? {
-            break status;
-        }
-        sleep(Duration::from_millis(75)).await;
-    };
+    let status = server.child.wait().await?;
     assert!(!status.success());
     assert!(
         TcpStream::connect(("127.0.0.1", server.port))
             .await
             .is_err()
     );
-    let logs = fs::read_to_string(&server.log)?;
+    let logs = server.logs().await?;
     let failure = logs
         .lines()
         .position(|line| line.contains("maintenance.failed") && line.contains("auth.configuration"))
@@ -57,6 +52,7 @@ pub(super) async fn check(fixture: &Fixture<'_>, mut server: Server, program: &P
     {
         sleep(Duration::from_millis(100)).await;
     }
+    restored.stop().await?;
     eprintln!("通過清理副本略過、權限異常停機與恢復後重新啟動");
     Ok(())
 }

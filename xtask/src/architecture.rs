@@ -93,6 +93,7 @@ pub(super) fn check(root: &Path) -> io::Result<bool> {
                 DB,
                 ERROR,
                 MIGRATION,
+                RUNTIME,
                 "secrecy",
                 "sqlx",
                 "thiserror",

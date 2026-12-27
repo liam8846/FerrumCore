@@ -17,21 +17,29 @@ pub(super) async fn check(fixture: &Fixture<'_>, program: &Path) -> Result {
         hold,
         lost: lost.clone(),
     };
-    let run = async {
+    let run = async move {
         let server = start(fixture, port, program).await?;
-        gate.exercise(&server).await
+        gate.exercise(&server).await?;
+        assert!(!*gate.hold.borrow());
+        drop(gate.hold);
+        Result::<Server>::Ok(server)
     };
     tokio::pin!(run);
-    loop {
+    let server = loop {
         tokio::select! {
-            result = &mut run => return result,
+            result = &mut run => break result?,
             socket = listener.accept(), if tasks.len() < 12 => {
                 let (socket, _) = socket?;
                 tasks.spawn(relay(socket, fixture.cluster.port, paused.clone(), lost.clone()));
             }
             Some(result) = tasks.join_next(), if !tasks.is_empty() => result??,
         }
+    };
+    drop(listener);
+    while let Some(done) = tasks.join_next().await {
+        done??;
     }
+    server.stop().await
 }
 
 /// 只轉送本機 TLS 位元組。暫停期間若資料庫先關閉連線，丟棄尚未送達的確認。
@@ -51,14 +59,20 @@ async fn relay(
         let mut buffer = [0; 8192];
         loop {
             tokio::select! {
-                changed = paused.changed() => if changed.is_err() {break;},
+                changed = paused.changed() => if changed.is_err() {
+                    if !pending.is_empty() || *paused.borrow() {
+                        return Err(std::io::Error::other("尚有未確認的回覆"));
+                    }
+                    break;
+                },
                 result = response.read(&mut buffer) => {
-                    let Ok(count @ 1..) = result else {
+                    let count = result?;
+                    if count == 0 {
                         if *paused.borrow() && !pending.is_empty() {
                             lost.notify_one();
                         }
                         break;
-                    };
+                    }
                     if pending.len() + count > 65536 {
                         return Err(std::io::Error::other("測試暫存超過上限"));
                     }

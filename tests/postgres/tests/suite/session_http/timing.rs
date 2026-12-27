@@ -25,6 +25,8 @@ pub(super) async fn measure(fixture: &Fixture<'_>, server: &Server) -> Result {
     let rounds = if cfg!(debug_assertions) { 1 } else { 200 };
     for parallel in [false, true] {
         let mut samples = CASES.map(|name| (name, Vec::with_capacity(rounds)));
+        let window =
+            crate::meter::Window::start(server.child.id().ok_or("測試程序未執行")?).await?;
         for round in 0..rounds {
             let reset = sqlx::query(
                 "UPDATE ferrum_auth.accounts SET started=NULL,failures=0,blocked_until=NULL
@@ -49,6 +51,9 @@ pub(super) async fn measure(fixture: &Fixture<'_>, server: &Server) -> Result {
                 right.push(y);
             }
         }
+        window
+            .finish(&format!("timing.{parallel}"), rounds * CASES.len())
+            .await?;
         if rounds >= 100 {
             for (name, values) in samples {
                 super::super::report(&format!("{name} parallel={parallel}"), values);

@@ -170,7 +170,11 @@ jobs:
           if-no-files-found: error
 
   auth-e2e:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -186,6 +190,7 @@ jobs:
           node --check tests/postgres/examples/auth_e2e.cjs
           node --check tests/postgres/examples/caddy/delivery.cjs
           node --check tests/postgres/examples/caddy/client.cjs
+          node --test tests/postgres/examples/caddy/publication.test.cjs
           node --test .github/scripts/auth-evidence.test.cjs
           rc=0
           cargo xtask auth-e2e 2> target/auth-e2e.raw > target/auth-e2e.status || rc=$?
@@ -193,11 +198,40 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: auth-e2e-${{ github.sha }}
+          name: auth-e2e-${{ matrix.os }}-${{ github.sha }}
           path: |
             target/auth-e2e.json
             target/auth-e2e.jsonl
             target/auth-lifecycle.log
+          if-no-files-found: error
+
+  auth-linux:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 固定資源配額的 Linux 認證、熱重載及帳號鎖等待
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target
+          cargo xtask doctor
+          node .github/scripts/platform.cjs > target/auth-platform.json
+          rc=0
+          cargo xtask auth-linux 2> target/auth-linux.raw > target/auth-linux.status || rc=$?
+          node .github/scripts/auth-evidence.cjs linux "$rc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: auth-linux-${{ github.sha }}
+          path: |
+            target/auth-platform.json
+            target/auth-linux.json
+            target/auth-linux.jsonl
+            target/auth-linux.txt
           if-no-files-found: error
 
   auth-benchmark:
@@ -237,24 +271,34 @@ jobs:
             target/auth-single.jsonl
             target/auth-single.txt
           if-no-files-found: error
-
   postgres:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        task: [postgres, postgres-linux]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: 驗證 PostgreSQL 18 遷移、交易與離線中繼資料
+      - name: 驗證 PostgreSQL 16 至 18 TLS、認證以及 18 的遷移、交易與離線中繼資料
         shell: bash
+        env:
+          TASK: ${{ matrix.task }}
         run: |
+          set -euo pipefail
           mkdir -p target
-          cargo xtask postgres 2> >(tee target/postgres.log >&2) | tee target/postgres.jsonl
+          cargo xtask doctor
+          node .github/scripts/platform.cjs > target/postgres-platform.json
+          cargo xtask "$TASK" 2> >(tee target/postgres.log >&2) | tee target/postgres.jsonl
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: postgres-${{ github.sha }}
+          name: ${{ matrix.task }}-${{ matrix.os }}-${{ github.sha }}
           path: |
+            target/postgres-platform.json
             target/postgres.jsonl
             target/postgres.log
           if-no-files-found: error

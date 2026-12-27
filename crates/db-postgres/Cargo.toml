@@ -18,10 +18,12 @@ workspace = true
 ferrumcore-db.workspace = true
 ferrumcore-error.workspace = true
 ferrumcore-migration.workspace = true
+ferrumcore-runtime = { workspace = true, features = ["controlled-files"] }
 secrecy.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["sync", "time", "fs", "io-util"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 
 [dev-dependencies]
+proptest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "test-util"] }

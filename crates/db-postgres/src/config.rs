@@ -3,14 +3,12 @@ use std::ffi::OsString;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ferrum_db::PoolBudget;
-use secrecy::{ExposeSecret, ExposeSecretMut, SecretBox, SecretString};
+use secrecy::{ExposeSecret, SecretSlice, SecretString};
 use sqlx::ConnectOptions;
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
-use tokio::fs::File;
-use tokio::io::AsyncReadExt;
 
 use crate::{PostgresError, SettingsIssue};
 
@@ -76,6 +74,7 @@ impl ConnectionSettings {
     /// 使用 `FERRUM_DB_PORT`、`FERRUM_DB_NAME`、`FERRUM_DB_CA_FILE` 及角色專屬的密碼檔。
     /// 服務與遷移分別讀取 `FERRUM_DB_SERVICE_PASSWORD_FILE` 及 `FERRUM_DB_MIGRATOR_PASSWORD_FILE`。
     /// 未設定 `FERRUM_DB_HOST` 時預設使用 `127.0.0.1`。
+    /// 建立連線時，DNS 主機名與 `PGHOSTADDR` 並存會拒絕連線，明確 IP 則固定使用指定的位址。
     /// 可選配 `FERRUM_DB_MAX_CONNECTIONS`、`FERRUM_DB_MAX_WAITERS`、`FERRUM_DB_ACQUIRE_TIMEOUT_MS`、
     /// `FERRUM_DB_OPERATION_TIMEOUT_MS`、`FERRUM_DB_INSTANCES` 與 `FERRUM_DB_STATEMENT_CACHE`。
     ///
@@ -86,6 +85,10 @@ impl ConnectionSettings {
     /// # Ok(())}
     /// ```
     pub async fn from_env(role: Role) -> Result<Self, PostgresError> {
+        Self::from_env_until(role, Instant::now() + role.budget()?.operation()).await
+    }
+
+    pub(crate) async fn from_env_until(role: Role, end: Instant) -> Result<Self, PostgresError> {
         let host = match env::var_os("FERRUM_DB_HOST") {
             Some(raw) => raw.into_string().map_err(|_| SettingsIssue::InvalidHost)?,
             None => "127.0.0.1".to_owned(),
@@ -98,7 +101,7 @@ impl ConnectionSettings {
         let ca = PathBuf::from(env::var_os("FERRUM_DB_CA_FILE").ok_or(SettingsIssue::MissingEnv)?);
         let password =
             PathBuf::from(env::var_os(role.password_variable()).ok_or(SettingsIssue::MissingEnv)?);
-        let settings = Self::remote(role, host, port, name, &ca, &password).await?;
+        let settings = Self::remote_until(role, host, port, name, &ca, &password, end).await?;
         settings.apply_env_overrides(&|key| env::var_os(key))
     }
 
@@ -188,6 +191,19 @@ impl ConnectionSettings {
         ca: &Path,
         password: &Path,
     ) -> Result<Self, PostgresError> {
+        let end = Instant::now() + role.budget()?.operation();
+        Self::remote_until(role, host, port, database, ca, password, end).await
+    }
+
+    async fn remote_until(
+        role: Role,
+        host: String,
+        port: u16,
+        database: String,
+        ca: &Path,
+        password: &Path,
+        end: Instant,
+    ) -> Result<Self, PostgresError> {
         if port == 0 {
             return Err(SettingsIssue::InvalidPort.into());
         }
@@ -197,20 +213,16 @@ impl ConnectionSettings {
         if !valid_name(&database) {
             return Err(SettingsIssue::InvalidDatabaseName.into());
         }
-        let mut pem = Vec::new();
-        read_file(ca, 65_536, &mut pem, SettingsIssue::CaFileUnreadable).await?;
-        if !pem.starts_with(b"-----BEGIN CERTIFICATE-----") {
-            return Err(SettingsIssue::InvalidCaPem.into());
-        }
-        let mut bytes = SecretBox::new(Box::new(Vec::new()));
-        read_file(
-            password,
-            4096,
-            bytes.expose_secret_mut(),
-            SettingsIssue::PasswordFileUnreadable,
-        )
-        .await?;
-        let password = parse_secret(bytes.expose_secret())?;
+        let jobs = ferrum_runtime::Blocking::new(1).map_err(|_| PostgresError::Settings)?;
+        let (ca, password) = (ca.to_owned(), password.to_owned());
+        let material = jobs
+            .run(end, move || read_credentials(&ca, &password, end))
+            .await
+            .map_err(|_| ferrum_db::Failure::Timeout)?;
+        jobs.drain(end)
+            .await
+            .map_err(|_| ferrum_db::Failure::Timeout)?;
+        let (pem, password) = material?;
         Ok(Self {
             role,
             host,
@@ -245,17 +257,27 @@ impl ConnectionSettings {
         Ok(self)
     }
 
-    pub(crate) fn options(self) -> Result<PgConnectOptions, PostgresError> {
-        if ["PGOPTIONS", "PGSSLCERT", "PGSSLKEY", "PGPASSWORD"]
-            .iter()
-            .any(|key| env::var_os(key).is_some())
-        {
-            return Err(SettingsIssue::ForbiddenPgEnv.into());
-        }
+    pub(crate) async fn options_until(
+        self,
+        end: Instant,
+    ) -> Result<PgConnectOptions, PostgresError> {
+        let jobs = ferrum_runtime::Blocking::new(1).map_err(|_| PostgresError::Settings)?;
+        let options = jobs
+            .run(end, move || self.options())
+            .await
+            .map_err(|_| ferrum_db::Failure::Timeout)?;
+        jobs.drain(end)
+            .await
+            .map_err(|_| ferrum_db::Failure::Timeout)?;
+        options
+    }
+
+    fn options(self) -> Result<PgConnectOptions, PostgresError> {
+        let address = checked_address(&self.host, |key| env::var_os(key).is_some())?;
         let operation = self.budget.operation().as_millis().to_string();
         let lock = self.budget.acquire().as_millis().to_string();
         let mut options = PgConnectOptions::new_without_pgpass().host(&self.host);
-        if let Ok(ip) = self.host.parse::<IpAddr>() {
+        if let Some(ip) = address {
             options = options.hostaddr(ip);
         }
         Ok(options
@@ -275,6 +297,21 @@ impl ConnectionSettings {
             ])
             .disable_statement_logging())
     }
+}
+
+fn checked_address(
+    host: &str,
+    present: impl Fn(&str) -> bool,
+) -> Result<Option<IpAddr>, PostgresError> {
+    let address = host.parse::<IpAddr>().ok();
+    if (address.is_none() && present("PGHOSTADDR"))
+        || ["PGOPTIONS", "PGSSLCERT", "PGSSLKEY", "PGPASSWORD"]
+            .into_iter()
+            .any(present)
+    {
+        return Err(SettingsIssue::ForbiddenPgEnv.into());
+    }
+    Ok(address)
 }
 
 fn parse_optional<T: FromStr>(
@@ -331,26 +368,30 @@ fn parse_secret(bytes: &[u8]) -> Result<SecretString, PostgresError> {
     Ok(SecretString::from(line))
 }
 
-async fn read_file(
+fn read_credentials(
+    ca: &Path,
+    password: &Path,
+    end: Instant,
+) -> Result<(Vec<u8>, SecretString), PostgresError> {
+    let pem = read_file(ca, 65_536, end, SettingsIssue::CaFileUnreadable)?;
+    if !pem
+        .expose_secret()
+        .starts_with(b"-----BEGIN CERTIFICATE-----")
+    {
+        return Err(SettingsIssue::InvalidCaPem.into());
+    }
+    let bytes = read_file(password, 4096, end, SettingsIssue::PasswordFileUnreadable)?;
+    Ok((
+        pem.expose_secret().to_vec(),
+        parse_secret(bytes.expose_secret())?,
+    ))
+}
+
+fn read_file(
     path: &Path,
-    limit: u64,
-    destination: &mut Vec<u8>,
+    limit: usize,
+    end: Instant,
     issue: SettingsIssue,
-) -> Result<(), PostgresError> {
-    let meta = tokio::fs::symlink_metadata(path).await.map_err(|_| issue)?;
-    if !meta.is_file() || meta.len() > limit || meta.len() == 0 {
-        return Err(issue.into());
-    }
-    let size = usize::try_from(meta.len()).map_err(|_| issue)?;
-    let file = File::open(path).await.map_err(|_| issue)?;
-    destination.reserve_exact(size);
-    let bytes = file
-        .take(limit + 1)
-        .read_to_end(destination)
-        .await
-        .map_err(|_| issue)?;
-    if u64::try_from(bytes).ok() != Some(meta.len()) {
-        return Err(issue.into());
-    }
-    Ok(())
+) -> Result<SecretSlice<u8>, PostgresError> {
+    ferrum_runtime::read_controlled(path, limit, end).map_err(|_| issue.into())
 }

@@ -60,7 +60,8 @@ enabled=${enabled}
 concurrency=2
 blocked_sha256=['${"1".repeat(64)}']
 `;
-const set = (value) => fs.writeFileSync(file("config/default.toml"), value);
+const { publish, acknowledged } = require("./caddy/publication.cjs");
+const set = (value) => publish(file("config"), value, () => pg("publish"));
 function docker(args, input) {
   const r = spawnSync("docker", args, { input, encoding: "utf8", timeout: 20000, windowsHide: true });
   verify(r.status === 0, "docker " + args[0] + " failed code=" + r.status);
@@ -71,11 +72,13 @@ const refresh = () => {
   if (fs.existsSync(file("events.log"))) logs = prior + fs.readFileSync(file("events.log"), "utf8");
 };
 async function until(check, ms, why) {
-  const t = Date.now();
+  const end = performance.now() + ms;
   for (;;) {
+    verify(performance.now() < end, why);
     refresh();
-    if (await check()) return;
-    verify(Date.now() - t < ms, why);
+    const done = await check();
+    verify(performance.now() < end, why);
+    if (done) return;
     await pause(80);
   }
 }
@@ -179,14 +182,14 @@ async function ready() {
   );
 }
 async function pg(op) {
-  fs.writeFileSync(file(op), "1");
+  fs.writeFileSync(file(op), "1", { flag: "wx", mode: 0o600 });
   await until(() => !fs.existsSync(file(op)), 4500, "isolation step " + op);
 }
 async function main() {
   verify(/^sha256:[a-f0-9]{64}$/.test(image) && pass?.length === 48, "missing test fixture");
   prepareNetwork();
   fs.mkdirSync(file("config"));
-  set(config());
+  fs.writeFileSync(file("config/default.toml"), config(), { flag: "wx", mode: 0o600 });
   const exported = spawnSync(binary, ["--openapi"], {
     cwd: work, env: windows ? { SystemRoot: env.SystemRoot } : {}, encoding: "utf8",
     windowsHide: true, timeout: 15000,
@@ -345,11 +348,13 @@ async function throttle(live) {
   await request("me", live, 200, { ip: 5 });
   console.log("PASS edge other source and recovery 200, login isolated from normal API");
 }
-async function swap(value, event) {
+async function swap(value, rejection) {
   refresh();
-  const pos = logs.length;
-  set(value);
-  await until(() => logs.slice(pos).includes("reload." + event), 5600, "reload " + event);
+  const pos = logs.lastIndexOf("\n") + 1;
+  const end = performance.now() + 5600;
+  await set(value);
+  await until(() => acknowledged(logs.slice(pos), rejection), end - performance.now(), "reload " + (rejection ?? "applied"));
+  console.log("PASS reload", rejection ?? "applied");
 }
 async function checkStats(...names) {
   const r = await fetch("http://" + env.FERRUM_METRICS_BIND + "/metrics", {
@@ -368,20 +373,20 @@ async function checkStats(...names) {
   console.log("PASS internal scrape", names.join(","));
 }
 async function reload(live, stale) {
-  await swap(config().replace("[http]", "[http]\nmax_response_bytes=1024"), "rejected");
+  await swap(config().replace("[http]", "[http]\nmax_response_bytes=1024"), "server.invalid_route");
   await request("me", live, 200);
   console.log("PASS insufficient /me budget rejected");
-  await swap(config(2), "applied");
+  await swap(config(2));
   const series = burst(7, 6);
   console.log("application 2/s burst=2", series.join(","));
   verify(series.join(",") === "401,401,429,429,429,429", "app quota");
   await request("me", live, 200, { ip: 8 });
-  await swap(config(2).replace("per_ip_burst=2", "per_ip_burst=0"), "rejected");
+  await swap(config(2).replace("per_ip_burst=2", "per_ip_burst=0"), "config.invalid_value");
   await request("me", live, 200, { ip: 9 });
   verify(burst(10, 3).join(",") === "401,401,429", "failed swap changed policy");
-  await swap(config(2, false), "rejected");
+  await swap(config(2, false), "server.restart_required");
   await request("me", live, 200, { ip: 11 });
-  await swap(config(), "applied");
+  await swap(config());
   await request("me", stale, 401);
   await request("me", live, 200);
   console.log("PASS valid hot reload, invalid quota and auth disable rejected, restored 16/32, no revival");
@@ -451,7 +456,7 @@ async function rollback(live, stale) {
   stopProxy();
   child.kill("SIGKILL");
   await until(() => child.exitCode !== null || child.signalCode, 5000, "isolate");
-  set(config(32, false));
+  await set(config(32, false));
   await server(standard);
   const internal = await new Promise((resolve, reject) =>
     require("node:http")
@@ -465,7 +470,7 @@ async function rollback(live, stale) {
   verify(internal.status === 404, "disabled protected route");
   await drain();
   await stopped();
-  set(config());
+  await set(config());
   await server(standard);
   startProxy();
   await ready();

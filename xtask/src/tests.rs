@@ -1,6 +1,50 @@
 use super::*;
 
 #[test]
+fn auth_prefetches_both_workspaces_and_never_measures_after_failure() -> io::Result<()> {
+    for fail in 1..=4 {
+        let mut calls = Vec::new();
+        let mut report = Vec::new();
+        let success = verify(
+            AUTH_BENCHMARK,
+            |command| {
+                assert_eq!(command, "auth-benchmark");
+                run_auth_commands(|step| {
+                    calls.push(step.to_owned());
+                    Ok(calls.len() != fail)
+                })
+            },
+            &mut report,
+        )?;
+        assert_eq!(success, fail == 4);
+        assert_eq!(calls.len(), fail.min(3));
+        assert_eq!(
+            calls.first().map(String::as_str),
+            Some("cargo fetch --locked")
+        );
+        if fail >= 2 {
+            assert_eq!(
+                calls.get(1).map(String::as_str),
+                Some("cargo fetch --locked --manifest-path tests/postgres/Cargo.toml")
+            );
+        }
+        if fail >= 3 {
+            assert!(
+                calls
+                    .last()
+                    .is_some_and(|s| s.starts_with("cargo test --frozen --release "))
+            );
+        }
+        let status = if success { "PASS" } else { "FAIL" };
+        assert_eq!(
+            report,
+            format!("{{\"step\":\"auth-benchmark\",\"status\":\"{status}\"}}\n").as_bytes()
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn verification_uses_the_invoking_checkout() -> io::Result<()> {
     let here = env::current_dir()?;
     let root = workspace_root(&here)?;
@@ -32,6 +76,8 @@ fn standalone_commands_match_the_verified_steps() {
         ("auth-benchmark", AUTH_BENCHMARK),
         ("postgres", POSTGRES),
         ("postgres-local", POSTGRES_LOCAL),
+        ("postgres-linux", POSTGRES_LINUX),
+        ("auth-linux", AUTH_LINUX),
         ("postgres-build", POSTGRES_BUILD),
     ] {
         assert_eq!(plan(name).as_deref(), Some(expected));
@@ -69,6 +115,8 @@ fn verification_never_rewrites_sources() {
         POSTGRES
             .iter()
             .chain(POSTGRES_LOCAL)
+            .chain(POSTGRES_LINUX)
+            .chain(AUTH_LINUX)
             .chain(CADDY)
             .chain(AUTH_E2E)
             .chain(AUTH_BENCHMARK)

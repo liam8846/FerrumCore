@@ -136,6 +136,17 @@ impl Service {
         Ok(service)
     }
 
+    #[cfg(ferrum_reload_measurement)]
+    pub(crate) fn published_limits(&self) -> Result<(u64, u32, u32), ServerError> {
+        let lease = self.runtime.reader().acquire()?;
+        let settings = &lease.data().settings;
+        Ok((
+            lease.generation().get(),
+            settings.per_ip_rate_per_sec(),
+            settings.per_ip_burst(),
+        ))
+    }
+
     #[cfg(test)]
     pub(crate) async fn reload(&mut self, settings: Settings) -> Result<bool, ServerError> {
         self.reload_from(settings, Instant::now()).await

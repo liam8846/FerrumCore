@@ -2,12 +2,19 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::process::Stdio;
+use std::time::Duration;
+
+use tokio::process::Command;
+use tokio::time::{Instant, timeout_at};
 
 use ferrum_db_postgres::Role;
 use secrecy::{ExposeSecret, SecretString};
 
-use super::{Result, fixture::Fixture};
+use super::{
+    Result,
+    fixture::{Fixture, blocking},
+};
 
 pub(super) async fn validate(fixture: &Fixture<'_>) -> Result {
     let writer = fixture.connect(Role::Migrator).await?;
@@ -18,29 +25,51 @@ pub(super) async fn validate(fixture: &Fixture<'_>) -> Result {
         ])?)
         .await?;
     writer.close().await?;
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()?;
+    let end = Instant::now() + Duration::from_secs(600);
+    let cluster = fixture.cluster.clone();
+    let name = fixture.name.clone();
+    let (root, secret) = blocking(end, "讀取隔離環境失敗", move || {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()?;
+        Ok((root, cluster.secret("migrator.pass", end)?))
+    })
+    .await?;
     let parent = root.join("target");
-    fs::create_dir_all(&parent)?;
-    let scratch = parent.join(&fixture.name);
-    fs::create_dir(&scratch)?;
-    let outcome = compare(&root, &scratch, fixture);
-    let resolved = scratch.canonicalize()?;
-    if !resolved.starts_with(&root)
-        || resolved.parent() != Some(parent.as_path())
-        || !fixture.name.starts_with("ferrum_test_")
-    {
-        return Err("拒絕清理範圍以外的檔案".into());
-    }
-    fs::remove_dir_all(resolved)?;
-    outcome
+    let scratch = parent.join(&name);
+    let cache = scratch.join("queries");
+    timeout_at(end, tokio::fs::create_dir_all(&parent)).await??;
+    timeout_at(end, tokio::fs::create_dir(&scratch)).await??;
+    let result = timeout_at(
+        end - Duration::from_secs(5),
+        compare(&root, &scratch, &cache, fixture, secret, end),
+    )
+    .await;
+    blocking(end, "清理隔離產物失敗", move || {
+        let resolved = scratch.canonicalize()?;
+        if !resolved.starts_with(&root)
+            || resolved.parent() != Some(parent.as_path())
+            || resolved != scratch
+            || !name.starts_with("ferrum_test_")
+        {
+            return Err("拒絕清理範圍以外的檔案".into());
+        }
+        fs::remove_dir_all(resolved)?;
+        Ok(())
+    })
+    .await?;
+    result?
 }
 
-fn compare(root: &Path, scratch: &Path, fixture: &Fixture<'_>) -> Result {
-    let cache = scratch.join("queries");
-    fs::create_dir(&cache)?;
-    let secret = fixture.cluster.secret("migrator.pass")?;
+async fn compare(
+    root: &Path,
+    scratch: &Path,
+    cache: &Path,
+    fixture: &Fixture<'_>,
+    secret: SecretString,
+    end: Instant,
+) -> Result {
+    tokio::fs::create_dir(cache).await?;
     let ca = fixture.cluster.directory.join("ca.crt");
     let pem = ca.to_str().ok_or("憑證路徑無效")?;
     let encoded: String = pem.bytes().map(|byte| format!("%{byte:02X}")).collect();
@@ -50,7 +79,8 @@ fn compare(root: &Path, scratch: &Path, fixture: &Fixture<'_>) -> Result {
         fixture.cluster.port,
         fixture.name
     ));
-    let result = Command::new(env!("CARGO"))
+    let intermediates = scratch.join("intermediates");
+    let mut child = Command::new(env!("CARGO"))
         .current_dir(root)
         .args([
             "check",
@@ -62,17 +92,48 @@ fn compare(root: &Path, scratch: &Path, fixture: &Fixture<'_>) -> Result {
             "postgres",
         ])
         .env("CARGO_TARGET_DIR", scratch.join("build"))
+        .env("CARGO_BUILD_BUILD_DIR", &intermediates)
         .env("DATABASE_URL", url.expose_secret())
         .env("SQLX_OFFLINE", "false")
-        .env("SQLX_OFFLINE_DIR", &cache)
-        .output()?;
-    if !result.status.success() {
+        .env("SQLX_OFFLINE_DIR", cache)
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let Ok(result) = timeout_at(end - Duration::from_secs(10), child.wait()).await else {
+        child.kill().await?;
+        return Err("產生離線中繼資料逾時".into());
+    };
+    if !result?.success() {
         return Err("無法以實際結構重新產生中繼資料，已遮蔽驅動輸出".into());
     }
-    let mut checked = queries(&root.join("crates/db-postgres/.sqlx"))?;
-    checked.extend(queries(&root.join("modules/auth/.sqlx"))?);
-    let generated = queries(&cache)?;
-    if checked.is_empty() || generated != checked {
+    let (root, cache) = (root.to_owned(), cache.to_owned());
+    let matches = blocking(
+        end - Duration::from_secs(5),
+        "離線中繼資料讀取失敗",
+        move || {
+            if !intermediates.is_dir() {
+                return Err("離線驗證未使用本輪專屬的編譯中間目錄".into());
+            }
+            let mut checked = queries(&root.join("crates/db-postgres/.sqlx"))?;
+            for (name, bytes) in queries(&root.join("modules/auth/.sqlx"))? {
+                if checked.insert(name, bytes).is_some() {
+                    return Err("重複的查詢識別碼".into());
+                }
+            }
+            let generated = queries(&cache)?;
+            let matches = !checked.is_empty() && checked == generated;
+            eprintln!(
+                "schema.queries checked={} generated={} identical={matches}",
+                checked.len(),
+                generated.len()
+            );
+            Ok(matches)
+        },
+    )
+    .await?;
+    if !matches {
         return Err("SQLx 離線中繼資料缺漏、多餘或過期".into());
     }
     Ok(())

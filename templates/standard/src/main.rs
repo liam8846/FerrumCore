@@ -158,7 +158,7 @@ async fn start(plan: &mut ferrum_http::ServerPlan) -> Result<(), ServerError> {
         return Err(ServerError::Argument);
     }
     #[cfg(feature = "postgres")]
-    let database = postgres::connect(required).await?;
+    let database = postgres::connect(required, end).await?;
     let deps = RuntimeDeps {
         #[cfg(feature = "auth")]
         stats: Default::default(),
@@ -186,7 +186,7 @@ async fn start(plan: &mut ferrum_http::ServerPlan) -> Result<(), ServerError> {
     }
     .await;
     #[cfg(feature = "postgres")]
-    let closed = postgres::close(database).await;
+    let closed = postgres::close(database, plan.shutdown_deadline()).await;
     #[cfg(feature = "metrics")]
     let delivered = metrics::finish(report, plan.shutdown_deadline()).await;
     result?;

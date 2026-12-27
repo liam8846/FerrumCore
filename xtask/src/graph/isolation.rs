@@ -276,8 +276,9 @@ fn mismatches(packages: &BTreeSet<&str>, expected: &[Dependencies]) -> Vec<&'sta
     ]
     .into_iter()
     .flat_map(|group| {
-        let required =
-            expected.contains(&group) || (expected.contains(&HTTP) && FOUNDATION.contains(&group));
+        let required = expected.contains(&group)
+            || (expected.contains(&HTTP) && FOUNDATION.contains(&group))
+            || (group == RUNTIME && expected.contains(&POSTGRES));
         group
             .iter()
             .copied()

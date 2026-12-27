@@ -78,6 +78,7 @@ utoipa = { version = "6.0.0", default-features = false, features = ["macros"] }
 utoipa-axum = { version = "0.3.0", default-features = false }
 
 [workspace.lints.rust]
+unexpected_cfgs = { level = "deny", check-cfg = ['cfg(ferrum_reload_measurement)'] }
 unsafe_code = "forbid"
 missing_docs = "deny"
 unused_must_use = "deny"

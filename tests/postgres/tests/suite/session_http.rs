@@ -3,13 +3,16 @@ use ferrum_module_auth::{
     AccountStore, AccountVersion, Argon2id, AuthError, Password, PasswordService, PostgresStore,
 };
 use secrecy::SecretString;
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::{sleep, timeout};
+use tokio::{
+    fs,
+    process::{Child, Command},
+};
 
 use super::{
     Result,
@@ -17,8 +20,10 @@ use super::{
 };
 
 mod confirmation;
+mod destination;
 mod maintenance;
 mod mutations;
+mod readiness;
 mod reload;
 mod timing;
 
@@ -34,23 +39,58 @@ struct Server {
     log: PathBuf,
 }
 
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+impl Server {
+    async fn logs(&self) -> Result<String> {
+        const LIMIT: u64 = 4 * 1024 * 1024;
+        let mut log = String::new();
+        fs::File::open(&self.log)
+            .await?
+            .take(LIMIT + 1)
+            .read_to_string(&mut log)
+            .await?;
+        if log.len() as u64 > LIMIT {
+            return Err("日誌超出測試預算".into());
+        }
+        Ok(log)
+    }
+
+    async fn stop(mut self) -> Result {
+        if self.child.try_wait()?.is_some() {
+            return Err("測試服務提早退出".into());
+        }
+        timeout(Duration::from_secs(5), self.child.kill()).await??;
+        Ok(())
     }
 }
 
-fn binary() -> Result<PathBuf> {
+pub(super) enum Suite {
+    Main,
+    Compatibility,
+}
+
+async fn binary(suite: Suite) -> Result<PathBuf> {
     let (profile, directory) = if cfg!(debug_assertions) {
         ("dev", "debug")
     } else {
         ("release", "release")
     };
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()?;
-    let status = Command::new(env!("CARGO"))
+    let root = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).await?;
+    let mut command = Command::new(env!("CARGO"));
+    let target = if matches!(suite, Suite::Compatibility) {
+        "target/session-compatibility"
+    } else if cfg!(debug_assertions) {
+        "target/session-http"
+    } else {
+        let flags = std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
+        let flags = [flags.as_str(), "--cfg=ferrum_reload_measurement"]
+            .into_iter()
+            .filter(|value| !value.is_empty())
+            .collect::<Vec<_>>()
+            .join("\x1f");
+        command.env("CARGO_ENCODED_RUSTFLAGS", flags);
+        "target/session-measurement"
+    };
+    let status = command
         .current_dir(&root)
         .args([
             "build",
@@ -59,41 +99,54 @@ fn binary() -> Result<PathBuf> {
             "--profile",
             profile,
             "--target-dir",
-            "target/session-http",
+            target,
             "-p",
             "ferrumcore-server",
             "--features",
             "auth,openapi,metrics",
         ])
-        .status()?;
+        .kill_on_drop(true)
+        .status()
+        .await?;
     if !status.success() {
         return Err("認證測試伺服器建置失敗".into());
     }
     Ok(root
-        .join("target/session-http")
+        .join(target)
         .join(directory)
         .join(format!("ferrumcore-server{}", std::env::consts::EXE_SUFFIX)))
 }
 
 async fn start(fixture: &Fixture<'_>, database_port: u16, program: &Path) -> Result<Server> {
+    timeout(
+        Duration::from_secs(10),
+        launch(fixture, database_port, program),
+    )
+    .await?
+}
+
+async fn launch(fixture: &Fixture<'_>, database_port: u16, program: &Path) -> Result<Server> {
     let dir = &fixture.cluster.directory;
     let work = dir.join(format!("http-{database_port}"));
-    fs::create_dir_all(work.join("config"))?;
+    fs::create_dir_all(work.join("config")).await?;
     let settings = format!(
         "version=1\n[http]\ncookies_enabled=true\nmax_response_bytes=4333\ntrusted_proxies=['127.0.0.1/32']\n[modules.auth]\nenabled=true\nconcurrency=2\nblocked_sha256=['{}']\n",
         "1".repeat(64)
     );
-    fs::write(work.join("config/default.toml"), settings)?;
+    fs::write(work.join("config/default.toml"), settings).await?;
     let log = work.join("events.log");
-    let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
-        .local_addr()?
-        .port();
-    let metrics = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?;
+    let reserved = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let port = reserved.local_addr()?.port();
+    let metrics = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await?
+        .local_addr()?;
+    let stderr = fs::File::create(&log).await?.into_std().await;
     let mut command = Command::new(program);
     command.current_dir(work).env_clear();
     if let Some(root) = std::env::var_os("SystemRoot") {
         command.env("SystemRoot", root);
     }
+    drop(reserved);
     let child = command
         .args(["--port", &port.to_string()])
         .env("FERRUM_POSTGRES", "required")
@@ -103,7 +156,8 @@ async fn start(fixture: &Fixture<'_>, database_port: u16, program: &Path) -> Res
         .env("FERRUM_DB_NAME", &fixture.name)
         .env("FERRUM_DB_CA_FILE", dir.join("ca.crt"))
         .env("FERRUM_DB_SERVICE_PASSWORD_FILE", dir.join("service.pass"))
-        .stderr(fs::File::create(&log)?)
+        .kill_on_drop(true)
+        .stderr(stderr)
         .stdout(Stdio::null())
         .spawn()?;
     let mut server = Server {
@@ -114,7 +168,7 @@ async fn start(fixture: &Fixture<'_>, database_port: u16, program: &Path) -> Res
     };
     for _ in 0..100 {
         if let Some(status) = server.child.try_wait()? {
-            let events = fs::read_to_string(&server.log)?;
+            let events = server.logs().await?;
             eprintln!("啟動狀態 {status}");
             for code in [
                 "server.dependency",
@@ -150,6 +204,7 @@ struct Response {
 }
 
 impl Response {
+    #[track_caller]
     fn expect_status(&self, status: u16) {
         assert_eq!(self.status, status);
         if status >= 400 {
@@ -158,6 +213,7 @@ impl Response {
         }
     }
 
+    #[track_caller]
     fn credential(&self) -> Result<&str> {
         self.expect_status(200);
         let cookie = self.cookie.as_deref().ok_or("缺少 Cookie")?;
@@ -170,6 +226,7 @@ impl Response {
         Ok(pair)
     }
 
+    #[track_caller]
     fn cleared(&self) {
         self.expect_status(200);
         assert!(
@@ -243,21 +300,51 @@ impl Server {
         Ok(raw)
     }
 
+    async fn readiness(&self) -> Result<Response> {
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).await?;
+        stream
+            .write_all(
+                b"GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            )
+            .await?;
+        Self::response(stream).await
+    }
+
     async fn sign_in(&self) -> Result<Response> {
         let body = format!(r#"{{"username":"test.identity","password":"{INPUT}"}}"#);
         self.request("login", "", SAFE, &body).await
     }
 
     async fn session(&self, action: &str, key: &str) -> Result<Response> {
+        self.session_from(action, key, SAFE).await
+    }
+
+    async fn session_from(&self, action: &str, key: &str, headers: &str) -> Result<Response> {
         let body = if action == "me" { "" } else { "{}" };
-        self.request(action, key, SAFE, body).await
+        self.request(action, key, headers, body).await
     }
 }
 
-pub(super) async fn contracts(fixture: &Fixture<'_>) -> Result {
+async fn prepare_auth(fixture: &Fixture<'_>) -> Result {
     let writer = fixture.connect(Role::Migrator).await?;
     writer.migrate(&ferrum_module_auth::migrations()?).await?;
     writer.close().await?;
+    Ok(())
+}
+
+pub(super) async fn address_contract(fixture: &Fixture<'_>, suite: Suite) -> Result {
+    prepare_auth(fixture).await?;
+    let program = timeout(Duration::from_secs(900), binary(suite)).await??;
+    timeout(
+        Duration::from_secs(45),
+        destination::check(fixture, &program),
+    )
+    .await??;
+    Ok(())
+}
+
+pub(super) async fn contracts(fixture: &Fixture<'_>) -> Result {
+    prepare_auth(fixture).await?;
     let db = fixture.connect(Role::Service).await?;
     let store = PostgresStore::new(&db);
     let passwords = Argon2id::new(1, vec![[1; 32]])?;
@@ -274,7 +361,7 @@ pub(super) async fn contracts(fixture: &Fixture<'_>) -> Result {
         .await?
         .ok_or("缺少帳號")?
         .version;
-    let program = tokio::task::spawn_blocking(|| binary().map_err(|_| "無法建置伺服器")).await??;
+    let program = timeout(Duration::from_secs(900), binary(Suite::Main)).await??;
     let server = start(fixture, fixture.cluster.port, &program).await?;
     timeout(Duration::from_secs(45), flow(&server, &store, owner)).await??;
     timeout(Duration::from_secs(30), mutations::check(fixture, &server)).await??;
@@ -326,7 +413,7 @@ async fn flow(server: &Server, store: &PostgresStore<'_>, owner: AccountVersion)
     server.session("me", next).await?.expect_status(401);
     server.session("logout", next).await?.cleared();
     permissions(server, store, owner).await?;
-    let log = fs::read_to_string(&server.log)?;
+    let log = server.logs().await?;
     assert!(log.contains("server.ready"));
     for secret in [INPUT, "test.identity", "__Host-session", first, next] {
         assert!(!log.contains(secret));
@@ -445,20 +532,26 @@ fn metric(raw: &str, name: &str) -> Result<u64> {
     Ok(value.parse()?)
 }
 
-async fn check_outage_metrics(server: &Server, key: &str) -> Result {
-    let deferred = server.statistics().await?;
-    assert!(metric(&deferred, "ferrum_auth_cleanup_deferred_total")? > 0);
-    assert!(metric(&deferred, "ferrum_auth_login_per_ip_total")? > 0);
-    assert!(metric(&deferred, "ferrum_http_rate_limit_sources")? > 0);
-    assert_eq!(metric(&deferred, "ferrum_auth_cleanup_failures_total")?, 0);
-    for secret in [key, INPUT, "192.0.2.", "test.identity", "__Host-session"] {
-        assert!(!deferred.contains(secret));
+async fn check_outage_metrics(server: &Server, key: &str, previous: u64) -> Result {
+    loop {
+        let deferred = server.statistics().await?;
+        assert!(metric(&deferred, "ferrum_auth_login_per_ip_total")? > 0);
+        assert!(metric(&deferred, "ferrum_http_rate_limit_sources")? > 0);
+        assert_eq!(metric(&deferred, "ferrum_auth_cleanup_failures_total")?, 0);
+        for secret in [key, INPUT, "192.0.2.", "test.identity", "__Host-session"] {
+            assert!(!deferred.contains(secret));
+        }
+        if metric(&deferred, "ferrum_auth_cleanup_deferred_total")? > previous {
+            return Ok(());
+        }
+        sleep(Duration::from_millis(100)).await;
     }
-    Ok(())
 }
 
 async fn recover(fixture: &Fixture<'_>, server: &Server) -> Result {
     let mut admin = fixture.admin().await?;
+    let ready = server.readiness().await?;
+    ready.expect_status(200);
     let session = server.sign_in().await?;
     let key = session.credential()?;
     server.session("me", key).await?.expect_status(200);
@@ -472,8 +565,16 @@ async fn recover(fixture: &Fixture<'_>, server: &Server) -> Result {
     .await?;
     sqlx::query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=current_database() AND usename='ferrum_service'")
         .execute(&mut admin).await?;
-    sleep(Duration::from_secs(4)).await;
-    check_outage_metrics(server, key).await?;
+    let previous = metric(&initial, "ferrum_auth_cleanup_deferred_total")?;
+    let cleanup = async {
+        timeout(
+            Duration::from_secs(4),
+            check_outage_metrics(server, key, previous),
+        )
+        .await?
+    };
+    let ((denied, outage), ()) =
+        tokio::try_join!(readiness::wait(|| server.readiness(), 503), cleanup)?;
     server.session("me", key).await?.expect_status(503);
     sqlx::query("INSERT INTO ferrum_auth.operations(id,expires) VALUES ($1,now())")
         .bind([0_u8; 16].as_slice())
@@ -494,6 +595,7 @@ async fn recover(fixture: &Fixture<'_>, server: &Server) -> Result {
     {
         sleep(Duration::from_millis(200)).await;
     }
+    let (restored_status, recovery) = readiness::wait(|| server.readiness(), 200).await?;
     server.session("me", key).await?.expect_status(200);
     let restored = server.statistics().await?;
     assert!(metric(&restored, "ferrum_auth_cleanup_deleted_total")? > 0);
@@ -507,5 +609,11 @@ async fn recover(fixture: &Fixture<'_>, server: &Server) -> Result {
     sqlx::query("INSERT INTO ferrum_auth.permissions(account_id,permission) SELECT id,'legacy.extra' FROM ferrum_auth.accounts")
         .execute(&mut admin).await?;
     server.session("me", key).await?.expect_status(401);
+    eprintln!(
+        "session_http.readiness {} {denied} {restored_status} outage_probe_ms={} recovery_probe_ms={}",
+        ready.status,
+        outage.as_millis(),
+        recovery.as_millis()
+    );
     Ok(())
 }

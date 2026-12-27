@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 fn report(name: &str, mut values: Vec<std::time::Duration>) {
+    let durations: Vec<_> = values.iter().map(std::time::Duration::as_nanos).collect();
+    eprintln!("samples {name} ns={durations:?}");
     values.sort_unstable();
     let n = values.len();
     assert!(n >= 100);
@@ -24,9 +26,9 @@ mod auth;
 mod container;
 mod failures;
 mod fixture;
+mod meter;
 mod migrations;
 mod offline;
-#[cfg(feature = "containers")]
 mod session_http;
 mod transactions;
 
@@ -41,7 +43,11 @@ async fn postgres_18_contracts() -> Result {
     #[cfg(not(feature = "containers"))]
     let cluster = fixture::Cluster::local()?;
     cluster.run("pool_reuse", transactions::pool_reuse).await?;
-    #[cfg(feature = "containers")]
+    cluster
+        .run("destination", async |fixture| {
+            session_http::address_contract(fixture, session_http::Suite::Main).await
+        })
+        .await?;
     cluster.run("session_http", session_http::contracts).await?;
     cluster.run("auth", auth::contracts).await?;
     cluster.run("upgrade", migrations::upgrade).await?;
@@ -70,25 +76,35 @@ async fn postgres_18_contracts() -> Result {
 #[cfg(feature = "containers")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn postgres_16_and_17_auth_contracts() -> Result {
-    for (image, version) in [
-        (
-            "16.16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084",
-            160016,
-        ),
-        (
-            "17.12@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57",
-            170012,
-        ),
-    ] {
+    for (image, version) in container::COMPATIBILITY {
         let resource = container::Resource::start_with(image, version).await?;
         let cluster = resource.cluster();
-        let result = async {
-            cluster.run("pool_reuse", transactions::pool_reuse).await?;
-            cluster.run("auth", auth::contracts).await
-        }
-        .await;
+        let result = pool_and_auth(&cluster).await;
         resource.stop().await?;
         result?;
     }
     Ok(())
+}
+
+async fn pool_and_auth(cluster: &fixture::Cluster) -> Result {
+    cluster.run("pool_reuse", transactions::pool_reuse).await?;
+    cluster
+        .run("destination", async |fixture| {
+            session_http::address_contract(fixture, session_http::Suite::Compatibility).await
+        })
+        .await?;
+    cluster.run("auth", auth::contracts).await
+}
+
+#[cfg(not(feature = "containers"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn isolated_pool_and_auth_contracts() -> Result {
+    let mut cluster = fixture::Cluster::local()?;
+    cluster.version = match std::env::var("FERRUM_TEST_COMPAT_VERSION") {
+        Ok(v) if v == "160016" => 160016,
+        Ok(v) if v == "170012" => 170012,
+        Err(std::env::VarError::NotPresent) => 180007,
+        _ => return Err("未支援的隔離相容性測試版本".into()),
+    };
+    pool_and_auth(&cluster).await
 }

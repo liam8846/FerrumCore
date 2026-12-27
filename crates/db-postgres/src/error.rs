@@ -85,6 +85,9 @@ pub enum PostgresError {
     /// 同一目標已有遷移正在執行。
     #[error("遷移執行權已被占用")]
     Locked,
+    /// 連線池關閉已開始，尚未確認所有連線均已回收。須先查證。
+    #[error("連線池關閉結果未明")]
+    CloseUnknown,
 }
 
 impl FerrumError for PostgresError {
@@ -100,6 +103,11 @@ impl FerrumError for PostgresError {
             }
             Self::Database(e) => e.metadata(),
             Self::Migration(e) => e.metadata(),
+            Self::CloseUnknown => ErrorMetadata::new(
+                error_code!("postgres.close_unknown"),
+                ErrorCategory::ResultUnknown,
+                Retry::VerifyFirst,
+            ),
             Self::Locked => ErrorMetadata::new(
                 error_code!("postgres.migration_locked"),
                 ErrorCategory::Conflict,

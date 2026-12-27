@@ -19,6 +19,8 @@
 
 每程序共用一個服務實例，可複製控制代碼。依記憶體和 CPU 預算指定 1 至 32 個工作許可。使用啟用計時器的 Tokio runtime。容量已滿立即回傳 `Busy`，不另排隊。已開始的阻塞工作在逾時或取消後仍占用許可直到結束，工作本身不寫入儲存。
 
+容量評估須同時量測目標執行環境的程序高水位。`concurrency = 2` 的兩個 Argon2id 工作區合計 38 MiB，另外還有執行緒、配置器保留頁面、資料庫、請求、記錄與重載時的資源。Linux GNU 與靜態 musl 需分開估算。以同一部署映像、CPU 配額及預期併發執行持續錯誤登入、撤銷、重載與排空測試。保留程序及容器記憶體峰值、OOM 計數與執行時間。若超出容量，先隔離流量、調整資源配置或減少工作許可並重測。不得降低密碼驗證成本或放寬限流。
+
 ## PostgreSQL 儲存與遷移
 
 `migration` 提供 15 筆循序修訂。`postgres` 包含遷移與 `PostgresStore`，借用經驗證的服務角色池。伺服器、遷移工具和 standard 範本以 `auth-storage` 選配認證遷移。遷移工具預設含 example，伺服器預設不含，兩端須明確選擇相同的已部署模組。僅有認證時兩端使用 `--no-default-features --features auth-storage`，包含 example 時使用 `--features example,auth-storage`。已套用的模組必須保留在計畫中。
