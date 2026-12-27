@@ -38,9 +38,21 @@ sha256sum -c <(grep -E '^[a-f0-9]{64} [ *]' "$out/evidence.txt")
 fetch_tool syft 1.57.2 "$syft"
 export SYFT_CHECK_FOR_APP_UPDATE=false GRYPE_CHECK_FOR_APP_UPDATE=false
 inventory() {
-  "$work/syft$suffix" scan "$1" -o "cyclonedx-json=$out/$2.cdx.json" -o "spdx-json=$out/$2.spdx.json"
-  node -e 'const fs=require("fs"), read=x=>JSON.parse(fs.readFileSync(process.argv[1]+x)); if(!read(".cdx.json").components?.length || !read(".spdx.json").packages?.length)process.exit(1)' "$out/$2"
+  local destination="$out" lock
+  local options=()
+  if [[ "$2" == workspace ]]; then
+    destination=$(mktemp -d target/rc-material-XXXXXXXXXX)
+    lock=$(sha256sum Cargo.lock | cut -d' ' -f1)
+    options=(--source-name ferrumcore-workspace --source-version "sha256-$lock")
+  fi
+  "$work/syft$suffix" scan "$1" "${options[@]}" -o "cyclonedx-json=$destination/$2.cdx.json" -o "spdx-json=$destination/$2.spdx.json"
+  node -e 'const fs=require("fs"), read=x=>JSON.parse(fs.readFileSync(process.argv[1]+x)); if(!read(".cdx.json").components?.length || !read(".spdx.json").packages?.length)process.exit(1)' "$destination/$2"
+  if [[ "$2" == workspace ]]; then
+    node -e 'require("./.github/scripts/provenance.cjs").workspaceInventory(process.argv[1])' "$destination"
+    cp "$destination/workspace.cdx.json" "$destination/workspace.spdx.json" "$out/"
+  fi
 }
+cargo fetch --locked
 mkdir "$work/deps"
 cp Cargo.lock "$work/deps/"
 deps="$work/deps"
@@ -75,13 +87,14 @@ trap 'docker rm -f "$cid" >/dev/null' EXIT
 pid=$(docker inspect --format '{{.State.Pid}}' "$cid")
 test "$pid" -gt 1
 sudo nsenter --target "$pid" --net curl -fsS --retry 5 --retry-connrefused --max-time 3 http://127.0.0.1:3000/health/ready
-docker stop --time 20 "$cid"
+docker stop --timeout 20 "$cid"
 test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
 docker cp "$cid:/app/server" "$work/installed"
 cmp "$container_server" "$work/installed"
-docker save "$image" -o "$work/image.tar"
-sha256sum "$work/image.tar" deploy/Dockerfile "$out/image.txt" >> "$out/evidence.txt"
-inventory "docker-archive:$work/image.tar" image
+archive=$(mktemp -d target/rc-inventory-XXXXXXXXXX)/image.tar
+docker save "$image" -o "$archive"
+sha256sum "$archive" deploy/Dockerfile "$out/image.txt" >> "$out/evidence.txt"
+inventory "docker-archive:$archive" image
 sha256sum "$out"/image.*.json >> "$out/evidence.txt"
 node - "$out/image.cdx.json" <<'JS'
 const fs = require('node:fs')
@@ -92,6 +105,18 @@ if (components.some(({name}) => /^glibc(?:-|$)/.test(name))) {
 }
 JS
 status=0
-"$work/grype" "docker-archive:$work/image.tar" --fail-on high -o json > "$out/vulnerabilities.json" || status=$?
+scan="${archive%/*}/vulnerabilities.json"
+GRYPE_DB_CACHE_DIR="${archive%/*}/db" "$work/grype" "docker-archive:$archive" --fail-on high -o json > "$scan" || status=$?
+node - "$scan" "$archive" <<'JS'
+const fs = require('node:fs')
+const file = process.argv[2]
+const entry = fs.lstatSync(file)
+if (!entry.isFile() || !entry.size || entry.size > 33554432) throw Error('掃描報告大小或型別不符')
+let report
+try { report = JSON.parse(fs.readFileSync(file,'utf8')) }
+catch { throw Error('掃描報告無法解析') }
+require('./.github/scripts/provenance.cjs').scanInventory(report,process.argv[3])
+JS
+cp "$scan" "$out/vulnerabilities.json"
 sha256sum "$out/vulnerabilities.json" >> "$out/evidence.txt"
 exit "$status"

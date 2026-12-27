@@ -259,6 +259,7 @@ fn check_subsets(
 }
 
 use matrix::combinations;
+pub(super) use matrix::exhaustive;
 
 fn check_case(
     root: &Path,

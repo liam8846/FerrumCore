@@ -1,6 +1,7 @@
 set -euo pipefail
 out=target/rc
 mkdir -p "$out"
+node .github/scripts/provenance.cjs --capture > "$out/inputs.json"
 host=$(rustc -vV | sed -n 's/^host: //p')
 case "$host" in
   x86_64-pc-windows-msvc) suffix=.exe; flags=(-C link-arg=/Brepro) ;;
@@ -53,11 +54,12 @@ for (const [name, count] of [['auth', 15], ['example', 2]]) {
 }
 assert.deepEqual(migrations, expected)
 JS
+node .github/scripts/provenance.cjs --verify
 {
   git rev-parse HEAD 'HEAD^{tree}'
   rustc -vV
   cargo -V
   echo "release --all-features ${flags[*]}"
-  sha256sum Cargo.lock "$server" "$migrator" "$out"/{plan,schema,default,example}.json "$out/migrations.txt"
+  sha256sum Cargo.lock "$server" "$migrator" "$out"/{inputs,plan,schema,default,example}.json "$out/migrations.txt"
 } > "$out/evidence.txt"
 cat "$out/evidence.txt"

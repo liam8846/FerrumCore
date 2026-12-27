@@ -138,6 +138,8 @@ jobs:
       - name: 保存未簽署的候選來源紀錄
         if: always()
         shell: bash
+        env:
+          RC_JOB_STATUS: ${{ job.status }}
         run: node .github/scripts/provenance.cjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
@@ -271,6 +273,157 @@ jobs:
             target/auth-single.jsonl
             target/auth-single.txt
           if-no-files-found: error
+
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 記錄平台及工具鏈
+        run: |
+          mkdir -p target
+          cargo xtask doctor
+          cargo xtask release-plan
+          node .github/scripts/platform.cjs > target/platform.json
+      - name: 獨立匯出並建置兩個模板
+        run: cargo xtask exports 2>&1 | tee target/exports.log
+      - name: 獨立 JWT 驗章、輪替及撤銷
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked -p ferrumcore-jwt --all-features
+          cargo build --release --locked -p ferrumcore-jwt --features verify --example jwt_check
+          node .github/scripts/jwt-evidence.cjs 2>&1 | tee target/jwt-check.log
+          cargo build --locked --release -p ferrumcore-server --features jwt
+          node tests/postgres/examples/jwt_http.cjs --standalone 2>&1 | tee target/jwt-http.log
+      - name: 原生 HTTP/2 與資源限制
+        if: ${{ !cancelled() }}
+        run: cargo xtask http2 2>&1 | tee target/http2-native.log
+      - name: 連續 HTTP/1.1 回應對照
+        if: ${{ !cancelled() }}
+        run: node .github/scripts/pipeline-control.cjs 2>&1 | tee target/pipeline-control.log
+      - name: IPv4 與 IPv6 固定框架比對
+        if: ${{ !cancelled() }}
+        run: node .github/scripts/http2-loopback.cjs 2>&1 | tee target/loopback.log
+      - name: 驗證完整位元組與附加框架拒絕
+        if: ${{ !cancelled() }}
+        run: node --test tests/postgres/examples/caddy/publication.test.cjs .github/scripts/tcp-summary.test.cjs .github/scripts/linux.test.cjs .github/scripts/measurement.test.cjs .github/scripts/auth-evidence.test.cjs .github/scripts/redis-policy.test.cjs .github/scripts/provenance.test.cjs
+      - name: 比對阻塞與非阻塞接收
+        if: ${{ !cancelled() }}
+        run: |
+          rustfmt --edition 2024 --check .github/scripts/tcp-control.rs
+          clippy-driver --edition 2024 --emit=metadata -D warnings .github/scripts/tcp-control.rs -o target/tcp-control.rmeta
+          rustc --edition 2024 -D warnings -O .github/scripts/tcp-control.rs -o target/tcp-control${{ runner.os == 'Windows' && '.exe' || '' }}
+          target/tcp-control | tee target/tcp-control.csv
+      - name: 保留診斷分組及比對差異
+        if: ${{ !cancelled() }}
+        run: node .github/scripts/tcp-summary.cjs target/tcp-control.csv | tee target/tcp-summary.jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: portable-${{ matrix.os }}-${{ github.sha }}
+          path: |
+            target/platform.json
+            target/exports.log
+            target/jwt-*.log
+            target/http2-native.log
+            target/loopback.log
+            target/pipeline-control.log
+            target/tcp-control.csv
+            target/tcp-summary.jsonl
+          if-no-files-found: error
+
+  facade-powerset:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 逐一驗證統一入口全部 65,536 組正式依賴圖
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target
+          cargo xtask doctor
+          cargo fetch --locked
+          CARGO_NET_OFFLINE=true cargo xtask facade-powerset 2> >(tee target/facade.log >&2) | tee target/facade.jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: facade-${{ github.sha }}
+          path: |
+            target/facade.log
+            target/facade.jsonl
+          if-no-files-found: error
+
+  redis:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        task: [redis, jwt, caddy, http2-linux, stack]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Linux 隔離服務與故障驗證
+        env:
+          TASK: ${{ matrix.task }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target
+          cargo xtask doctor
+          node .github/scripts/platform.cjs > target/services-platform.json
+          cargo fetch --locked
+          cargo xtask "$TASK" 2> >(tee target/services.log >&2) | tee target/services.jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: service-${{ matrix.os }}-${{ matrix.task }}-${{ github.sha }}
+          path: |
+            target/services-platform.json
+            target/services.jsonl
+            target/services.log
+          if-no-files-found: error
+
+  linux-baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: cargo fetch --locked
+      - run: node .github/scripts/http2-linux.cjs --benchmark
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: linux-baseline-${{ github.sha }}
+          path: |
+            target/linux-release-*/host.json
+            target/linux-release-*/limits.txt
+            target/linux-release-*/image.txt
+            target/linux-release-*/control.csv
+            target/linux-release-*/summary.json
+            target/linux-release-*/run-*/environment.json
+            target/linux-release-*/run-*/echo.csv
+            target/linux-release-*/run-*/*/summary.json
+            target/linux-release-*/run-*/*/samples.csv
+            target/linux-release-*/run-*/*.failure
+          if-no-files-found: error
+
   postgres:
     strategy:
       fail-fast: false
@@ -304,7 +457,11 @@ jobs:
           if-no-files-found: error
 
   benchmark:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -330,7 +487,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: benchmark-${{ github.sha }}
+          name: benchmark-${{ matrix.os }}-${{ github.sha }}
           path: |
             target/platform.json
             target/benchmark.jsonl

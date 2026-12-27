@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 #[path = "../tests/suite/container.rs"]
 mod container;
+#[path = "caddy/example.rs"]
+mod example;
 #[path = "../tests/suite/fixture.rs"]
 mod fixture;
 #[path = "caddy/linux.rs"]
@@ -36,9 +38,17 @@ async fn main() -> Result {
 }
 
 async fn exercise(f: &Fixture<'_>) -> Result {
-    let plan = ferrum_module_auth::migrations()?;
+    let auth = ferrum_module_auth::migrations()?;
+    let (plan, expected) = if std::env::args().nth(1).as_deref() == Some("--stack") {
+        (
+            ferrum_migration::Plan::merge([auth, ferrum_module_example::migrations()?])?,
+            17,
+        )
+    } else {
+        (auth, 15)
+    };
     let writer = f.connect(Role::Migrator).await?;
-    assert_eq!(writer.migrate(&plan).await?, 15);
+    assert_eq!(writer.migrate(&plan).await?, expected);
     writer.close().await?;
     let db = f.connect(Role::Service).await?;
     db.compatible(&plan).await?;
@@ -69,6 +79,9 @@ async fn exercise(f: &Fixture<'_>) -> Result {
         .await?;
     db.close().await?;
     client(f, &password).await?;
+    if std::env::args().nth(1).as_deref() == Some("--stack") {
+        example::check(&mut f.admin().await?).await?;
+    }
     let db = f.connect(Role::Service).await?;
     db.compatible(&plan).await?;
     db.close().await?;
@@ -86,11 +99,18 @@ async fn client(f: &Fixture<'_>, password: &SecretString) -> Result {
     )
     .await??;
     let mut command = Command::new("node");
+    if std::env::args().nth(1).as_deref() == Some("--stack") {
+        command.env("DRILL_POSTGRES_ID", &f.cluster.container).env(
+            "DRILL_ARTIFACTS",
+            std::env::args_os().nth(2).ok_or("缺少隔離測試產物")?,
+        );
+    }
     let mut child = command
         .current_dir(root)
         .arg(match std::env::args().nth(1).as_deref() {
             None => "tests/postgres/examples/auth_e2e.cjs",
             Some("--jwt") => "tests/postgres/examples/jwt_http.cjs",
+            Some("--stack") => ".github/scripts/stack-host.cjs",
             Some("--redis") => "tests/postgres/examples/redis_http.cjs",
             _ => return Err("未知的驗證模式".into()),
         })
@@ -144,6 +164,10 @@ async fn monitor(
             break;
         }
         for op in [
+            "example-grant",
+            "example-hold",
+            "example-wait",
+            "example-release",
             "publish",
             "baseline",
             "lost-login",
@@ -161,6 +185,12 @@ async fn monitor(
             let path = work.join(op);
             if fs::try_exists(&path).await? {
                 match op {
+                    event
+                        if event.starts_with("example-")
+                            && std::env::args().nth(1).as_deref() == Some("--stack") =>
+                    {
+                        example::handle(admin, event).await?;
+                    }
                     "publish" if std::env::args().nth(1).is_none() => {
                         let dir = work.join("config");
                         timeout(

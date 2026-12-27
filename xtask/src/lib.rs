@@ -28,6 +28,7 @@ const DOCTOR: &[Step] = &[
 ];
 
 const FEATURES: &[Step] = &[("dependency-graph", "dependency-graph")];
+const EXHAUSTIVE: &[Step] = &[("facade-powerset", "facade-powerset")];
 const CHECK: &[Step] = &[
     ("format", "cargo fmt --all -- --check"),
     (
@@ -157,6 +158,18 @@ const POSTGRES_BUILD: &[Step] = &[
         "cargo test --locked --manifest-path tests/postgres/Cargo.toml --all-features --target-dir target/pg-suite --no-run",
     ),
 ];
+const EXPORTS: &[Step] = &[("exports", "exports")];
+const STACK: &[Step] = &[
+    ("stack-fetch", "cargo fetch --locked"),
+    (
+        "stack-fixture",
+        "cargo build --locked --manifest-path tests/postgres/Cargo.toml --target-dir target/pg-suite --example auth_e2e",
+    ),
+    (
+        "stack-linux",
+        "node .github/scripts/http2-linux.cjs --stack",
+    ),
+];
 const HTTP2_LINUX: &[Step] = &[
     ("http2-linux-fetch", "cargo fetch --locked"),
     ("http2-linux", "node .github/scripts/http2-linux.cjs"),
@@ -237,6 +250,7 @@ fn plan(task: &str) -> Option<Vec<Step>> {
         "doctor" => Some(DOCTOR.to_vec()),
         "check" => Some(CHECK.to_vec()),
         "features" => Some(FEATURES.to_vec()),
+        "facade-powerset" => Some(EXHAUSTIVE.to_vec()),
         "lint" => Some(LINT.to_vec()),
         "test" => Some(TEST.to_vec()),
         "docs" => Some(DOCS.to_vec()),
@@ -247,6 +261,8 @@ fn plan(task: &str) -> Option<Vec<Step>> {
         "coverage" => Some(COVERAGE.to_vec()),
         "audit" => Some(AUDIT.to_vec()),
         "templates" => Some(TEMPLATES.to_vec()),
+        "exports" => Some(EXPORTS.to_vec()),
+        "stack" => Some(STACK.to_vec()),
         "http2-linux" => Some(HTTP2_LINUX.to_vec()),
         "http2" => Some(HTTP2.to_vec()),
         "jwt" => Some(JWT.to_vec()),
@@ -288,6 +304,14 @@ fn workspace_root(start: &Path) -> io::Result<PathBuf> {
 
 fn execute(command: &str) -> io::Result<bool> {
     let root = workspace_root(&env::current_dir()?)?;
+    if command == "exports" {
+        return forward(
+            Command::new("node")
+                .arg(".github/scripts/exports.cjs")
+                .arg(env::current_exe()?)
+                .current_dir(&root),
+        );
+    }
     if command == "auth-benchmark" {
         return run_auth_commands(|command| external(command, &root));
     }
@@ -296,6 +320,9 @@ fn execute(command: &str) -> io::Result<bool> {
     }
     if command == "core-dependencies" {
         return architecture::check(&root);
+    }
+    if command == "facade-powerset" {
+        return graph::exhaustive(&root);
     }
     if command == "dependency-graph" {
         return graph::check(&root);
@@ -432,13 +459,13 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> io::Result<Exi
     else {
         writeln!(
             io::stderr(),
-            "用法 cargo xtask <doctor|check|features|fmt|lint|test|docs|contracts|audit|templates|template|new-module|dev-db|benchmark|pipeline|soak|coverage|http2|http2-linux|jwt|redis|caddy|auth-e2e|auth-benchmark|auth-linux|postgres-build|postgres|postgres-linux|postgres-local|release-plan|verify>"
+            "用法 cargo xtask <doctor|check|features|facade-powerset|fmt|lint|test|docs|contracts|audit|templates|exports|template|new-module|dev-db|benchmark|pipeline|soak|coverage|http2|http2-linux|stack|jwt|redis|caddy|auth-e2e|auth-benchmark|auth-linux|postgres-build|postgres|postgres-linux|postgres-local|release-plan|verify>"
         )?;
         return Ok(ExitCode::from(2));
     };
     let measured = matches!(
         task.as_deref().and_then(std::ffi::OsStr::to_str),
-        Some("auth-benchmark" | "auth-linux" | "redis" | "jwt" | "http2" | "http2-linux")
+        Some("auth-benchmark" | "auth-linux" | "redis" | "jwt" | "http2" | "http2-linux" | "stack")
     );
     run_steps(&steps, measured)
 }

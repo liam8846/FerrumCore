@@ -5,6 +5,10 @@ use std::process::Command;
 
 mod isolation;
 
+pub(super) fn exhaustive(root: &Path) -> io::Result<bool> {
+    isolation::exhaustive(root)
+}
+
 #[cfg(test)]
 mod tests;
 

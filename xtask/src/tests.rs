@@ -61,6 +61,7 @@ fn standalone_commands_match_the_verified_steps() {
         ("doctor", DOCTOR),
         ("check", CHECK),
         ("features", FEATURES),
+        ("facade-powerset", EXHAUSTIVE),
         ("lint", LINT),
         ("test", TEST),
         ("docs", DOCS),
@@ -73,6 +74,8 @@ fn standalone_commands_match_the_verified_steps() {
         ("templates", TEMPLATES),
         ("http2", HTTP2),
         ("http2-linux", HTTP2_LINUX),
+        ("exports", EXPORTS),
+        ("stack", STACK),
         ("jwt", JWT),
         ("redis", REDIS),
         ("caddy", CADDY),
@@ -121,6 +124,8 @@ fn verification_never_rewrites_sources() {
             .chain(POSTGRES_LOCAL)
             .chain(POSTGRES_LINUX)
             .chain(AUTH_LINUX)
+            .chain(EXPORTS)
+            .chain(STACK)
             .chain(REDIS)
             .chain(CADDY)
             .chain(AUTH_E2E)

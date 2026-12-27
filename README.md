@@ -280,6 +280,8 @@ Caddy 自行產生的 5xx 回應保留原狀態，使用 `http.upstream_failed`�
 
 整合測試需 Docker、Node.js 及 OpenSSL。Redis 測試使用固定摘要映像，檢查 TLS、ACL、故障復原與 Release 延遲。執行 `cargo xtask redis`、`cargo xtask jwt`、`cargo xtask http2` 檢查真實服務、認證與本機傳輸。另以 `cargo fetch --locked` 備齊原始碼後執行 `cargo xtask http2-linux`，需要 Linux 容器、tar、Node.js 與 Docker。測試在隔離網路內以鎖定版本離線建置，驗證協定、真實 Caddy TLS、跨連線容量及停機。建置測試映像需可取得固定版本的工具與 Caddy 外掛。
 
+以 `cargo xtask stack` 驗證兩個服務副本同時開啟 PostgreSQL、Redis、JWT 及內網 HTTP/2，經 Caddy 進行跨模組回歸。操作前請詳閱各模組的停用與復原前置條件。
+
 ---
 
 依 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 授權。完整工程規範見 [AGENTS.md](AGENTS.md)。

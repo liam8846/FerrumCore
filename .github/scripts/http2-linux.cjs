@@ -19,6 +19,14 @@ function execute(id){
 function build(mode){
   require("./linux-sources.cjs").archive(root);
   const setup=toolchain+"tar -xf /inputs.tar; ";
+  if(mode==="stack"){
+    container(rust,setup+"cargo build --offline --locked -j 6 --release -p ferrumcore-server --all-features",id=>{
+      docker("cp",file("inputs.tar"),id+":/inputs.tar");
+      execute(id);
+      docker("cp",id+":/work/target/release/ferrumcore-server",file("server"));
+    },"5g");
+    return;
+  }
   if(mode)return measure(setup,mode);
   const checks="rustc --edition 2024 -D warnings -O .github/scripts/tcp-control.rs -o /work/control; /work/control > /work/control.csv; "+
     "cargo test --offline --locked -j 4 --release -p ferrumcore-http --features http2 --lib server::h2; ";
@@ -88,10 +96,14 @@ function test(){
 }
 try{
   const mode=process.argv[2]?.slice(2);
-  assert.ok(process.argv.length===2 || (process.argv.length===3 && ["--benchmark","--pipeline","--soak"].includes(process.argv[2])));
+  assert.ok(process.argv.length===2 || (process.argv.length===3 && ["--benchmark","--pipeline","--soak","--stack"].includes(process.argv[2])));
   fs.mkdirSync("target",{recursive:true});
   build(mode);
   if(!mode)test();
+  if(mode==="stack"){
+    caddy();
+    run(path.resolve("target/pg-suite/debug/examples/auth_e2e"+(process.platform==="win32"?".exe":"")),["--stack",root]);
+  }
 } finally{
   fs.rmSync(root,{recursive:true,force:true});
 }

@@ -5,7 +5,6 @@ use std::process::Command;
 const SAFETY: &[&str] = &[
     "redis", "jwt", "http2", "http", "auth", "openapi", "postgres",
 ];
-#[cfg(test)]
 const FACADE_WIDTH: usize = 16;
 type Choice = (&'static str, &'static [Dependencies]);
 
@@ -176,6 +175,29 @@ pub(super) fn platforms(root: &Path) -> io::Result<usize> {
         }
     }
     Ok(checked)
+}
+
+pub(in crate::graph) fn exhaustive(root: &Path) -> io::Result<bool> {
+    verify_names(&declarations(root, "Cargo.toml")?, "ferrumcore", FACADE)?;
+    let items = singles(FACADE);
+    if items.len() != FACADE_WIDTH {
+        return Err(io::Error::other("統一入口功能總數與完整矩陣不符"));
+    }
+    let total = 1usize << FACADE_WIDTH;
+    let mut failed = 0;
+    for first in (0..total).step_by(1024) {
+        let end = (first + 1024).min(total);
+        let sets: Vec<_> = (first..end).map(|mask| subset(&items, mask)).collect();
+        failed += check_subsets(root, "Cargo.toml", "ferrumcore", &sets)?;
+        writeln!(
+            io::stderr(),
+            "統一入口功能組合 {end}/{total}，累計失敗 {failed} 組"
+        )?;
+        if failed != 0 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
