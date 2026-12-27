@@ -106,7 +106,7 @@ async fn persist_greeting(
     database
         .transaction(
             ferrum_db_postgres::Isolation::ReadCommitted,
-            ctx.lifetime().deadline().into(),
+            ctx.lifetime().deadline(),
             async move |conn| {
                 ferrum_db_postgres::sqlx::query(
                     "INSERT INTO ferrum_example.greetings (operation_id, message) VALUES ($1, $2)",

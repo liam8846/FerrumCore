@@ -105,7 +105,7 @@ impl<'a> PostgresStore<'a> {
     pub async fn committed(&self, id: OperationId, deadline: Instant) -> Result<bool, AuthError> {
         check(deadline)?;
         self.db
-            .query(deadline.into(), async |conn| {
+            .query(deadline, async |conn| {
                 sqlx::query_scalar!(
                     r#"SELECT EXISTS(SELECT FROM ferrum_auth.operations
                 WHERE id=$1 AND expires>clock_timestamp()) AS "committed!""#,
@@ -125,7 +125,7 @@ impl<'a> PostgresStore<'a> {
     ) -> Result<T, AuthError> {
         check(deadline)?;
         self.db
-            .try_transaction(Isolation::ReadCommitted, deadline.into(), work)
+            .try_transaction(Isolation::ReadCommitted, deadline, work)
             .await
             .map_err(|e| match e {
                 TransactionError::Database(error) => database(error),
@@ -213,7 +213,7 @@ impl<'a> PostgresStore<'a> {
     ) -> Result<Option<Batch>, AuthError> {
         check(deadline)?;
         self.db
-            .try_transaction(Isolation::ReadCommitted, deadline.into(), async |conn| {
+            .try_transaction(Isolation::ReadCommitted, deadline, async |conn| {
                 let acquired = sqlx::query_scalar!(
                     "SELECT pg_try_advisory_xact_lock(1178949965, 2) AS \"acquired!\""
                 )
