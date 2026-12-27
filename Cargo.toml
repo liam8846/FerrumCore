@@ -10,6 +10,7 @@ members = [
     "crates/observability",
     "crates/http",
     "crates/redis",
+    "crates/jwt",
     "crates/db",
     "crates/migration",
     "crates/db-postgres",
@@ -41,6 +42,10 @@ ferrumcore-runtime = { path = "crates/runtime", version = "0.1.0" }
 ferrumcore-health = { path = "crates/health", version = "0.1.0" }
 ferrumcore-http = { path = "crates/http", version = "0.1.0" }
 ferrumcore-observability = { path = "crates/observability", version = "0.1.0" }
+base64 = {version = "=0.23.1",default-features=false,features=["alloc"]}
+ed25519-dalek = {version="=3.0.0",default-features=false}
+jsonwebtoken = {version = "=12.0.0", default-features = false, features = ["rust_crypto"]}
+ferrumcore-jwt = { path = "crates/jwt", version = "0.1.0" }
 ferrumcore-redis = { path = "crates/redis", version = "0.1.0" }
 redis = { version = "=1.8.5", default-features = false, features = ["tokio-rustls-comp", "acl"] }
 rustix = { version = "=1.1.7", default-features = false, features = ["std", "fs"] }

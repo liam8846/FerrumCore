@@ -9,7 +9,9 @@ fn unchanged_packages_cannot_mask_a_removed_or_expanded_driver_feature() -> io::
             "1.8.5",
             "acl,aio,bytes,tls-rustls,tokio-comp,tokio-rustls-comp",
         ),
+        ("jsonwebtoken", "12.0.0", "rust_crypto"),
         ("rustix", "1.1.7", "std,alloc,fs"),
+        ("ed25519-dalek", "3.0.0", "default,fast,zeroize,pkcs8"),
     ] {
         let license = if name == "rustix" {
             "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"

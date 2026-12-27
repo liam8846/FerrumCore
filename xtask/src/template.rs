@@ -14,6 +14,7 @@ const FRAMEWORK: &[&str] = &[
     "observability",
     "health",
     "redis",
+    "jwt",
     "http",
 ];
 const STANDARD: &[&str] = &["db", "db-postgres", "migration", "metrics", "openapi"];
@@ -89,6 +90,10 @@ pub(super) fn snapshot(
         let path = Path::new("crates").join(name);
         for file in ["Cargo.toml", "README.md", "LICENSE-MIT", "LICENSE-APACHE"] {
             copy_file(root, &framework, path.join(file))?;
+        }
+        if name == "jwt" {
+            copy_file(root, &framework, path.join("examples/jwt_check.rs"))?;
+            copy_file(root, &framework, path.join("examples/public.json"))?;
         }
         if name == "redis" {
             copy_file(root, &framework, path.join("examples/redis_check.rs"))?;

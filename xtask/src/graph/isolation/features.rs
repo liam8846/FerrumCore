@@ -27,7 +27,8 @@ pub(super) fn differences(
     let has = |group| expected.contains(&group);
     let http = has(HTTP);
     let redis = has(REDIS);
-    let files = http || redis || has(POSTGRES) || has(FILES);
+    let jwt = has(JWT);
+    let files = http || redis || jwt || has(POSTGRES) || has(FILES);
     let tls = redis || has(POSTGRES);
     if !graph.names.contains(root) || active(graph, root, "default") != selected.is_none() {
         invalid.push(format!("{root} 根套件或預設功能不符"));
@@ -45,6 +46,7 @@ pub(super) fn differences(
         ("hyper", "http1", http),
         ("hyper", "server", http),
         ("ferrumcore-http", "redis", http && redis),
+        ("ferrumcore-jwt", "verify", jwt),
         ("ferrumcore-redis", "driver", redis),
         ("ferrumcore-runtime", "controlled-files", files),
         ("rustix", "fs", files),
@@ -81,15 +83,20 @@ pub(super) fn differences(
         }
     }
     let base64 = graph.versions.contains(&("base64", "0.23.1"));
-    if base64 != has(PROMETHEUS) {
-        invalid.push("base64 0.23.1 限 Prometheus".to_owned());
+    if base64 != (jwt || has(PROMETHEUS)) {
+        invalid.push("base64 0.23.1 限 JWT 與 Prometheus".to_owned());
     }
     check_drivers(graph, &mut invalid);
     invalid
 }
 
 fn check_drivers(graph: &Graph<'_>, invalid: &mut Vec<String>) {
-    for (name, version) in [("hyper", "1.13.1"), ("redis", "1.8.5")] {
+    for (name, version) in [
+        ("hyper", "1.13.1"),
+        ("redis", "1.8.5"),
+        ("jsonwebtoken", "12.0.0"),
+        ("ed25519-dalek", "3.0.0"),
+    ] {
         if graph
             .versions
             .iter()
@@ -100,6 +107,7 @@ fn check_drivers(graph: &Graph<'_>, invalid: &mut Vec<String>) {
     }
     let guarded: &[(&str, &[&str])] = &[
         ("rustix", &["alloc", "fs", "std"]),
+        ("jsonwebtoken", &["rust_crypto"]),
         (
             "redis",
             &[
@@ -111,6 +119,7 @@ fn check_drivers(graph: &Graph<'_>, invalid: &mut Vec<String>) {
                 "tokio-rustls-comp",
             ],
         ),
+        ("ed25519-dalek", &["default", "fast", "pkcs8", "zeroize"]),
     ];
     for &(name, features) in guarded {
         if graph.names.contains(name) && !exact(graph, name, features) {

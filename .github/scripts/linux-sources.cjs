@@ -4,7 +4,7 @@ const {execFileSync,spawnSync} = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const manifests = ["Cargo.toml","Cargo.lock","rust-toolchain.toml",".cargo/config.toml","config/default.toml"];
+const manifests = ["Cargo.toml","Cargo.lock","rust-toolchain.toml",".cargo/config.toml","config/default.toml","crates/jwt/examples/public.json"];
 const trees = ["crates","modules","apps","xtask","tests/postgres",".github/scripts","deploy",".sqlx"];
 
 function accepted(name) {

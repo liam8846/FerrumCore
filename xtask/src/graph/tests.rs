@@ -37,6 +37,7 @@ fn license_exceptions_are_versioned_and_scoped_to_tests() {
             "0.12.1",
             "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
         ),
+        ("fiat-crypto", "0.3.0", "MIT OR Apache-2.0 OR BSD-1-Clause"),
     ] {
         assert!(approved(name, version, license, false));
         assert!(!approved(name, "9.0.0", license, false));

@@ -157,6 +157,17 @@ const POSTGRES_BUILD: &[Step] = &[
         "cargo test --locked --manifest-path tests/postgres/Cargo.toml --all-features --target-dir target/pg-suite --no-run",
     ),
 ];
+const JWT: &[Step] = &[
+    (
+        "jwt-tests",
+        "cargo test --locked -p ferrumcore-jwt --all-features",
+    ),
+    (
+        "jwt-release",
+        "cargo build --release --locked -p ferrumcore-jwt --features verify --example jwt_check",
+    ),
+    ("jwt-verification", "node .github/scripts/jwt-evidence.cjs"),
+];
 const REDIS: &[Step] = &[("redis", "node .github/scripts/redis-evidence.cjs")];
 const CADDY: &[Step] = &[("caddy", "caddy")];
 const AUTH_E2E: &[Step] = &[("auth-e2e", "auth-e2e")];
@@ -204,6 +215,7 @@ fn plan(task: &str) -> Option<Vec<Step>> {
         "coverage" => Some(COVERAGE.to_vec()),
         "audit" => Some(AUDIT.to_vec()),
         "templates" => Some(TEMPLATES.to_vec()),
+        "jwt" => Some(JWT.to_vec()),
         "redis" => Some(REDIS.to_vec()),
         "caddy" => Some(CADDY.to_vec()),
         "auth-benchmark" => Some(AUTH_BENCHMARK.to_vec()),
@@ -386,13 +398,13 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> io::Result<Exi
     else {
         writeln!(
             io::stderr(),
-            "用法 cargo xtask <doctor|check|features|fmt|lint|test|docs|contracts|audit|templates|template|new-module|dev-db|benchmark|pipeline|soak|coverage|redis|caddy|auth-e2e|auth-benchmark|auth-linux|postgres-build|postgres|postgres-linux|postgres-local|release-plan|verify>"
+            "用法 cargo xtask <doctor|check|features|fmt|lint|test|docs|contracts|audit|templates|template|new-module|dev-db|benchmark|pipeline|soak|coverage|jwt|redis|caddy|auth-e2e|auth-benchmark|auth-linux|postgres-build|postgres|postgres-linux|postgres-local|release-plan|verify>"
         )?;
         return Ok(ExitCode::from(2));
     };
     let measured = matches!(
         task.as_deref().and_then(std::ffi::OsStr::to_str),
-        Some("auth-benchmark" | "auth-linux" | "redis")
+        Some("auth-benchmark" | "auth-linux" | "redis" | "jwt")
     );
     run_steps(&steps, measured)
 }

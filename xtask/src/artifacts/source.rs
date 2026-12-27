@@ -13,6 +13,7 @@ const FILES: &[&str] = &[
     "rust-toolchain.toml",
     ".cargo/config.toml",
     "config/default.toml",
+    "crates/jwt/examples/public.json",
 ];
 const TREES: &[&str] = &[
     "crates",

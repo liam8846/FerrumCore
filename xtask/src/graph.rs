@@ -132,6 +132,9 @@ fn approved(name: &str, version: &str, license: &str, fixture: bool) -> bool {
             ) && license == "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT";
         }
         "xxhash-rust" => return (version, license) == ("0.8.21", "BSL-1.0"),
+        "fiat-crypto" => {
+            return (version, license) == ("0.3.0", "MIT OR Apache-2.0 OR BSD-1-Clause");
+        }
         "arcstr" => return (version, license) == ("1.2.0", "Apache-2.0 OR MIT OR Zlib"),
         "notify" => return (version, license) == ("8.2.2", "CC0-1.0"),
         "webpki-roots" => return (version, license) == ("1.0.12", "CDLA-Permissive-2.0"),

@@ -10,7 +10,7 @@ fn every_application_and_module_subset_has_a_dependency_expectation() {
     }
     let sets = combinations(FACADE);
     assert!(sets.iter().any(|(name, _)| name == "config,runtime"));
-    assert!(sets.iter().any(|(name, _)| name.split(',').count() == 14));
+    assert!(sets.iter().any(|(name, _)| name.split(',').count() == 15));
 }
 
 #[test]
@@ -67,7 +67,12 @@ fn storage_with_schema_requires_the_driver_and_rejects_password_work() {
 #[test]
 fn unselected_transports_and_providers_are_rejected_even_as_transitive_dependencies()
 -> io::Result<()> {
-    for name in ["redis", "ferrumcore-redis"] {
+    for name in [
+        "redis",
+        "jsonwebtoken",
+        "ferrumcore-jwt",
+        "ferrumcore-redis",
+    ] {
         let graph = format!("ferrumcore v0.1.0|MIT OR Apache-2.0|\n{name} v1.0.0|MIT| (*)");
         assert_eq!(mismatches(&validate(&graph, false)?.names, &[]), [name]);
     }

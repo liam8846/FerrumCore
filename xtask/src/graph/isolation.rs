@@ -29,6 +29,8 @@ const SCHEMA: Dependencies = &["ferrumcore-openapi", "utoipa"];
 const METRICS: Dependencies = &["ferrumcore-metrics", "metrics"];
 const PROMETHEUS: Dependencies = &["metrics-exporter-prometheus"];
 const EXAMPLE: Dependencies = &["ferrumcore-module-example"];
+const JWT_BASE: Dependencies = &["ferrumcore-jwt"];
+const JWT: Dependencies = &["jsonwebtoken", "ed25519-dalek", "fiat-crypto"];
 const REDIS_BASE: Dependencies = &["ferrumcore-redis"];
 const REDIS: Dependencies = &["redis", "tokio-rustls", "xxhash-rust", "arcstr"];
 const FILES: Dependencies = &["rustix", "linux-raw-sys"];
@@ -45,6 +47,7 @@ const FACADE: &[Case] = &[
     (None, &[]),
     (Some(""), &[]),
     (Some("redis"), &[REDIS]),
+    (Some("jwt"), &[JWT]),
     (Some("config"), &[CONFIG, VALIDATION]),
     (Some("runtime"), &[RUNTIME]),
     (Some("validation"), &[VALIDATION]),
@@ -148,6 +151,11 @@ const REDIS_CASES: &[Case] = &[
     (Some(""), &[REDIS_BASE]),
     (Some("driver"), &[REDIS]),
 ];
+const VERIFIER: &[Case] = &[
+    (None, &[JWT_BASE]),
+    (Some(""), &[JWT_BASE]),
+    (Some("verify"), &[JWT]),
+];
 const LIFECYCLE: &[Case] = &[
     (None, &[RUNTIME]),
     (Some(""), &[RUNTIME]),
@@ -162,6 +170,7 @@ pub(super) fn check(root: &Path) -> io::Result<bool> {
         ("Cargo.toml", "ferrumcore", FACADE),
         ("Cargo.toml", "ferrumcore-http", HTTP_ONLY),
         ("Cargo.toml", "ferrumcore-redis", REDIS_CASES),
+        ("Cargo.toml", "ferrumcore-jwt", VERIFIER),
         ("Cargo.toml", "ferrumcore-runtime", LIFECYCLE),
         ("Cargo.toml", "ferrumcore-module-example", EXAMPLE_CASES),
         ("Cargo.toml", "ferrumcore-metrics", METRIC_CASES),
@@ -285,6 +294,8 @@ fn mismatches(packages: &BTreeSet<&str>, expected: &[Dependencies]) -> Vec<&'sta
         EXAMPLE,
         REDIS_BASE,
         REDIS,
+        JWT_BASE,
+        JWT,
         EXCLUDED,
         CONFIG,
         VALIDATION,
@@ -296,9 +307,10 @@ fn mismatches(packages: &BTreeSet<&str>, expected: &[Dependencies]) -> Vec<&'sta
     .flat_map(|group| {
         let required = expected.contains(&group)
             || (group == REDIS_BASE && expected.contains(&REDIS))
+            || (group == JWT_BASE && expected.contains(&JWT))
             || (expected.contains(&HTTP) && FOUNDATION.contains(&group))
             || (group == RUNTIME
-                && [POSTGRES, REDIS]
+                && [POSTGRES, REDIS, JWT]
                     .iter()
                     .any(|driver| expected.contains(driver)));
         group

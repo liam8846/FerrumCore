@@ -21,6 +21,8 @@ pub use ferrum_db_postgres as postgres;
 pub use ferrum_health as health;
 #[cfg(feature = "http")]
 pub use ferrum_http as http;
+#[cfg(feature = "jwt")]
+pub use ferrum_jwt as jwt;
 #[cfg(feature = "metrics")]
 pub use ferrum_metrics as metrics;
 #[cfg(feature = "migration")]

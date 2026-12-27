@@ -3,7 +3,7 @@ const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 
 const candidates = ["ferrumcore", ...[
-  "config", "db", "db-postgres", "error", "health", "http", "kernel", "metrics",
+  "config", "db", "db-postgres", "error", "health", "http", "jwt", "kernel", "metrics",
   "migration", "observability", "openapi", "redis", "runtime", "validation",
 ].map(name => "ferrumcore-" + name)].sort();
 const excluded = ["xtask", "ferrumcore-server", "ferrumcore-migrator",

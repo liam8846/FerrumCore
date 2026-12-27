@@ -69,6 +69,7 @@ fn measurement_inputs_cover_nested_queries_controls_and_clients() -> io::Result<
         assert!(names(&format!("{list}\0{invalid}")).is_err());
     }
     assert!(names(&list.replace("config/default.toml", "other.toml")).is_err());
+    assert!(names(&list.replace("crates/jwt/examples/public.json", "other.json")).is_err());
     Ok(())
 }
 

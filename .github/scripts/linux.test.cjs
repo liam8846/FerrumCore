@@ -10,7 +10,7 @@ test("隔離建置僅收錄允許的來源、設定及 SQLx 離線資料",()=>{
     "modules/x/.git/file.rs","xtask/x.toml","apps/p.rs\n-T bad","apps/s.sql/","config/secret.toml","-C"])
     assert.equal(accepted(name),false);
   const files = inputNames();
-  for (const name of ["config/default.toml",".cargo/config.toml","apps/server/src/main.rs",
+  for (const name of ["config/default.toml",".cargo/config.toml","crates/jwt/examples/public.json","apps/server/src/main.rs",
     "tests/postgres/Cargo.lock",".github/scripts/postgres-linux.cjs","deploy/Caddyfile"])
     assert.ok(files.includes(name),name);
   for (const dir of ["crates/db-postgres","modules/auth"])

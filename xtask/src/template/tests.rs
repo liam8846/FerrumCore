@@ -77,6 +77,7 @@ fn standard_contains_only_the_necessary_migration_and_offline_inputs() -> io::Re
         "framework/modules/auth/Cargo.toml",
         "framework/crates/openapi/src/lib.rs",
         "framework/crates/metrics/src/lib.rs",
+        "framework/crates/jwt/examples/public.json",
         "framework/crates/migration/src/lib.rs",
         ".cargo/config.toml",
     ] {
