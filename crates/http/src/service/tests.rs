@@ -35,7 +35,9 @@ async fn contract_and_routes_publish_together_or_reject_the_entire_change()
 -> Result<(), ServerError> {
     let app = application().contract(|routes| {
         if routes.is_empty() {
-            return Err(ServerError::InvalidRoute);
+            return Err(ServerError::invalid_route(crate::RouteDiagnostic::new(
+                crate::RouteIssue::InvalidContract,
+            )));
         }
         let names: Vec<_> = routes.iter().map(|route| route.id()).collect();
         Ok(names.join(","))
@@ -44,7 +46,8 @@ async fn contract_and_routes_publish_together_or_reject_the_entire_change()
     let generation = service.runtime.reader().acquire()?.generation();
     assert!(matches!(
         service.reload(settings("")).await,
-        Err(ServerError::InvalidRoute)
+        Err(ref err)
+            if err.route_diagnostic().is_some_and(|d| d.issue() == crate::RouteIssue::InvalidContract)
     ));
     {
         let reader = service.runtime.reader();
@@ -138,12 +141,36 @@ async fn previous_generation_remains_consistent_while_the_new_one_is_visible() {
     service.shutdown().await.expect("無舊世代殘留");
 }
 
+fn validate_demo_config<T: for<'de> serde::Deserialize<'de>>(
+    section: Option<&ferrum_config::ModuleConfig>,
+    is_empty: impl FnOnce(&T) -> bool,
+) -> Result<(), ServerError> {
+    let Some(section) = section else {
+        return Ok(());
+    };
+    let module = crate::fixtures::descriptor().id().clone();
+    let parsed: T = section.deserialize().map_err(|_| {
+        ServerError::module_config(crate::ModuleConfigDiagnostic::invalid_document(
+            module.clone(),
+        ))
+    })?;
+    if is_empty(&parsed) {
+        return Err(ServerError::module_config(
+            crate::ModuleConfigDiagnostic::invalid_value(
+                module,
+                Some("prefix"),
+                Some(ferrum_error::error_code!("demo.invalid_prefix")),
+            ),
+        ));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn module_bundle_config_validator_and_hot_reload_update_context_safely()
 -> Result<(), ServerError> {
     use crate::auth::AuthRequirement;
     use crate::context::{Reply, RequestContext};
-    use crate::endpoint::HttpMethod;
     use crate::fixtures::descriptor;
     use crate::routes::ModuleBundle;
 
@@ -153,8 +180,7 @@ async fn module_bundle_config_validator_and_hot_reload_update_context_safely()
         prefix: Option<String>,
     }
 
-    let endpoint = Endpoint::json(
-        HttpMethod::Post,
+    let endpoint = Endpoint::post(
         "demo.greet",
         "/api/v1/greet",
         |ctx: RequestContext, name: String| async move {
@@ -164,19 +190,13 @@ async fn module_bundle_config_validator_and_hot_reload_update_context_safely()
                 .unwrap_or_else(|| "Hello".to_owned());
             Ok(Reply::ok(format!("{prefix}, {name}")))
         },
-    )?;
+    )?
+    .public();
     assert_eq!(endpoint.auth(), AuthRequirement::Public);
     let bundle = ModuleBundle::new(descriptor(), [endpoint]).with_config_validator(|section| {
-        let Some(section) = section else {
-            return Ok(());
-        };
-        let parsed: Cfg = section
-            .deserialize()
-            .map_err(|_| ServerError::InvalidRoute)?;
-        if parsed.prefix.as_deref().is_some_and(str::is_empty) {
-            return Err(ServerError::InvalidRoute);
-        }
-        Ok(())
+        validate_demo_config::<Cfg>(section, |parsed| {
+            parsed.prefix.as_deref().is_some_and(str::is_empty)
+        })
     });
     let app = Application::default().register_module(bundle)?;
     let mut service = Service::start(app, settings(ENABLED)).await?;
@@ -204,7 +224,10 @@ async fn module_bundle_config_validator_and_hot_reload_update_context_safely()
         service
             .reload(settings("[modules.demo]\nenabled=true\nprefix=''"))
             .await,
-        Err(ServerError::InvalidRoute)
+        Err(ref err)
+            if err.module_config_diagnostic().is_some_and(|d| {
+                d.issue() == crate::ModuleConfigIssue::InvalidValue && d.field() == Some("prefix")
+            })
     ));
     assert_eq!(
         crate::fixtures::json(service.gate.respond(call(), ids(), local()).await).await,

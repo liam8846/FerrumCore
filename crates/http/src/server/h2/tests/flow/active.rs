@@ -12,7 +12,7 @@ async fn controlled(capacity: usize) -> TestResult<(Service, mpsc::Receiver<Acti
         "[runtime]\nmax_in_flight={capacity}\n[http]\ntrusted_proxies=['127.0.0.1/32']\n[modules.http2]\nenabled=true\n[modules.demo]\nenabled=true"
     ));
     let (entered, rx) = mpsc::channel(16);
-    let route = crate::Endpoint::query(crate::HttpMethod::Get, "demo.data", PATH, move |_| {
+    let route = crate::Endpoint::get("demo.data", PATH, move |_| {
         let entered = entered.clone();
         async move {
             let (finish, wait) = oneshot::channel();
@@ -24,7 +24,8 @@ async fn controlled(capacity: usize) -> TestResult<(Service, mpsc::Receiver<Acti
             drop(guard);
             Ok(crate::Reply::ok(7u8))
         }
-    })?;
+    })?
+    .public();
     let app = Application::default().register(descriptor(), [route])?;
     let service = Service::start(attach(app, &config)?, config).await?;
     assert_eq!(service.connection_limit, 32);

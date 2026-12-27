@@ -37,8 +37,10 @@ pub use context::{PathParams, QueryParams, Reply, RequestContext, ResponseHeader
 pub use cookie::{
     AuthenticationContext, CookieAuthenticator, CookieName, CookiePolicy, CookieValue,
 };
-pub use endpoint::{Endpoint, HttpMethod};
-pub use error::{ApiError, ServerError};
+pub use endpoint::{Endpoint, EndpointDraft, HttpMethod};
+pub use error::{
+    ApiError, ModuleConfigDiagnostic, ModuleConfigIssue, RouteDiagnostic, RouteIssue, ServerError,
+};
 pub use ferrum_config::{ModuleConfig, Settings};
 pub use integration::{RateLimitStats, RequestEvent};
 pub use policy::ClientInfo;

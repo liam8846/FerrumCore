@@ -257,7 +257,10 @@ impl Application {
         observer: impl Fn(RequestEvent) + Send + Sync + 'static,
     ) -> Result<Self, ServerError> {
         if self.observer.is_some() {
-            return Err(ServerError::InvalidRoute);
+            return Err(ServerError::invalid_route(
+                crate::RouteDiagnostic::new(crate::RouteIssue::DuplicateComponent)
+                    .with_field("observer"),
+            ));
         }
         self.observer = Some(Arc::new(observer));
         Ok(self)
@@ -266,7 +269,9 @@ impl Application {
     /// 為啟用的公開路由建立契約，候選文件錯誤時拒絕整次變更。
     ///
     /// ```
-    /// let app=ferrum_http::Application::default().contract(|_|Err(ferrum_http::ServerError::InvalidRoute));
+    /// use ferrum_http::{RouteDiagnostic, RouteIssue, ServerError};
+    /// let app = ferrum_http::Application::default()
+    ///     .contract(|_| Err(ServerError::invalid_route(RouteDiagnostic::new(RouteIssue::InvalidContract))));
     /// assert!(app.is_ok());
     /// ```
     pub fn contract(
@@ -274,7 +279,10 @@ impl Application {
         render: impl Fn(&[&Endpoint]) -> Result<String, ServerError> + Send + Sync + 'static,
     ) -> Result<Self, ServerError> {
         if self.contract.is_some() {
-            return Err(ServerError::InvalidRoute);
+            return Err(ServerError::invalid_route(
+                crate::RouteDiagnostic::new(crate::RouteIssue::DuplicateComponent)
+                    .with_field("contract"),
+            ));
         }
         self.contract = Some(Arc::new(render));
         Ok(self)
@@ -336,7 +344,10 @@ impl Application {
         + 'static,
     ) -> Result<Self, ServerError> {
         if self.configure.is_some() {
-            return Err(ServerError::InvalidRoute);
+            return Err(ServerError::invalid_route(
+                crate::RouteDiagnostic::new(crate::RouteIssue::DuplicateComponent)
+                    .with_field("configure"),
+            ));
         }
         self.configure = Some(Box::new(configure));
         Ok(self)

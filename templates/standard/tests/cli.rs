@@ -47,6 +47,16 @@ fn auth_requires_compiled_support_and_explicit_dependencies() -> std::io::Result
         .output()?;
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if cfg!(feature = "auth") {
+        assert!(stderr.contains("檢查未通過：server.dependency"), "{stderr}");
+    } else {
+        assert!(
+            stderr.contains("檢查未通過：runtime.module.not_compiled"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("auth"), "{stderr}");
+    }
     Ok(())
 }
 
@@ -157,6 +167,44 @@ fn module_activation_enforces_compile_time_selection() -> std::io::Result<()> {
             .env("FERRUM__MODULES__EXAMPLE__GREETING_PREFIX", "   ")
             .output()?;
         assert!(!invalid_cfg.status.success());
+        let stderr = String::from_utf8_lossy(&invalid_cfg.stderr);
+        assert!(
+            stderr.contains("檢查未通過：config.invalid_value"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("example"), "{stderr}");
+        assert!(stderr.contains("greeting_prefix"), "{stderr}");
+        assert!(stderr.contains("example.invalid_prefix"), "{stderr}");
+        assert!(!stderr.contains("server.invalid_route"), "{stderr}");
+
+        let secret_prefix = format!("secret-prefix-{}", "x".repeat(40));
+        let too_long = command()
+            .arg("--check")
+            .env("FERRUM__MODULES__EXAMPLE__ENABLED", "true")
+            .env("FERRUM__MODULES__EXAMPLE__GREETING_PREFIX", &secret_prefix)
+            .output()?;
+        assert!(!too_long.status.success());
+        let stderr = String::from_utf8_lossy(&too_long.stderr);
+        assert!(
+            stderr.contains("檢查未通過：config.invalid_value"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("greeting_prefix"), "{stderr}");
+        assert!(!stderr.contains(&secret_prefix), "{stderr}");
+
+        let unknown_key = command()
+            .arg("--check")
+            .env("FERRUM__MODULES__EXAMPLE__ENABLED", "true")
+            .env("FERRUM__MODULES__EXAMPLE__UNKNOWN_KEY", "secret-val-999")
+            .output()?;
+        assert!(!unknown_key.status.success());
+        let stderr = String::from_utf8_lossy(&unknown_key.stderr);
+        assert!(
+            stderr.contains("檢查未通過：config.invalid_document"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("example"), "{stderr}");
+        assert!(!stderr.contains("secret-val-999"), "{stderr}");
     }
     Ok(())
 }
@@ -171,6 +219,7 @@ fn invalid_overrides_fail_before_listening_and_are_never_logged() -> std::io::Re
         assert!(!output.status.success());
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(error.contains("server.failed"));
+        assert!(error.contains("檢查未通過：config."), "{error}");
         assert!(!error.contains(value));
     }
     Ok(())

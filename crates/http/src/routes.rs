@@ -13,11 +13,11 @@ use ferrum_kernel::{ModuleDescriptor, ModuleId};
 use ferrum_runtime::Registry;
 
 use crate::CookieAuthenticator;
-use crate::ServerError;
 use crate::admission::route::{RouteName, RoutePolicy, fallback};
 use crate::auth::{AuthRequirement, Authenticator};
 use crate::endpoint::{Endpoint, HttpMethod};
 use crate::integration::{Contract, Monitor, Observer};
+use crate::{RouteDiagnostic, RouteIssue, ServerError};
 
 #[cfg(test)]
 pub(crate) use crate::endpoint::{BODY_LIMIT, encode, valid_path};
@@ -190,7 +190,9 @@ impl Application {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b':' | b'-'))
         {
-            return Err(ServerError::InvalidRoute);
+            return Err(ServerError::invalid_route(RouteDiagnostic::new(
+                RouteIssue::InvalidProblemNamespace,
+            )));
         }
         self.namespace = prefix;
         Ok(self)
@@ -213,7 +215,10 @@ impl Application {
         auth: impl CookieAuthenticator,
     ) -> Result<Self, ServerError> {
         if self.authenticators.cookie.is_some() {
-            return Err(ServerError::InvalidRoute);
+            return Err(ServerError::invalid_route(
+                RouteDiagnostic::new(RouteIssue::DuplicateComponent)
+                    .with_field("cookie_authenticator"),
+            ));
         }
         self.authenticators.cookie = Some(Arc::new(auth));
         Ok(self)
@@ -222,7 +227,9 @@ impl Application {
     /// 安裝請求身分驗證器。禁止重複安裝；凡登錄受保護端點時皆必須具備此元件。
     pub fn authenticator(mut self, auth: impl Authenticator) -> Result<Self, ServerError> {
         if self.authenticators.headers.is_some() {
-            return Err(ServerError::InvalidRoute);
+            return Err(ServerError::invalid_route(
+                RouteDiagnostic::new(RouteIssue::DuplicateComponent).with_field("authenticator"),
+            ));
         }
         self.authenticators.headers = Some(Arc::new(auth));
         Ok(self)
@@ -233,10 +240,10 @@ impl Application {
     ///
     /// ```
     /// # fn main() -> Result<(), ferrum_http::ServerError> {
-    /// use ferrum_http::{Application, Endpoint, HttpMethod, Reply};
+    /// use ferrum_http::{Application, Endpoint, Reply};
     /// use ferrum_kernel::{ModuleDescriptor, Version};
     /// let module = ModuleDescriptor::new("demo".parse()?, "範例", Version::new(1,0,0), "示範")?;
-    /// let echo = Endpoint::json(HttpMethod::Post, "demo.echo", "/api/v1/echo", |_, value:u8| async move { Ok(Reply::ok(value)) })?;
+    /// let echo = Endpoint::post("demo.echo", "/api/v1/echo", |_, value:u8| async move { Ok(Reply::ok(value)) })?.public();
     /// let app = Application::default().register(module, [echo])?;
     /// assert_eq!(app.module_count(),1);
     /// # Ok(())
@@ -260,15 +267,23 @@ impl Application {
         }
         let routes = self.endpoints.entry(owner.clone()).or_default();
         for route in endpoints {
-            if self.paths.len() >= 256
-                || !route
-                    .id()
-                    .split_once('.')
-                    .is_some_and(|(prefix, _)| prefix == owner.as_str())
-                || !self.ids.insert(route.id())
-                || !self.paths.insert((route.method(), route.path()))
+            let issue = if self.paths.len() >= 256 {
+                Some(RouteIssue::RouteCapacityExceeded)
+            } else if !route
+                .id()
+                .split_once('.')
+                .is_some_and(|(prefix, _)| prefix == owner.as_str())
             {
-                return Err(ServerError::InvalidRoute);
+                Some(RouteIssue::ModulePrefixMismatch)
+            } else if !self.ids.insert(route.id()) {
+                Some(RouteIssue::DuplicateEndpointId)
+            } else if !self.paths.insert((route.method(), route.path())) {
+                Some(RouteIssue::DuplicateRoutePath)
+            } else {
+                None
+            };
+            if let Some(issue) = issue {
+                return Err(endpoint_error(issue, &owner, &route));
             }
             routes.push(route);
         }
@@ -329,7 +344,9 @@ impl Routes {
             .as_ref()
             .is_some_and(|doc| doc.is_empty() || doc.len() > 2 * 1024 * 1024)
         {
-            return Err(ServerError::InvalidRoute);
+            return Err(ServerError::invalid_route(RouteDiagnostic::new(
+                RouteIssue::InvalidContract,
+            )));
         }
         let router = mount_active_routes(
             health_routes(health, &settings),
@@ -352,21 +369,48 @@ impl Routes {
     }
 }
 
+fn endpoint_error(issue: RouteIssue, module: &ModuleId, endpoint: &Endpoint) -> ServerError {
+    ServerError::invalid_route(
+        RouteDiagnostic::new(issue)
+            .with_module(module.clone())
+            .with_endpoint(endpoint.id())
+            .with_path(endpoint.path()),
+    )
+}
+
+fn endpoint_field_error(
+    issue: RouteIssue,
+    module: &ModuleId,
+    endpoint: &Endpoint,
+    field: &'static str,
+) -> ServerError {
+    ServerError::invalid_route(
+        RouteDiagnostic::new(issue)
+            .with_module(module.clone())
+            .with_endpoint(endpoint.id())
+            .with_path(endpoint.path())
+            .with_field(field),
+    )
+}
+
 pub(crate) fn check_auth_coverage(
     endpoints: &BTreeMap<ModuleId, Vec<Endpoint>>,
     has_authenticator: bool,
 ) -> Result<(), ServerError> {
-    if !has_authenticator
-        && endpoints.values().flatten().any(|ep| {
+    if has_authenticator {
+        return Ok(());
+    }
+    for (module, list) in endpoints {
+        if let Some(ep) = list.iter().find(|ep| {
             ep.auth() != AuthRequirement::Public
                 && !ep.accepts_jwt()
                 && ep
                     .cookie_policy()
                     .and_then(crate::CookiePolicy::credential)
                     .is_none()
-        })
-    {
-        return Err(ServerError::InvalidRoute);
+        }) {
+            return Err(endpoint_error(RouteIssue::MissingAuthenticator, module, ep));
+        }
     }
     Ok(())
 }
@@ -383,28 +427,60 @@ pub(crate) fn check_endpoint_coverage(
     {
         return Err(ServerError::Argument);
     }
-    for endpoint in settings
-        .enabled()
-        .filter_map(|id| endpoints.get(id))
-        .flatten()
+    for id in settings.enabled() {
+        let Some(list) = endpoints.get(id) else {
+            continue;
+        };
+        for endpoint in list {
+            check_single_endpoint(id, endpoint, settings, authenticators)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_single_endpoint(
+    module: &ModuleId,
+    endpoint: &Endpoint,
+    settings: &Settings,
+    authenticators: &Authenticators,
+) -> Result<(), ServerError> {
+    if endpoint
+        .max_response_bytes()
+        .unwrap_or(settings.max_response_bytes())
+        < endpoint.min_response_bytes
     {
-        if endpoint
-            .max_response_bytes()
-            .unwrap_or(settings.max_response_bytes())
-            < endpoint.min_response_bytes
-        {
-            return Err(ServerError::InvalidRoute);
+        return Err(endpoint_field_error(
+            RouteIssue::ResponseBudgetExceeded,
+            module,
+            endpoint,
+            "http.max_response_bytes",
+        ));
+    }
+    if endpoint.accepts_jwt() && !settings.enabled().any(|id| id.as_str() == "jwt") {
+        return Err(endpoint_field_error(
+            RouteIssue::JwtModuleDisabled,
+            module,
+            endpoint,
+            "modules.jwt.enabled",
+        ));
+    }
+    if let Some(policy) = endpoint.cookie_policy() {
+        if !settings.cookies_enabled() {
+            return Err(endpoint_field_error(
+                RouteIssue::CookiesDisabled,
+                module,
+                endpoint,
+                "http.cookies_enabled",
+            ));
         }
-        if endpoint.accepts_jwt() && !settings.enabled().any(|id| id.as_str() == "jwt") {
-            return Err(ServerError::InvalidRoute);
-        }
-        if let Some(policy) = endpoint.cookie_policy()
-            && (!settings.cookies_enabled()
-                || (policy.credential().is_some()
-                    && (endpoint.auth() == AuthRequirement::Public
-                        || authenticators.cookie.is_none())))
+        if policy.credential().is_some()
+            && (endpoint.auth() == AuthRequirement::Public || authenticators.cookie.is_none())
         {
-            return Err(ServerError::InvalidRoute);
+            return Err(endpoint_error(
+                RouteIssue::MissingCookieAuthenticator,
+                module,
+                endpoint,
+            ));
         }
     }
     Ok(())

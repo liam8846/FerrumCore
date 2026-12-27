@@ -11,7 +11,7 @@ use ferrum_validation::ValidationErrors;
 use serde::Deserialize;
 
 use crate::service::Service;
-use crate::{ApiError, Application, Endpoint, HttpMethod, Reply};
+use crate::{ApiError, Application, Endpoint, Reply};
 
 pub(crate) const ENABLED: &str = "[modules.demo]\nenabled=true";
 pub(crate) const PATH: &str = "/api/v1/echo";
@@ -41,21 +41,17 @@ struct Input {
 }
 
 pub(crate) fn application() -> Application {
-    let route = Endpoint::json(
-        HttpMethod::Post,
-        "demo.echo",
-        PATH,
-        |_, input: Input| async move {
-            if input.value == 0 {
-                return Err(ApiError::from(ValidationErrors::new(
-                    "value",
-                    error_code!("demo.nonzero"),
-                )));
-            }
-            Ok(Reply::ok(input.value))
-        },
-    )
-    .expect("靜態路由");
+    let route = Endpoint::post("demo.echo", PATH, |_, input: Input| async move {
+        if input.value == 0 {
+            return Err(ApiError::from(ValidationErrors::new(
+                "value",
+                error_code!("demo.nonzero"),
+            )));
+        }
+        Ok(Reply::ok(input.value))
+    })
+    .expect("靜態路由")
+    .public();
     Application::default()
         .register(descriptor(), [route])
         .expect("啟動應用")

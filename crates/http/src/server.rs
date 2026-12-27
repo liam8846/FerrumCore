@@ -161,7 +161,10 @@ async fn assemble(
     if let Some(configure) = application.configure.take() {
         application = configure(application, settings, options.openapi)?;
         if application.configure.is_some() {
-            return Err(ServerError::InvalidRoute);
+            return Err(ServerError::invalid_route(
+                crate::RouteDiagnostic::new(crate::RouteIssue::DuplicateComponent)
+                    .with_field("configure"),
+            ));
         }
     }
     #[cfg(feature = "redis")]

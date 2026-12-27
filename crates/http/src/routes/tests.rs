@@ -50,9 +50,74 @@ async fn response_floor_rejects_start_and_reload_without_replacing_live_routes()
 }
 
 fn route(name: &'static str, path: &'static str) -> Result<Endpoint, ServerError> {
-    Endpoint::json(HttpMethod::Post, name, path, |_, n: u16| async move {
+    Ok(Endpoint::post(
+        name,
+        path,
+        |_, n: u16| async move { Ok(crate::Reply::ok(n)) },
+    )?
+    .public())
+}
+
+#[test]
+fn route_assembly_errors_report_precise_safe_diagnostics() {
+    let bad_path = route("demo.bad", "/bad").err().expect("無效路徑");
+    let diag = bad_path.route_diagnostic().expect("路由診斷");
+    assert_eq!(diag.issue(), crate::RouteIssue::InvalidPath);
+    assert_eq!(diag.endpoint(), Some("demo.bad"));
+    assert_eq!(diag.path(), Some("/bad"));
+
+    let wrong_prefix = Application::default()
+        .register(descriptor(), [route("other.echo", PATH).expect("有效路由")])
+        .err()
+        .expect("前綴不符");
+    assert_eq!(
+        wrong_prefix.route_diagnostic().map(|d| d.issue()),
+        Some(crate::RouteIssue::ModulePrefixMismatch)
+    );
+
+    let dup_id = Application::default()
+        .register(
+            descriptor(),
+            [
+                route("demo.echo", PATH).expect("路由一"),
+                route("demo.echo", "/api/v1/other").expect("路由二"),
+            ],
+        )
+        .err()
+        .expect("重複識別");
+    assert_eq!(
+        dup_id.route_diagnostic().map(|d| d.issue()),
+        Some(crate::RouteIssue::DuplicateEndpointId)
+    );
+
+    let dup_path = Application::default()
+        .register(
+            descriptor(),
+            [
+                route("demo.one", PATH).expect("路由一"),
+                route("demo.two", PATH).expect("路由二"),
+            ],
+        )
+        .err()
+        .expect("重複路徑");
+    assert_eq!(
+        dup_path.route_diagnostic().map(|d| d.issue()),
+        Some(crate::RouteIssue::DuplicateRoutePath)
+    );
+
+    let secret = Endpoint::post("demo.secret", PATH, |_, n: u16| async move {
         Ok(crate::Reply::ok(n))
     })
+    .expect("有效路由")
+    .require_auth();
+    let missing_auth = Application::default()
+        .register(descriptor(), [secret])
+        .expect("登錄成功");
+    let err = crate::service::check(&missing_auth, &crate::fixtures::settings(ENABLED))
+        .expect_err("缺少驗證器");
+    let diag = err.route_diagnostic().expect("路由診斷");
+    assert_eq!(diag.issue(), crate::RouteIssue::MissingAuthenticator);
+    assert_eq!(diag.endpoint(), Some("demo.secret"));
 }
 
 #[tokio::test]
@@ -182,32 +247,28 @@ async fn missing_media_type_and_invalid_json_do_not_reach_the_operation() {
 
 #[tokio::test]
 async fn multi_method_and_parameterized_async_routes_dispatch_cleanly() -> Result<(), ServerError> {
-    let get_item = Endpoint::query(
-        HttpMethod::Get,
-        "demo.get_item",
-        "/api/v1/items/{id}",
-        |ctx| async move {
-            let id = ctx.param("id").ok_or_else(|| {
-                ApiError::new(
-                    StatusCode::NOT_FOUND,
-                    ferrum_error::error_code!("demo.missing"),
-                )
-            })?;
-            if id == "missing" {
-                return Err(ApiError::new(
-                    StatusCode::NOT_FOUND,
-                    ferrum_error::error_code!("demo.not_found"),
-                ));
-            }
-            Ok(crate::Reply::ok(id.to_owned()))
-        },
-    )?;
-    let put_item = Endpoint::json(
-        HttpMethod::Put,
+    let get_item = Endpoint::get("demo.get_item", "/api/v1/items/{id}", |ctx| async move {
+        let id = ctx.param("id").ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                ferrum_error::error_code!("demo.missing"),
+            )
+        })?;
+        if id == "missing" {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                ferrum_error::error_code!("demo.not_found"),
+            ));
+        }
+        Ok(crate::Reply::ok(id.to_owned()))
+    })?
+    .public();
+    let put_item = Endpoint::put(
         "demo.put_item",
         "/api/v1/items/{id}",
         |_, val: u8| async move { Ok(crate::Reply::ok(val)) },
-    )?;
+    )?
+    .public();
     let app = Application::default().register(descriptor(), [get_item, put_item])?;
     let service = Service::start(app, crate::fixtures::settings(ENABLED)).await?;
     let ok_get = Request::get("/api/v1/items/42")
@@ -244,8 +305,7 @@ async fn multi_method_and_parameterized_async_routes_dispatch_cleanly() -> Resul
 async fn context_endpoints_support_path_body_query_and_custom_status_and_limits()
 -> Result<(), ServerError> {
     use crate::context::{Reply, RequestContext, SuccessStatus};
-    let put_item = Endpoint::json(
-        HttpMethod::Put,
+    let put_item = Endpoint::put(
         "demo.upsert",
         "/api/v2/items/{id}",
         |ctx: RequestContext, body: String| async move {
@@ -257,16 +317,17 @@ async fn context_endpoints_support_path_body_query_and_custom_status_and_limits(
             Ok(Reply::created(format!("{item}:{mode}:{body}")))
         },
     )?
+    .public()
     .with_success_status(SuccessStatus::Created)
     .with_max_request_bytes(32 * 1024)?
     .with_max_response_bytes(32 * 1024)?;
 
-    let delete_item = Endpoint::query(
-        HttpMethod::Delete,
+    let delete_item = Endpoint::delete(
         "demo.remove",
         "/api/v2/items/{id}",
         |_ctx: RequestContext| async move { Ok(Reply::no_content()) },
     )?
+    .public()
     .with_success_status(SuccessStatus::NoContent);
 
     let app = Application::default().register(descriptor(), [put_item, delete_item])?;
@@ -295,5 +356,84 @@ async fn context_endpoints_support_path_body_query_and_custom_status_and_limits(
         .await
         .expect("無內容");
     assert!(empty.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn empty_post_endpoints_enforce_body_limits_and_path_params() -> Result<(), ServerError> {
+    use crate::context::{Reply, RequestContext, SuccessStatus};
+    let trigger = Endpoint::post_empty(
+        "demo.trigger",
+        "/api/v1/items/{id}/run",
+        |ctx: RequestContext| async move {
+            let id = ctx.param("id").unwrap_or_default().to_owned();
+            Ok(Reply::ok(format!("ran:{id}")))
+        },
+    )?
+    .public()
+    .with_max_request_bytes(1024)?;
+    let reset = Endpoint::post_empty("demo.reset", "/api/v1/reset", |_| async {
+        Ok(Reply::no_content())
+    })?
+    .public()
+    .with_success_status(SuccessStatus::NoContent);
+    let app = Application::default().register(descriptor(), [trigger, reset])?;
+    let service = Service::start(app, crate::fixtures::settings(ENABLED)).await?;
+    let ok_trigger = Request::post("/api/v1/items/abc/run")
+        .header(header::HOST, "localhost")
+        .body(Body::empty())
+        .expect("無本文 POST");
+    assert_eq!(
+        json(service.gate.respond(ok_trigger, ids(), local()).await).await,
+        json!("ran:abc")
+    );
+    let ok_reset = Request::post("/api/v1/reset")
+        .header(header::HOST, "localhost")
+        .body(Body::empty())
+        .expect("無回應 POST");
+    assert_eq!(
+        service
+            .gate
+            .respond(ok_reset, ids(), local())
+            .await
+            .status(),
+        204
+    );
+    for (body, expected) in [("x".to_owned(), 400), ("x".repeat(2048), 413)] {
+        let req = Request::post("/api/v1/items/abc/run")
+            .header(header::HOST, "localhost")
+            .body(Body::from(body))
+            .expect("非空本文 POST");
+        assert_eq!(
+            service.gate.respond(req, ids(), local()).await.status(),
+            expected
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn patch_endpoint_dispatches_json_body() -> Result<(), ServerError> {
+    use crate::context::{Reply, RequestContext};
+    let patch_item = Endpoint::patch(
+        "demo.patch",
+        "/api/v1/items/{id}",
+        |ctx: RequestContext, body: u8| async move {
+            let id = ctx.param("id").unwrap_or_default().to_owned();
+            Ok(Reply::ok(format!("{id}:{body}")))
+        },
+    )?
+    .public();
+    let app = Application::default().register(descriptor(), [patch_item])?;
+    let service = Service::start(app, crate::fixtures::settings(ENABLED)).await?;
+    let patch_req = Request::patch("/api/v1/items/z9")
+        .header(header::HOST, "localhost")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("9"))
+        .expect("PATCH 請求");
+    assert_eq!(
+        json(service.gate.respond(patch_req, ids(), local()).await).await,
+        json!("z9:9")
+    );
     Ok(())
 }

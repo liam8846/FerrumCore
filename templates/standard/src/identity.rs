@@ -1,6 +1,4 @@
-use ferrum_http::{
-    ApiError, Application, CookieName, CookiePolicy, Endpoint, HttpMethod, Reply, ServerError,
-};
+use ferrum_http::{ApiError, Application, CookieName, CookiePolicy, Endpoint, Reply, ServerError};
 use ferrum_kernel::{ModuleDescriptor, Version};
 
 #[derive(serde::Serialize)]
@@ -17,7 +15,7 @@ pub(super) fn register(
         ("jwt", "jwt.me", "/api/v1/jwt/me"),
         ("identity", "identity.me", "/api/v1/identity/me"),
     ] {
-        let endpoint = Endpoint::query(HttpMethod::Get, id, path, |ctx| async move {
+        let endpoint = Endpoint::get(id, path, |ctx| async move {
             let subject = ctx
                 .principal()
                 .ok_or_else(ApiError::unauthorized)?
@@ -26,7 +24,14 @@ pub(super) fn register(
             Ok(Reply::ok(VerifiedIdentity { subject }))
         })?;
         let endpoint = if module == "identity" {
-            let name = CookieName::new("__Host-session").map_err(|_| ServerError::InvalidRoute)?;
+            let name = CookieName::new("__Host-session").map_err(|_| {
+                ServerError::invalid_route(
+                    ferrum_http::RouteDiagnostic::new(ferrum_http::RouteIssue::InvalidCookiePolicy)
+                        .with_endpoint(id)
+                        .with_path(path)
+                        .with_field("cookie_name"),
+                )
+            })?;
             endpoint
                 .require_auth()
                 .with_cookie_policy(CookiePolicy::default().authenticate_with(name))?
@@ -37,7 +42,13 @@ pub(super) fn register(
         #[cfg(feature = "openapi")]
         catalog
             .describe_get::<VerifiedIdentity>(&endpoint)
-            .map_err(|_| ServerError::InvalidRoute)?;
+            .map_err(|_| {
+                ServerError::invalid_route(
+                    ferrum_http::RouteDiagnostic::new(ferrum_http::RouteIssue::InvalidContract)
+                        .with_endpoint(id)
+                        .with_path(path),
+                )
+            })?;
         app = app.register(
             ModuleDescriptor::new(
                 module.parse()?,

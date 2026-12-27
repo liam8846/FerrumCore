@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ferrum_error::{ErrorCategory, ErrorMetadata, FerrumError, Retry, error_code};
-use ferrum_http::{Application, AuthRequirement, Endpoint, HttpMethod, ServerError};
+use ferrum_http::{
+    Application, AuthRequirement, Endpoint, HttpMethod, RouteDiagnostic, RouteIssue, ServerError,
+};
 use serde::{Serialize, de::DeserializeOwned};
 use utoipa::{
     ToSchema,
@@ -89,8 +91,8 @@ impl Catalog {
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use ferrum_http::{Endpoint, HttpMethod, Reply};
-    /// let endpoint = Endpoint::json(HttpMethod::Post, "demo.verify", "/api/v1/verify", |_, v:String| async move { Ok(Reply::ok(v)) })?;
+    /// use ferrum_http::{Endpoint, Reply};
+    /// let endpoint = Endpoint::post("demo.verify", "/api/v1/verify", |_, v:String| async move { Ok(Reply::ok(v)) })?.public();
     /// let mut catalog = ferrum_openapi::Catalog::default();
     /// catalog.describe::<String, String>(&endpoint)?;
     /// catalog.describe_unauthorized(&endpoint)?;
@@ -127,8 +129,8 @@ impl Catalog {
     ///
     /// ```
     /// # fn main()->Result<(),Box<dyn std::error::Error>>{
-    /// use ferrum_http::{Endpoint, HttpMethod, Reply};
-    /// let echo=Endpoint::json(HttpMethod::Post, "demo.echo","/api/v1/echo",|_, input:String| async move { Ok(Reply::ok(input)) })?;
+    /// use ferrum_http::{Endpoint, Reply};
+    /// let echo=Endpoint::post("demo.echo","/api/v1/echo",|_, input:String| async move { Ok(Reply::ok(input)) })?.public();
     /// let mut catalog=ferrum_openapi::Catalog::default();
     /// catalog.describe::<String,String>(&echo)?;
     /// assert!(catalog.render(&[&echo])?.contains("demo.echo"));
@@ -139,14 +141,44 @@ impl Catalog {
         I: ToSchema + DeserializeOwned + 'static,
         O: ToSchema + Serialize + 'static,
     {
-        if !matches!(
-            endpoint.method(),
-            HttpMethod::Post | HttpMethod::Put | HttpMethod::Patch
-        ) || !endpoint.matches::<I, O>()
+        if !endpoint.has_request_body()
+            || !matches!(
+                endpoint.method(),
+                HttpMethod::Post | HttpMethod::Put | HttpMethod::Patch
+            )
+            || !endpoint.matches::<I, O>()
         {
             return Err(ContractError::Mismatch);
         }
         self.register_binding::<I, O>(endpoint, Some(schema::<I>))
+    }
+
+    /// 從無請求本文的 `POST` 命令端點及其輸出型別建立契約。
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use ferrum_http::{Endpoint, Reply};
+    /// let trigger = Endpoint::post_empty("demo.trigger", "/api/v1/trigger", |_| async {
+    ///     Ok(Reply::no_content())
+    /// })?
+    /// .public();
+    /// let mut catalog = ferrum_openapi::Catalog::default();
+    /// catalog.describe_post_empty::<()>(&trigger)?;
+    /// assert!(catalog.render(&[&trigger])?.contains("demo.trigger"));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn describe_post_empty<O>(&mut self, endpoint: &Endpoint) -> Result<(), ContractError>
+    where
+        O: ToSchema + Serialize + 'static,
+    {
+        if endpoint.has_request_body()
+            || endpoint.method() != HttpMethod::Post
+            || !endpoint.matches::<(), O>()
+        {
+            return Err(ContractError::Mismatch);
+        }
+        self.register_binding::<(), O>(endpoint, None)
     }
 
     /// 從無請求本文的公開 `GET` 端點及其輸出型別建立契約。
@@ -231,8 +263,11 @@ impl Catalog {
     /// assert!(app.is_ok());
     /// ```
     pub fn attach(self, application: Application) -> Result<Application, ServerError> {
-        application
-            .contract(move |routes| self.render(routes).map_err(|_| ServerError::InvalidRoute))
+        application.contract(move |routes| {
+            self.render(routes).map_err(|_| {
+                ServerError::invalid_route(RouteDiagnostic::new(RouteIssue::InvalidContract))
+            })
+        })
     }
 
     /// 同時以 Utoipa 與 Axum 驗證操作組合，輸出最多 2 MiB 的 OpenAPI 3.1 JSON。

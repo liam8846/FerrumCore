@@ -61,18 +61,14 @@ async fn missing_duplicate_or_external_hosts_never_reach_handlers() {
 #[tokio::test(start_paused = true)]
 async fn interrupted_mutation_keeps_the_first_result_unknown_code() {
     use crate::fixtures::{PATH, descriptor, settings};
-    use crate::{Application, Endpoint, HttpMethod, Reply, service::Service};
-    let route = Endpoint::json(
-        HttpMethod::Post,
-        "demo.write",
-        PATH,
-        |ctx, _: serde_json::Value| async move {
-            ctx.mark_mutation(ferrum_error::error_code!("demo.result_unknown"));
-            ctx.mark_mutation(ferrum_error::error_code!("demo.other"));
-            std::future::pending::<Result<Reply<bool>, crate::ApiError>>().await
-        },
-    )
-    .expect("寫入路由");
+    use crate::{Application, Endpoint, Reply, service::Service};
+    let route = Endpoint::post("demo.write", PATH, |ctx, _: serde_json::Value| async move {
+        ctx.mark_mutation(ferrum_error::error_code!("demo.result_unknown"));
+        ctx.mark_mutation(ferrum_error::error_code!("demo.other"));
+        std::future::pending::<Result<Reply<bool>, crate::ApiError>>().await
+    })
+    .expect("寫入路由")
+    .public();
     let app = Application::default()
         .register(descriptor(), [route])
         .expect("測試應用");

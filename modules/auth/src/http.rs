@@ -167,7 +167,13 @@ fn install(
         database,
         passwords,
         stats,
-        name: CookieName::new("__Host-session").map_err(|_| ServerError::InvalidRoute)?,
+        name: CookieName::new("__Host-session").map_err(|_| {
+            ServerError::invalid_route(
+                ferrum_http::RouteDiagnostic::new(ferrum_http::RouteIssue::InvalidCookiePolicy)
+                    .with_module(module.id().clone())
+                    .with_field("cookie_name"),
+            )
+        })?,
     });
     let routes = endpoints::build(&state)?;
     describe(&routes)?;

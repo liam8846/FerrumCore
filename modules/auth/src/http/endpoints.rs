@@ -60,6 +60,7 @@ pub(super) fn build(state: &Arc<State>) -> Result<[Endpoint; 5], ServerError> {
     let login = Endpoint::json(method, id, path, move |ctx, input| {
         sign_in(shared.clone(), ctx, input)
     })?
+    .public()
     .with_max_request_bytes(4096)?
     .with_cookie_policy(CookiePolicy::default().write(state.name.clone()))?;
     let (method, id, path) = SessionRoute::Me.contract();
@@ -70,8 +71,8 @@ pub(super) fn build(state: &Arc<State>) -> Result<[Endpoint; 5], ServerError> {
             scopes: principal.scopes().iter().cloned().collect(),
         }))
     })?
-    .with_min_response_bytes(IDENTITY_BYTES)?
     .require_auth()
+    .with_min_response_bytes(IDENTITY_BYTES)?
     .with_cookie_policy(CookiePolicy::default().authenticate_with(state.name.clone()))?;
     Ok([
         login,
@@ -92,18 +93,30 @@ fn command(state: &Arc<State>, action: Action) -> Result<Endpoint, ServerError> 
     let shared = state.clone();
     let endpoint = Endpoint::json(method, id, path, move |ctx, _: SessionCommand| {
         execute(shared.clone(), ctx, action)
-    })?
-    .with_max_request_bytes(1024)?;
+    })?;
     let policy = CookiePolicy::default()
         .read(state.name.clone())
         .write(state.name.clone());
     if matches!(action, Action::Logout) {
-        endpoint.with_cookie_policy(policy)
+        endpoint
+            .public()
+            .with_max_request_bytes(1024)?
+            .with_cookie_policy(policy)
     } else {
         endpoint
             .require_auth()
+            .with_max_request_bytes(1024)?
             .with_cookie_policy(policy.authenticate_with(state.name.clone()))
     }
+}
+
+#[cfg(feature = "schema")]
+fn contract_error(route: &Endpoint) -> ServerError {
+    ServerError::invalid_route(
+        ferrum_http::RouteDiagnostic::new(ferrum_http::RouteIssue::InvalidContract)
+            .with_endpoint(route.id())
+            .with_path(route.path()),
+    )
 }
 
 #[cfg(feature = "schema")]
@@ -115,14 +128,14 @@ pub(super) fn describe(
     catalog
         .describe::<LoginInput, SessionResult>(login)
         .and_then(|()| catalog.describe_unauthorized(login))
-        .map_err(|_| ServerError::InvalidRoute)?;
+        .map_err(|_| contract_error(login))?;
     catalog
         .describe_get::<Identity>(me)
-        .map_err(|_| ServerError::InvalidRoute)?;
+        .map_err(|_| contract_error(me))?;
     for route in [renew, logout, all] {
         catalog
             .describe::<SessionCommand, SessionResult>(route)
-            .map_err(|_| ServerError::InvalidRoute)?;
+            .map_err(|_| contract_error(route))?;
     }
     Ok(())
 }

@@ -7,8 +7,8 @@ impl Endpoint {
     ///
     /// ```
     /// # fn main()->Result<(),ferrum_http::ServerError> {
-    /// use ferrum_http::{Endpoint, HttpMethod, Reply};
-    /// let route=Endpoint::query(HttpMethod::Get, "demo.read","/api/v1/demo",|_|async{Ok(Reply::ok(1u8))})?
+    /// use ferrum_http::{Endpoint, Reply};
+    /// let route=Endpoint::get("demo.read","/api/v1/demo",|_|async{Ok(Reply::ok(1u8))})?
     ///     .require_auth().with_jwt()?;
     /// assert!(route.accepts_jwt());
     /// # Ok(()) }
@@ -22,7 +22,11 @@ impl Endpoint {
                 self.method != HttpMethod::Get || p.credential().is_none() || p.can_write()
             })
         {
-            return Err(ServerError::InvalidRoute);
+            return Err(super::route_error(
+                crate::RouteIssue::InvalidJwtPolicy,
+                self.id,
+                self.path,
+            ));
         }
         self.jwt = Some(AuthRequirement::Authenticated);
         Ok(self)
@@ -33,8 +37,8 @@ impl Endpoint {
     ///
     /// ```
     /// # fn main() -> Result<(), ferrum_http::ServerError> {
-    /// use ferrum_http::{AuthRequirement, Endpoint, HttpMethod, Reply};
-    /// let route=Endpoint::query(HttpMethod::Get, "demo.read","/api/v1/demo",|_|async{Ok(Reply::ok(1u8))})?
+    /// use ferrum_http::{AuthRequirement, Endpoint, Reply};
+    /// let route=Endpoint::get("demo.read","/api/v1/demo",|_|async{Ok(Reply::ok(1u8))})?
     ///     .require_auth().with_jwt_scope("identity.read")?;
     /// assert_eq!(route.jwt_requirement(),Some(AuthRequirement::Scope("identity.read")));
     /// assert_eq!(route.auth(),AuthRequirement::Authenticated);
@@ -43,7 +47,11 @@ impl Endpoint {
     #[cfg(feature = "jwt")]
     pub fn with_jwt_scope(self, scope: &'static str) -> Result<Self, ServerError> {
         if !super::valid_scope(scope) {
-            return Err(ServerError::InvalidRoute);
+            return Err(super::route_error(
+                crate::RouteIssue::InvalidScope,
+                self.id,
+                self.path,
+            ));
         }
         let mut endpoint = self.with_jwt()?;
         endpoint.jwt = Some(AuthRequirement::Scope(scope));

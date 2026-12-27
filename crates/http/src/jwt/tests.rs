@@ -26,32 +26,25 @@ async fn active_verifier() -> Result<Arc<Access>, Box<dyn std::error::Error>> {
 async fn custom_auth_app(
     observed: Arc<AtomicUsize>,
 ) -> Result<crate::Application, Box<dyn std::error::Error>> {
-    use crate::{Application, HttpMethod, Reply, authenticator_fn};
+    use crate::{Application, Reply, authenticator_fn};
     use ferrum_kernel::{ModuleDescriptor, Version};
     let module =
         |name: &str| ModuleDescriptor::new(name.parse()?, "測試", Version::new(1, 0, 0), "路由");
-    let custom = Endpoint::query(
-        HttpMethod::Get,
-        "auth.orders",
-        "/api/v1/orders",
-        |_| async { Ok(Reply::ok(1u8)) },
-    )?
-    .require_scope("orders.read")?;
-    let alternate = Endpoint::query(HttpMethod::Get, "auth.me", "/api/v1/profile", |_| async {
+    let custom = Endpoint::get("auth.orders", "/api/v1/orders", |_| async {
         Ok(Reply::ok(1u8))
     })?
     .require_scope("orders.read")?;
-    let login = Endpoint::json(
-        HttpMethod::Post,
-        "auth.login",
-        "/api/auth/login",
-        |_, v: u8| async move { Ok(Reply::ok(v)) },
-    )?;
-    let bearer = Endpoint::query(HttpMethod::Get, "jwt.me", "/api/v1/jwt/me", |_| async {
+    let alternate = Endpoint::get("auth.me", "/api/v1/profile", |_| async {
         Ok(Reply::ok(1u8))
     })?
-    .require_auth()
-    .with_jwt()?;
+    .require_scope("orders.read")?;
+    let login = Endpoint::post("auth.login", "/api/auth/login", |_, v: u8| async move {
+        Ok(Reply::ok(v))
+    })?
+    .public();
+    let bearer = Endpoint::get("jwt.me", "/api/v1/jwt/me", |_| async { Ok(Reply::ok(1u8)) })?
+        .require_auth()
+        .with_jwt()?;
     let mut app = Application::default()
         .register(module("auth")?, [custom, alternate, login])?
         .register(module("jwt")?, [bearer])?
@@ -159,11 +152,17 @@ async fn missing_authorization_respects_the_selected_route_without_fallback()
 
 #[test]
 fn bearer_scope_is_additive_and_never_applies_to_session_requests() -> Result<(), ServerError> {
-    use crate::{AuthRequirement, CookieName, CookiePolicy, HttpMethod, Reply};
-    let route = Endpoint::query(HttpMethod::Get, "demo.read", "/api/v1/demo", |_| async {
+    use crate::{AuthRequirement, CookieName, CookiePolicy, Reply};
+    let route = Endpoint::get("demo.read", "/api/v1/demo", |_| async {
         Ok(Reply::ok(1u8))
     })?;
-    assert!(route.clone().with_jwt_scope("identity.read").is_err());
+    assert!(
+        route
+            .clone()
+            .public()
+            .with_jwt_scope("identity.read")
+            .is_err()
+    );
     let name = CookieName::new("__Host-session").expect("合法 Cookie 名稱");
     let endpoint = route
         .require_auth()
@@ -315,13 +314,10 @@ async fn disabled_jwt_has_no_authority_and_does_not_load_keys() -> Result<(), Se
         ));
     }
     crate::routes::check_endpoint_coverage(&keys, &enabled, &Authenticators::default())?;
-    let endpoint = Endpoint::query(
-        crate::HttpMethod::Get,
-        "demo.read",
-        "/api/v1/demo",
-        |_| async { Ok(crate::Reply::ok(1u8)) },
-    )?;
-    assert!(endpoint.clone().with_jwt().is_err());
+    let endpoint = Endpoint::get("demo.read", "/api/v1/demo", |_| async {
+        Ok(crate::Reply::ok(1u8))
+    })?;
+    assert!(endpoint.clone().public().with_jwt().is_err());
     let auth = endpoint.require_auth().with_jwt()?;
     assert!(auth.accepts_jwt());
     assert!(auth.with_jwt().is_err());

@@ -2,7 +2,7 @@ use axum::http::{HeaderValue, header};
 
 use super::*;
 use crate::context::{Reply, RequestContext};
-use crate::endpoint::{Endpoint, HttpMethod};
+use crate::endpoint::Endpoint;
 use crate::fixtures::{ENABLED, application, descriptor, ids, local, settings};
 use crate::routes::Application;
 use crate::service::{Service, check};
@@ -107,8 +107,7 @@ async fn authenticator_fn_and_reply_headers_work_end_to_end() -> Result<(), crat
             _ => Err(ApiError::unauthorized()),
         }
     });
-    let create_op = Endpoint::json(
-        HttpMethod::Post,
+    let create_op = Endpoint::post(
         "demo.create_item",
         "/api/v1/items",
         |ctx: RequestContext, name: String| async move {
@@ -159,8 +158,7 @@ async fn authenticator_fn_and_reply_headers_work_end_to_end() -> Result<(), crat
 #[test]
 fn protected_endpoints_fail_closed_when_authenticator_is_missing() -> Result<(), crate::ServerError>
 {
-    let read_op = Endpoint::query(
-        HttpMethod::Get,
+    let read_op = Endpoint::get(
         "demo.orders",
         "/api/v1/orders",
         |ctx: RequestContext| async move {
@@ -176,8 +174,7 @@ fn protected_endpoints_fail_closed_when_authenticator_is_missing() -> Result<(),
     assert!(check(&app, &settings(ENABLED)).is_err());
     assert!(check(&app, &settings("")).is_err());
     assert!(
-        Endpoint::json(
-            HttpMethod::Post,
+        Endpoint::post(
             "demo.a",
             "/api/v1/a",
             |_, v: u8| async move { Ok(Reply::ok(v)) }
@@ -196,8 +193,7 @@ fn protected_endpoints_fail_closed_when_authenticator_is_missing() -> Result<(),
 
 #[tokio::test]
 async fn authenticator_enforces_401_403_and_injects_principal() -> Result<(), crate::ServerError> {
-    let read_op = Endpoint::query(
-        HttpMethod::Get,
+    let read_op = Endpoint::get(
         "demo.orders",
         "/api/v1/orders",
         |ctx: RequestContext| async move {
@@ -209,8 +205,7 @@ async fn authenticator_enforces_401_403_and_injects_principal() -> Result<(), cr
         },
     )?
     .require_scope("orders.read")?;
-    let write_op = Endpoint::json(
-        HttpMethod::Post,
+    let write_op = Endpoint::post(
         "demo.write_orders",
         "/api/v1/orders",
         |ctx: RequestContext, value: String| async move {

@@ -7,7 +7,7 @@ use axum::http::{HeaderValue, Method, Request, header};
 use super::StaticBearer;
 use crate::auth::Principal;
 use crate::context::{Reply, RequestContext};
-use crate::endpoint::{Endpoint, HttpMethod};
+use crate::endpoint::Endpoint;
 use crate::fixtures::{ENABLED, descriptor, ids, json, local, settings};
 use crate::service::Service;
 use crate::{ApiError, Application};
@@ -32,8 +32,7 @@ async fn overlapping_routes_use_the_selected_handlers_authorization()
     for reverse in [false, true] {
         let calls = Arc::new(AtomicUsize::new(0));
         let invoked = Arc::clone(&calls);
-        let protected = Endpoint::query(
-            HttpMethod::Get,
+        let protected = Endpoint::get(
             "demo.private_item",
             PRIVATE_ITEM,
             move |ctx: RequestContext| {
@@ -48,12 +47,10 @@ async fn overlapping_routes_use_the_selected_handlers_authorization()
             },
         )?
         .require_scope("orders.write")?;
-        let public = Endpoint::query(
-            HttpMethod::Get,
-            "demo.public_item",
-            PUBLIC_ITEM,
-            |_| async { Ok(Reply::ok("public")) },
-        )?;
+        let public = Endpoint::get("demo.public_item", PUBLIC_ITEM, |_| async {
+            Ok(Reply::ok("public"))
+        })?
+        .public();
         let endpoints = if reverse {
             [protected, public]
         } else {
@@ -108,16 +105,12 @@ async fn overlapping_routes_use_the_selected_handlers_authorization()
 #[tokio::test]
 async fn method_fallback_and_cors_use_the_selected_paths_methods() -> Result<(), crate::ServerError>
 {
-    let public = Endpoint::json(
-        HttpMethod::Post,
-        "demo.update",
-        PUBLIC_ITEM,
-        |_, value: u8| async move { Ok(Reply::ok(value)) },
-    )?;
-    let protected = Endpoint::query(HttpMethod::Get, "demo.read", PRIVATE_ITEM, |_| async {
-        Ok(Reply::ok(1_u8))
+    let public = Endpoint::post("demo.update", PUBLIC_ITEM, |_, value: u8| async move {
+        Ok(Reply::ok(value))
     })?
-    .require_auth();
+    .public();
+    let protected =
+        Endpoint::get("demo.read", PRIVATE_ITEM, |_| async { Ok(Reply::ok(1_u8)) })?.require_auth();
     let app = Application::default()
         .authenticator(StaticBearer)?
         .register(descriptor(), [public, protected])?;
@@ -163,15 +156,12 @@ async fn reloaded_routes_bind_body_limits_and_module_config_to_the_selected_hand
         label: String,
     }
 
-    let public = Endpoint::json(
-        HttpMethod::Post,
-        "demo.update",
-        PUBLIC_ITEM,
-        |_, value: String| async move { Ok(Reply::ok(value.len())) },
-    )?
+    let public = Endpoint::post("demo.update", PUBLIC_ITEM, |_, value: String| async move {
+        Ok(Reply::ok(value.len()))
+    })?
+    .public()
     .with_max_request_bytes(1024)?;
-    let protected = Endpoint::json(
-        HttpMethod::Post,
+    let protected = Endpoint::post(
         "locked.update",
         PRIVATE_ITEM,
         |ctx: RequestContext, value: String| async move {

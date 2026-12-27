@@ -10,8 +10,7 @@ mod mutation;
 use crate::fixtures::{ENABLED, descriptor, ids, json, local, settings};
 use crate::service::Service;
 use crate::{
-    Application, AuthHeaders, Endpoint, HttpMethod, Reply, RequestContext, ServerError,
-    authenticator_fn,
+    Application, AuthHeaders, Endpoint, Reply, RequestContext, ServerError, authenticator_fn,
 };
 
 const CONFIG: &str = "[http]\ncookies_enabled=true\ntrusted_proxies=['127.0.0.1/32']\nallowed_origins=['https://ui.example.com']\n[modules.demo]\nenabled=true";
@@ -90,63 +89,45 @@ fn refresh() -> CookieName {
 }
 
 fn endpoints() -> Result<[Endpoint; 5], ServerError> {
-    let login = Endpoint::json(
-        HttpMethod::Post,
-        "demo.login",
-        LOGIN,
-        |_, valid: bool| async move {
-            if !valid {
-                return Err(ApiError::unauthorized()
-                    .clear_cookie(session())?
-                    .clear_cookie(refresh())?);
-            }
-            let value = CookieValue::new("demo=value")?;
-            Reply::no_content()
-                .with_cookie(session(), value.clone(), Duration::from_secs(60))?
-                .with_cookie(refresh(), value, Duration::from_secs(90))
-        },
-    )?
+    let login = Endpoint::post("demo.login", LOGIN, |_, valid: bool| async move {
+        if !valid {
+            return Err(ApiError::unauthorized()
+                .clear_cookie(session())?
+                .clear_cookie(refresh())?);
+        }
+        let value = CookieValue::new("demo=value")?;
+        Reply::no_content()
+            .with_cookie(session(), value.clone(), Duration::from_secs(60))?
+            .with_cookie(refresh(), value, Duration::from_secs(90))
+    })?
+    .public()
     .with_cookie_policy(CookiePolicy::default().write(session()).write(refresh()))?;
-    let account = Endpoint::query(
-        HttpMethod::Get,
-        "demo.account",
-        SESSION,
-        |ctx: RequestContext| async move {
-            assert!(ctx.cookie(&session()).is_some());
-            assert!(ctx.cookie(&refresh()).is_none());
-            Ok(Reply::ok("account"))
-        },
-    )?
+    let account = Endpoint::get("demo.account", SESSION, |ctx: RequestContext| async move {
+        assert!(ctx.cookie(&session()).is_some());
+        assert!(ctx.cookie(&refresh()).is_none());
+        Ok(Reply::ok("account"))
+    })?
     .require_scope("account.read")?
     .with_cookie_policy(
         CookiePolicy::default()
             .authenticate_with(session())
             .read(session()),
     )?;
-    let renew = Endpoint::json(
-        HttpMethod::Post,
-        "demo.refresh",
-        REFRESH,
-        |_, _: bool| async { Ok(Reply::ok("short-lived-test-token")) },
-    )?
+    let renew = Endpoint::post("demo.refresh", REFRESH, |_, _: bool| async {
+        Ok(Reply::ok("short-lived-test-token"))
+    })?
     .require_auth()
     .with_cookie_policy(
         CookiePolicy::default()
             .authenticate_with(refresh())
             .write(refresh()),
     )?;
-    let header = Endpoint::query(HttpMethod::Get, "demo.header", HEADER, |_| async {
-        Ok(Reply::ok("bearer"))
+    let header =
+        Endpoint::get("demo.header", HEADER, |_| async { Ok(Reply::ok("bearer")) })?.require_auth();
+    let read_only = Endpoint::post("demo.read_only", "/api/v1/read_only", |_, _: bool| async {
+        Err::<Reply<()>, _>(ApiError::unauthorized().clear_cookie(session())?)
     })?
-    .require_auth();
-    let read_only = Endpoint::json(
-        HttpMethod::Post,
-        "demo.read_only",
-        "/api/v1/read_only",
-        |_, _: bool| async {
-            Err::<Reply<()>, _>(ApiError::unauthorized().clear_cookie(session())?)
-        },
-    )?
+    .public()
     .with_cookie_policy(CookiePolicy::default().read(session()))?;
     Ok([login, account, renew, header, read_only])
 }
@@ -432,7 +413,8 @@ async fn verifies_preflight_and_preserves_vary_on_credentialed_problems() -> Res
 async fn refuses_missing_cookie_settings_or_authenticator() -> Result<(), ServerError> {
     assert!(matches!(
         Service::start(app()?, settings(ENABLED)).await,
-        Err(ServerError::InvalidRoute)
+        Err(ref err)
+            if err.route_diagnostic().is_some_and(|d| d.issue() == crate::RouteIssue::CookiesDisabled)
     ));
     let app = Application::default()
         .authenticator(authenticator_fn(|_, _| async {
@@ -441,7 +423,8 @@ async fn refuses_missing_cookie_settings_or_authenticator() -> Result<(), Server
         .register(descriptor(), endpoints()?)?;
     assert!(matches!(
         Service::start(app, settings(CONFIG)).await,
-        Err(ServerError::InvalidRoute)
+        Err(ref err)
+            if err.route_diagnostic().is_some_and(|d| d.issue() == crate::RouteIssue::MissingCookieAuthenticator)
     ));
     Ok(())
 }

@@ -35,19 +35,23 @@ async fn execute(plan: &mut ferrum_http::ServerPlan) -> ExitCode {
     };
     let result = start(plan).await;
     let end = plan.shutdown_deadline();
-    let diagnostic = result.as_ref().err().map(|error| error.code());
-    if let Some(code) = diagnostic {
-        ferrum_observability::event("server.failed", Some(code));
+    let diagnostic = result
+        .as_ref()
+        .err()
+        .map(|error| (error.code(), error.check_summary()));
+    if let Some((code, _)) = &diagnostic {
+        ferrum_observability::event("server.failed", Some(*code));
     }
     let mut tasks = tokio::task::JoinSet::new();
     tasks.spawn_blocking(move || {
         use std::io::Write;
         let mut delivered = true;
-        if let Some(code) = diagnostic
+        if let Some((code, summary)) = diagnostic
             && std::env::args_os().skip(1).any(|arg| arg == "--check")
             && std::time::Instant::now() < end
         {
-            delivered = writeln!(std::io::stderr().lock(), "檢查未通過：{code}").is_ok();
+            delivered =
+                writeln!(std::io::stderr().lock(), "檢查未通過：{code}（{summary}）").is_ok();
         }
         let left = end.saturating_duration_since(std::time::Instant::now());
         logs.flush_with_timeout(left.min(std::time::Duration::from_secs(1)))

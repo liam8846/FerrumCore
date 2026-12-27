@@ -1,8 +1,6 @@
 use crate::fixtures::{ENABLED, PATH, descriptor, ids, json, local, post, settings};
 use crate::service::Service;
-use crate::{
-    Application, AuthHeaders, ClientInfo, Endpoint, HttpMethod, Principal, Reply, ServerError,
-};
+use crate::{Application, AuthHeaders, ClientInfo, Endpoint, Principal, Reply, ServerError};
 use axum::body::Body;
 use axum::http::header;
 use hyper::body::{Bytes, Frame};
@@ -23,8 +21,7 @@ async fn application(app: Application, route: Endpoint) -> Result<Service, Serve
 }
 
 async fn late_result(write: bool) -> Result<(), ServerError> {
-    let route = Endpoint::json(
-        HttpMethod::Post,
+    let route = Endpoint::post(
         "demo.late",
         PATH,
         move |ctx, _: serde_json::Value| async move {
@@ -34,7 +31,8 @@ async fn late_result(write: bool) -> Result<(), ServerError> {
             tokio::time::sleep(LIMIT).await;
             Ok(Reply::ok(true))
         },
-    )?;
+    )?
+    .public();
     let mut service = application(Application::default(), route).await?;
     let start = Instant::now();
     let response = service.gate.respond(post("{}"), ids(), local()).await;
@@ -86,18 +84,13 @@ impl hyper::body::Body for LateBody {
 async fn late_input(authentication: bool) -> Result<(), ServerError> {
     let entered = Arc::new(AtomicBool::new(false));
     let called = entered.clone();
-    let endpoint = Endpoint::json(
-        HttpMethod::Post,
-        "demo.write",
-        PATH,
-        move |_, _: serde_json::Value| {
-            let called = called.clone();
-            async move {
-                called.store(true, Ordering::Relaxed);
-                Ok(Reply::ok(true))
-            }
-        },
-    )?;
+    let endpoint = Endpoint::post("demo.write", PATH, move |_, _: serde_json::Value| {
+        let called = called.clone();
+        async move {
+            called.store(true, Ordering::Relaxed);
+            Ok(Reply::ok(true))
+        }
+    })?;
     let (app, route) = if authentication {
         let auth = crate::authenticator_fn(|_: AuthHeaders, _: ClientInfo| async {
             tokio::time::sleep(LIMIT).await;
@@ -108,7 +101,7 @@ async fn late_input(authentication: bool) -> Result<(), ServerError> {
             endpoint.require_scope("demo.write")?,
         )
     } else {
-        (Application::default(), endpoint)
+        (Application::default(), endpoint.public())
     };
     let mut service = application(app, route).await?;
     let mut request = post("{}");

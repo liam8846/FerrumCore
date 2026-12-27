@@ -35,7 +35,7 @@ impl CookieAuthenticator for Verifier {
 }
 
 async fn service() -> Result<Service, ServerError> {
-    let route = Endpoint::query(HttpMethod::Get, "demo.account", SESSION, |ctx| async move {
+    let route = Endpoint::get("demo.account", SESSION, |ctx| async move {
         ctx.mark_mutation(error_code!("demo.result_unknown"));
         std::future::pending::<Result<Reply<bool>, ApiError>>().await
     })?
