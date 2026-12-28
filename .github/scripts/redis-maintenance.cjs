@@ -16,17 +16,21 @@ function verifyMaintenance(root) {
     "/usr/lib/libzstd.so.1 /usr/local/bin/redis-cli /usr/local/bin/redis-server /pack/; tar -C /pack -cf - .";
   const archive=execFileSync("docker",["run","--rm",...flags,"--read-only","--tmpfs","/pack:rw,noexec,size=64m",
     "--entrypoint","sh",image,"-ec",pack],{windowsHide:true,timeout:120000,maxBuffer:64*1024*1024});
-  const boot="umask 077; chmod 700 /fixture; chmod 600 server.key; test ! -e /usr/bin/redis-cli; "+
+  const boot="umask 077; chmod 700 /fixture; cat > server.key; chmod 600 server.key; test ! -e /usr/bin/redis-cli; "+
     "printf '%s\\n' '#!/bin/sh' 'exec /fixture/ld-musl-*.so.1 --library-path /fixture /fixture/redis-cli \"$@\"' > /usr/bin/redis-cli; "+
     "chmod 700 /usr/bin/redis-cli; exec node /fixture/check.cjs --isolated";
-  const id=run("docker",["create",...flags,"--init","-w","/fixture",node,"sh","-ec",boot],{timeout:120000});
+  const id=run("docker",["create",...flags,"-i","--init","-w","/fixture",node,"sh","-ec",boot],{timeout:120000});
   assert.match(id,/^[a-f0-9]{64}$/);
   try {
     run("docker",["cp","-",id+":/fixture"],{stdio:"pipe",input:archive});
     docker("cp",__filename,id+":/fixture/check.cjs");
     docker("cp","deploy/redis-quota.cjs",id+":/fixture/redis-quota.cjs");
-    for(const file of ["server.key","server.crt","ca.crt"])docker("cp",path.join(root,file),id+":/fixture/"+file);
-    const result=spawnSync("docker",["start","-a",id],{encoding:"utf8",windowsHide:true,timeout:180000,maxBuffer:8192});
+    for(const file of ["server.crt","ca.crt"])docker("cp",path.join(root,file),id+":/fixture/"+file);
+    const input=fs.readFileSync(path.join(root,"server.key"));
+    let result;
+    try {
+      result=spawnSync("docker",["start","-ai",id],{input,encoding:"utf8",windowsHide:true,timeout:180000,maxBuffer:8192});
+    } finally { input.fill(0); }
     const stage=result.stderr?.match(/^stage=([a-z-]+)\s*$/)?.[1]??"unknown";
     assert.ok(result.status===0 && docker("inspect","-f","{{.State.ExitCode}} {{.State.OOMKilled}}",id)==="0 false",
       "維運 CLI 隔離驗證失敗 "+stage);
