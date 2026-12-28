@@ -15,9 +15,12 @@ pub(super) fn report(script: &str) -> Result<String> {
         Command::new(shell)
             .env_clear()
             .env("SystemRoot", &root)
+            .env("windir", &root)
             .env("Path", &system)
             .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
-            .arg(format!("$ErrorActionPreference='Stop'; {script}"))
+            .arg(format!(
+                "$ErrorActionPreference='Stop'; $PSModuleAutoLoadingPreference='None'; {script}"
+            ))
             .creation_flags(0x08000000),
     )
 }

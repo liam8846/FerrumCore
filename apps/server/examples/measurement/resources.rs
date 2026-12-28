@@ -96,7 +96,7 @@ pub(super) fn changes(before: Usage, after: Usage) -> Result<Value> {
 #[cfg(windows)]
 pub(super) fn host() -> Result<Value> {
     let raw = windows::report(
-        "Add-Type -AssemblyName Microsoft.VisualBasic; (New-Object Microsoft.VisualBasic.Devices.ComputerInfo).TotalPhysicalMemory",
+        "[void][Reflection.Assembly]::Load('Microsoft.VisualBasic, Version=10.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a'); [Microsoft.VisualBasic.Devices.ComputerInfo]::new().TotalPhysicalMemory",
     )?;
     let memory = number(raw.trim_end_matches(['\n', '\r']))?;
     if memory == 0 {
@@ -158,7 +158,7 @@ fn windows_sample(data: &str) -> Result<Usage> {
 #[cfg(windows)]
 pub(super) fn snapshot(pid: u32) -> Result<Usage> {
     let command = format!(
-        "$p=Get-Process -Id {pid} -ErrorAction Stop; $p.UserProcessorTime.Ticks; $p.PrivilegedProcessorTime.Ticks; $p.WorkingSet64; $p.PeakWorkingSet64"
+        "$p=[Diagnostics.Process]::GetProcessById({pid}); $p.UserProcessorTime.Ticks; $p.PrivilegedProcessorTime.Ticks; $p.WorkingSet64; $p.PeakWorkingSet64"
     );
     windows_sample(&windows::report(&command)?)
 }

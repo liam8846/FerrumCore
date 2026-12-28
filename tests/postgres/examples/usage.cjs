@@ -38,9 +38,10 @@ function snapshot(child){
     assert.ok(path.isAbsolute(root));
     const system=path.join(root,"System32");
     const shell=path.join(system,"WindowsPowerShell","v1.0","powershell.exe");
-    const command="$p=Get-Process -Id "+child.pid+" -ErrorAction Stop; $p.UserProcessorTime.Ticks; $p.PrivilegedProcessorTime.Ticks; $p.PeakWorkingSet64";
+    const command="$ErrorActionPreference='Stop'; $PSModuleAutoLoadingPreference='None'; "+
+      "$p=[Diagnostics.Process]::GetProcessById("+child.pid+"); $p.UserProcessorTime.Ticks; $p.PrivilegedProcessorTime.Ticks; $p.PeakWorkingSet64";
     const text=execFileSync(shell,["-NoLogo","-NoProfile","-NonInteractive","-Command",command],{
-      env:{SystemRoot:root,Path:system},encoding:"utf8",windowsHide:true,timeout:5000,maxBuffer:512});
+      env:{SystemRoot:root,windir:root,Path:system},encoding:"utf8",windowsHide:true,timeout:5000,maxBuffer:512});
     return windows(text);
   }
   assert.equal(process.platform,"linux");
