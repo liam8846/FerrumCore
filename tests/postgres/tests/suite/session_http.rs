@@ -21,6 +21,7 @@ use super::{
 
 mod confirmation;
 mod destination;
+mod lockout;
 mod maintenance;
 mod mutations;
 mod readiness;
@@ -385,6 +386,7 @@ pub(super) async fn contracts(fixture: &Fixture<'_>) -> Result {
 }
 
 async fn flow(server: &Server, store: &PostgresStore<'_>, owner: AccountVersion) -> Result {
+    lockout::correct_password_recovers_cooling_account(server).await?;
     boundary(server).await?;
     let response = server.sign_in().await?;
     let first = response.credential()?;

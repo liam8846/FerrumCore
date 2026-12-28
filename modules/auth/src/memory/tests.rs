@@ -149,8 +149,18 @@ async fn issue(db: &Memory, version: AccountVersion, id: u8) -> Result<Session, 
         .await
 }
 
+fn failures(db: &Memory, version: AccountVersion) -> FailureWindow {
+    db.state
+        .lock()
+        .expect("測試狀態")
+        .accounts
+        .get(&version.account)
+        .expect("測試帳號")
+        .failures
+}
+
 #[tokio::test]
-async fn login_denies_missing_disabled_and_cooling_accounts_uniformly() -> Result<(), AuthError> {
+async fn login_denies_invalid_accounts_and_recovers_cooling_account() -> Result<(), AuthError> {
     let (db, version) = setup().await?;
     assert!(matches!(
         db.create("EXAMPLE".parse()?, record(), deadline()).await,
@@ -171,13 +181,21 @@ async fn login_denies_missing_disabled_and_cooling_accounts_uniformly() -> Resul
             Err(AuthError::Denied)
         ));
     }
+    let cooling = failures(&db, version);
+    assert_eq!(cooling.failures, 5);
+    assert!(cooling.blocked(SystemTime::UNIX_EPOCH));
     assert!(matches!(
-        attempt(name(), input("fixture")).await,
+        attempt(name(), input("wrong")).await,
         Err(AuthError::Denied)
     ));
-    time(&db, 30);
+    let unchanged = failures(&db, version);
+    assert_eq!(unchanged.failures, cooling.failures);
+    assert_eq!(unchanged.blocked_until, cooling.blocked_until);
     let signed = attempt(name(), input("fixture")).await?;
     assert!(signed.owner == version);
+    let reset = failures(&db, version);
+    assert_eq!(reset.failures, 0);
+    assert!(reset.blocked_until.is_none());
     db.change(version, AccountChange::Disable, deadline())
         .await?;
     assert!(matches!(

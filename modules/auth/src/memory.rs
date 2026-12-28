@@ -163,11 +163,11 @@ impl AccountStore for Memory {
         name: &LoginName,
         deadline: Instant,
     ) -> Result<Option<Credentials>, AuthError> {
-        self.transaction(deadline, |state, now| {
+        self.transaction(deadline, |state, _| {
             Ok(state
                 .accounts
                 .values()
-                .find(|a| a.name == *name && !a.disabled && !a.failures.blocked(now))
+                .find(|a| a.name == *name && !a.disabled)
                 .map(|a| a.credentials.clone()))
         })
     }
@@ -179,17 +179,17 @@ impl AccountStore for Memory {
         deadline: Instant,
     ) -> Result<Session, AuthError> {
         self.transaction(deadline, |state, now| {
-            let account = state.account(expected)?;
-            if account.failures.blocked(now) {
-                return Err(AuthError::Denied);
+            match decision {
+                LoginDecision::Reject => {
+                    state.account(expected)?.failures.failed(now)?;
+                    Err(AuthError::Denied)
+                }
+                LoginDecision::Issue(digest) => {
+                    let session = state.issue(expected, digest, now)?;
+                    state.account(expected)?.failures = FailureWindow::default();
+                    Ok(session)
+                }
             }
-            let LoginDecision::Issue(digest) = decision else {
-                account.failures.failed(now)?;
-                return Err(AuthError::Denied);
-            };
-            let session = state.issue(expected, digest, now)?;
-            state.account(expected)?.failures = FailureWindow::default();
-            Ok(session)
         })
     }
 }

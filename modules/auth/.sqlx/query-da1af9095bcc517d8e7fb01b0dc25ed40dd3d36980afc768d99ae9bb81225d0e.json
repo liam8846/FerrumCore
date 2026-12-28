@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT started,failures,blocked_until FROM ferrum_auth.accounts\n        WHERE id=$1 AND revision=$2 AND NOT disabled FOR UPDATE",
+  "query": "SELECT started,failures,blocked_until FROM ferrum_auth.accounts\n        WHERE id=$1 AND revision=$2 AND NOT disabled AND ($3 OR blocked_until IS NULL OR\n        blocked_until <= (extract(epoch FROM clock_timestamp())*1000000)::bigint) FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -40,7 +40,8 @@
     "parameters": {
       "Left": [
         "Int8",
-        "Int8"
+        "Int8",
+        "Bool"
       ]
     },
     "nullable": [
@@ -49,5 +50,5 @@
       true
     ]
   },
-  "hash": "a6794113394cba19e722acdf2f4d1b7e6c1586b613f25d735b3ec58eba3f7b80"
+  "hash": "da1af9095bcc517d8e7fb01b0dc25ed40dd3d36980afc768d99ae9bb81225d0e"
 }

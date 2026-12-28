@@ -39,8 +39,7 @@ impl AccountStore for PostgresStore<'_> {
         self.transaction(deadline, async |conn| {
             let row = sqlx::query!(
                 "SELECT id,revision,phc FROM ferrum_auth.accounts
-                WHERE login=$1 AND NOT disabled AND (blocked_until IS NULL OR
-                blocked_until <= (extract(epoch FROM clock_timestamp())*1000000)::bigint)",
+                WHERE login=$1 AND NOT disabled",
                 name.as_str()
             )
             .fetch_optional(conn)
@@ -93,12 +92,10 @@ impl AccountStore for PostgresStore<'_> {
         deadline: Instant,
     ) -> Result<Session, AuthError> {
         self.mutate(deadline, async move |conn| {
-            let mut window = lock(conn, expected).await?;
+            let allow_cooling = matches!(&decision, LoginDecision::Issue(_));
+            let mut window = lock(conn, expected, allow_cooling).await?;
             let now = clock(conn).await?;
             let current = time(now)?;
-            if window.blocked(current) {
-                return Err(AuthError::Denied);
-            }
             let session = match decision {
                 LoginDecision::Reject => {
                     window.failed(current)?;
@@ -120,12 +117,15 @@ impl AccountStore for PostgresStore<'_> {
 async fn lock(
     conn: &mut PgConnection,
     expected: AccountVersion,
+    allow_cooling: bool,
 ) -> Result<FailureWindow, AuthError> {
     let row = sqlx::query!(
         "SELECT started,failures,blocked_until FROM ferrum_auth.accounts
-        WHERE id=$1 AND revision=$2 AND NOT disabled FOR UPDATE",
+        WHERE id=$1 AND revision=$2 AND NOT disabled AND ($3 OR blocked_until IS NULL OR
+        blocked_until <= (extract(epoch FROM clock_timestamp())*1000000)::bigint) FOR UPDATE",
         number(expected.account.0)?,
-        number(expected.revision)?
+        number(expected.revision)?,
+        allow_cooling
     )
     .fetch_optional(conn)
     .await

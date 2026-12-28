@@ -112,7 +112,7 @@ pub struct FailureWindow {
 }
 
 impl FailureWindow {
-    /// 冷卻期間拒絕新嘗試，不延長既有期限。
+    /// 冷卻期間不再遞增錯誤計數或延長期限；正確密碼不受此狀態阻擋。
     pub fn blocked(&self, now: SystemTime) -> bool {
         self.blocked_until.is_some_and(|end| now < end)
     }
