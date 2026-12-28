@@ -20,6 +20,7 @@ const FRAMEWORK: &[&str] = &[
 const STANDARD: &[&str] = &["db", "db-postgres", "migration", "metrics", "openapi"];
 
 const FILES: &[&str] = &[
+    "AGENTS.md",
     "Cargo.lock",
     "rust-toolchain.toml",
     "clippy.toml",
@@ -82,6 +83,8 @@ pub(super) fn snapshot(
     for name in ["LICENSE-MIT", "LICENSE-APACHE"] {
         optional(root, &output, name)?;
     }
+    let skill = Path::new(".agents/skills/ferrumcore-dev");
+    copy_markdown_tree(&root.join(skill), &output.join(skill))?;
     copy_file(root, &output, "deny.toml")?;
     let framework = output.join("framework");
     fs::create_dir(&framework)?;
@@ -243,6 +246,24 @@ fn copy_sources(input: &Path, output: &Path) -> io::Result<()> {
         if kind.is_dir() {
             copy_sources(&entry.path(), &output.join(entry.file_name()))?;
         } else if kind.is_file() && entry.path().extension().is_some_and(|e| e == "rs") {
+            copy_file(input, output, entry.file_name())?;
+        } else if kind.is_symlink() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+    Ok(())
+}
+
+fn copy_markdown_tree(input: &Path, output: &Path) -> io::Result<()> {
+    if !input.symlink_metadata()?.is_dir() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    for entry in fs::read_dir(input)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_markdown_tree(&entry.path(), &output.join(entry.file_name()))?;
+        } else if kind.is_file() && entry.path().extension().is_some_and(|e| e == "md") {
             copy_file(input, output, entry.file_name())?;
         } else if kind.is_symlink() {
             return Err(io::ErrorKind::InvalidData.into());

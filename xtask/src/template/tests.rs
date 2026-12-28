@@ -22,6 +22,7 @@ fn preview_contains_only_portable_inputs_and_refuses_to_replace_files() -> io::R
     assert!(output.join("modules/example/README.md").is_file());
     assert!(output.join("Cargo.lock").is_file());
     assert_portable_packages(&root, &output)?;
+    assert_skill_files(&root, "minimal", &output)?;
     assert_cookie_defaults(&output)?;
     assert!(!output.join("deploy").exists());
     assert!(!output.join("target").exists());
@@ -84,6 +85,7 @@ fn standard_contains_only_the_necessary_migration_and_offline_inputs() -> io::Re
         assert!(output.join(name).is_file(), "{name}");
     }
     assert_portable_packages(&root, &output)?;
+    assert_skill_files(&root, "standard", &output)?;
     assert_cookie_defaults(&output)?;
     assert_deployment_files(&root, &output)?;
     assert_auth_files(&root, &output)?;
@@ -143,6 +145,27 @@ fn assert_portable_packages(root: &Path, output: &Path) -> io::Result<()> {
                 "{relative:?} {name}"
             );
         }
+    }
+    Ok(())
+}
+
+fn assert_skill_files(root: &Path, template: &str, output: &Path) -> io::Result<()> {
+    assert_eq!(
+        fs::read(root.join("templates").join(template).join("AGENTS.md"))?,
+        fs::read(output.join("AGENTS.md"))?,
+        "{template} AGENTS.md"
+    );
+    for name in [
+        ".agents/skills/ferrumcore-dev/SKILL.md",
+        ".agents/skills/ferrumcore-dev/references/module-and-http.md",
+        ".agents/skills/ferrumcore-dev/references/database-and-migration.md",
+        ".agents/skills/ferrumcore-dev/references/security-and-pitfalls.md",
+    ] {
+        assert_eq!(
+            fs::read(root.join(name))?,
+            fs::read(output.join(name))?,
+            "{name}"
+        );
     }
     Ok(())
 }
