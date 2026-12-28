@@ -9,12 +9,24 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name }}-${{
+      github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main' && github.ref) ||
+      github.run_id }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request' ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main') }}
+
 jobs:
-  verify:
+  verify-parts:
     strategy:
       fail-fast: false
       matrix:
-        include:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
+        part: [quality, tests, templates]
+        include: &platforms
           - os: ubuntu-24.04
             deny: x86_64-unknown-linux-musl
             deny_sha: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
@@ -39,7 +51,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: 還原套件下載快取
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: crates
+        with:
+          path: ~/.cargo/registry/cache
+          key: crates-v1-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
       - name: 準備固定版稽核工具
+        if: matrix.part != 'tests'
         working-directory: ${{ runner.temp }}
         run: |
           mkdir audit-bin
@@ -55,13 +74,20 @@ jobs:
           fi
           echo "$RUNNER_TEMP/audit-bin" >> "$GITHUB_PATH"
       - name: 安裝功能矩陣工具
-        run: cargo install cargo-hack --version '=0.6.48' --locked
+        if: matrix.part != 'tests'
+        run: bash .github/scripts/ci-tool.sh cargo-hack
       - name: 驗證工作區
         run: |
           mkdir -p target
-          cargo xtask verify 2> >(tee target/verify.log >&2) | tee target/verify.jsonl
+          cargo xtask ci-${{ matrix.part }} 2> >(tee target/verify.log >&2) | tee target/verify.jsonl
+      - name: 僅由主分支保存套件下載快取
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.part == 'templates' && steps.crates.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cargo/registry/cache
+          key: ${{ steps.crates.outputs.cache-primary-key }}
       - name: 真實 TCP 連續請求與回應順序
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'tests' }}
         run: |
           mkdir -p target
           cargo xtask pipeline 2> >(tee target/pipeline.log >&2) | tee target/pipeline.jsonl
@@ -95,7 +121,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: verify-${{ matrix.os }}-${{ github.sha }}
+          name: verify-${{ matrix.os }}-${{ matrix.part }}-${{ github.sha }}
           path: |
             target/verify.jsonl
             target/verify.log
@@ -105,6 +131,20 @@ jobs:
             target/evidence.txt
             target/contracts/*.json
           if-no-files-found: error
+
+  verify:
+    needs: [verify-parts, redis]
+    if: ${{ !cancelled() }}
+    strategy:
+      matrix:
+        include: *platforms
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: 確認所有平台與分組均成功
+        shell: bash
+        run: |
+          test "${{ needs.verify-parts.result }}" = success
+          test "${{ needs.redis.result }}" = success
 
   rc:
     strategy:
@@ -138,6 +178,8 @@ jobs:
       - name: 保存未簽署的候選來源紀錄
         if: always()
         shell: bash
+        env:
+          RC_JOB_STATUS: ${{ job.status }}
         run: node .github/scripts/provenance.cjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
@@ -153,11 +195,13 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: 安裝覆蓋率工具
+        shell: bash
+        run: bash .github/scripts/ci-tool.sh cargo-llvm-cov
       - name: 量測工作區行覆蓋率
         shell: bash
         run: |
           rustup component add llvm-tools-preview
-          cargo install cargo-llvm-cov --version '=0.9.4' --locked
           mkdir -p target
           cargo xtask coverage 2> >(tee target/coverage.log >&2) | tee target/coverage.jsonl
           test -s target/coverage.lcov
@@ -169,29 +213,297 @@ jobs:
           path: target/coverage.*
           if-no-files-found: error
 
-  postgres:
+  auth-e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 驗證 Caddy、PostgreSQL TLS 與認證生命週期
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target
+          docker compose version
+          openssl version
+          node --check tests/postgres/examples/auth_e2e.cjs
+          node --check tests/postgres/examples/caddy/delivery.cjs
+          node --check tests/postgres/examples/caddy/client.cjs
+          node --test tests/postgres/examples/caddy/publication.test.cjs
+          node --test .github/scripts/auth-evidence.test.cjs
+          rc=0
+          cargo xtask auth-e2e 2> target/auth-e2e.raw > target/auth-e2e.status || rc=$?
+          node .github/scripts/auth-evidence.cjs e2e "$rc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: auth-e2e-${{ matrix.os }}-${{ github.sha }}
+          path: |
+            target/auth-e2e.json
+            target/auth-e2e.jsonl
+            target/auth-lifecycle.log
+          if-no-files-found: error
+
+  auth-linux:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 固定資源配額的 Linux 認證、熱重載及帳號鎖等待
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target
+          cargo xtask doctor
+          node .github/scripts/platform.cjs > target/auth-platform.json
+          rc=0
+          cargo xtask auth-linux 2> target/auth-linux.raw > target/auth-linux.status || rc=$?
+          node .github/scripts/auth-evidence.cjs linux "$rc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: auth-linux-${{ github.sha }}
+          path: |
+            target/auth-platform.json
+            target/auth-linux.json
+            target/auth-linux.jsonl
+            target/auth-linux.txt
+          if-no-files-found: error
+
+  auth-benchmark:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 量測一般與單核心配額下的認證、熱重載及帳號鎖等待
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target
+          cpu=$(awk '/Cpus_allowed_list/ {print $2}' /proc/self/status | cut -d, -f1 | cut -d- -f1)
+          failed=0
+          for mode in normal single; do
+            runner=()
+            if [[ "$mode" == single ]]; then
+              runner=(taskset -c "$cpu")
+            fi
+            rc=0
+            "${runner[@]}" cargo xtask auth-benchmark 2> "target/auth-$mode.raw" > "target/auth-$mode.status" || rc=$?
+            "${runner[@]}" node .github/scripts/auth-evidence.cjs "$mode" "$rc" || failed=1
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: auth-benchmark-${{ github.sha }}
+          path: |
+            target/auth-normal.json
+            target/auth-normal.jsonl
+            target/auth-normal.txt
+            target/auth-single.json
+            target/auth-single.jsonl
+            target/auth-single.txt
+          if-no-files-found: error
+
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 記錄平台及工具鏈
+        run: |
+          mkdir -p target
+          cargo xtask doctor
+          cargo xtask release-plan
+          node .github/scripts/platform.cjs > target/platform.json
+      - name: 獨立匯出並建置兩個模板
+        run: cargo xtask exports 2>&1 | tee target/exports.log
+      - name: 獨立 JWT 驗章、輪替及撤銷
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: |
+          cargo test --locked -p ferrumcore-jwt --all-features
+          cargo build --release --locked -p ferrumcore-jwt --features verify --example jwt_check
+          node .github/scripts/jwt-evidence.cjs 2>&1 | tee target/jwt-check.log
+          cargo build --locked --release -p ferrumcore-server --features jwt
+          node tests/postgres/examples/jwt_http.cjs --standalone 2>&1 | tee target/jwt-http.log
+      - name: 原生 HTTP/2 與資源限制
+        if: ${{ !cancelled() }}
+        run: cargo xtask http2 2>&1 | tee target/http2-native.log
+      - name: 連續 HTTP/1.1 回應對照
+        if: ${{ !cancelled() }}
+        run: node .github/scripts/pipeline-control.cjs 2>&1 | tee target/pipeline-control.log
+      - name: IPv4 與 IPv6 固定框架比對
+        if: ${{ !cancelled() }}
+        run: node .github/scripts/http2-loopback.cjs 2>&1 | tee target/loopback.log
+      - name: 驗證完整位元組與附加框架拒絕
+        if: ${{ !cancelled() }}
+        run: node --test tests/postgres/examples/caddy/publication.test.cjs .github/scripts/tcp-summary.test.cjs .github/scripts/linux.test.cjs .github/scripts/measurement.test.cjs .github/scripts/auth-evidence.test.cjs .github/scripts/redis-policy.test.cjs .github/scripts/provenance.test.cjs
+      - name: 比對阻塞與非阻塞接收
+        if: ${{ !cancelled() }}
+        run: |
+          rustfmt --edition 2024 --check .github/scripts/tcp-control.rs
+          clippy-driver --edition 2024 --emit=metadata -D warnings .github/scripts/tcp-control.rs -o target/tcp-control.rmeta
+          rustc --edition 2024 -D warnings -O .github/scripts/tcp-control.rs -o target/tcp-control${{ runner.os == 'Windows' && '.exe' || '' }}
+          target/tcp-control | tee target/tcp-control.csv
+      - name: 保留診斷分組及比對差異
+        if: ${{ !cancelled() }}
+        run: node .github/scripts/tcp-summary.cjs target/tcp-control.csv | tee target/tcp-summary.jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: portable-${{ matrix.os }}-${{ github.sha }}
+          path: |
+            target/platform.json
+            target/exports.log
+            target/jwt-*.log
+            target/http2-native.log
+            target/loopback.log
+            target/pipeline-control.log
+            target/tcp-control.csv
+            target/tcp-summary.jsonl
+          if-no-files-found: error
+
+  facade-powerset:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 逐一驗證統一入口全部 65,536 組正式依賴圖
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target
+          cargo xtask doctor
+          cargo fetch --locked
+          CARGO_NET_OFFLINE=true cargo xtask facade-powerset 2> >(tee target/facade.log >&2) | tee target/facade.jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: facade-${{ github.sha }}
+          path: |
+            target/facade.log
+            target/facade.jsonl
+          if-no-files-found: error
+
+  redis:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        task: [redis, jwt, caddy, http2-linux, stack]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Linux 隔離服務與故障驗證
+        env:
+          TASK: ${{ matrix.task }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target
+          cargo xtask doctor
+          node .github/scripts/platform.cjs > target/services-platform.json
+          cargo fetch --locked
+          cargo xtask "$TASK" 2> >(tee target/services.log >&2) | tee target/services.jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: service-${{ matrix.os }}-${{ matrix.task }}-${{ github.sha }}
+          path: |
+            target/services-platform.json
+            target/services.jsonl
+            target/services.log
+          if-no-files-found: error
+
+  linux-baseline:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: 驗證 PostgreSQL 18 遷移、交易與離線中繼資料
-        shell: bash
-        run: |
-          mkdir -p target
-          cargo xtask postgres 2> >(tee target/postgres.log >&2) | tee target/postgres.jsonl
+      - run: cargo fetch --locked
+      - run: node .github/scripts/http2-linux.cjs --benchmark
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: postgres-${{ github.sha }}
+          name: linux-baseline-${{ github.sha }}
           path: |
+            target/linux-release-*/host.json
+            target/linux-release-*/limits.txt
+            target/linux-release-*/image.txt
+            target/linux-release-*/control.csv
+            target/linux-release-*/summary.json
+            target/linux-release-*/run-*/environment.json
+            target/linux-release-*/run-*/echo.csv
+            target/linux-release-*/run-*/*/summary.json
+            target/linux-release-*/run-*/*/samples.csv
+            target/linux-release-*/run-*/*.failure
+          if-no-files-found: error
+
+  postgres:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        task: [postgres, postgres-linux]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 驗證 PostgreSQL 16 至 18 TLS、認證以及 18 的遷移、交易與離線中繼資料
+        shell: bash
+        env:
+          TASK: ${{ matrix.task }}
+        run: |
+          set -euo pipefail
+          mkdir -p target
+          cargo xtask doctor
+          node .github/scripts/platform.cjs > target/postgres-platform.json
+          cargo xtask "$TASK" 2> >(tee target/postgres.log >&2) | tee target/postgres.jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ${{ matrix.task }}-${{ matrix.os }}-${{ github.sha }}
+          path: |
+            target/postgres-platform.json
             target/postgres.jsonl
             target/postgres.log
           if-no-files-found: error
 
   benchmark:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -201,24 +513,33 @@ jobs:
         shell: bash
         run: |
           mkdir -p target
-          export FERRUM_BENCHMARK_TREE="$(git rev-parse 'HEAD^{tree}')"
+          FERRUM_BENCHMARK_TREE="$(git rev-parse 'HEAD^{tree}')"
+          export FERRUM_BENCHMARK_TREE
+          node .github/scripts/platform.cjs > target/platform.json
           cargo xtask benchmark 2> >(tee target/benchmark.log >&2) | tee target/benchmark.jsonl
+          node .github/scripts/http-evidence.cjs target/benchmarks/run-* --current > target/benchmark-summary.json
       - name: 單一程序持續負載與恢復
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
-          export FERRUM_BENCHMARK_TREE="$(git rev-parse 'HEAD^{tree}')"
+          FERRUM_BENCHMARK_TREE="$(git rev-parse 'HEAD^{tree}')"
+          export FERRUM_BENCHMARK_TREE
           cargo xtask soak 2> >(tee target/soak.log >&2) | tee target/soak.jsonl
+          node .github/scripts/http-evidence.cjs target/benchmarks/soak-* --current --soak > target/soak-summary.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: benchmark-${{ github.sha }}
+          name: benchmark-${{ matrix.os }}-${{ github.sha }}
           path: |
+            target/platform.json
             target/benchmark.jsonl
+            target/benchmark-summary.json
             target/benchmark.log
             target/soak.jsonl
             target/soak.log
+            target/soak-summary.json
             target/benchmarks/**/environment.json
+            target/benchmarks/**/echo.csv
             target/benchmarks/**/summary.json
             target/benchmarks/**/samples.csv
             target/benchmarks/**/*.failure

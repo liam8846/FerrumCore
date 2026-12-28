@@ -39,6 +39,20 @@ impl PathParams {
     pub fn len(&self) -> usize {
         self.0.len()
     }
+
+    /// 依名稱解析單一動態路徑參數為指定型別，缺鍵或格式錯誤皆回傳固定 `400` 而不外洩原始值。
+    ///
+    /// ```
+    /// use ferrum_http::PathParams;
+    /// let params = PathParams::default();
+    /// assert!(params.parse_as::<u64>("id").is_err());
+    /// ```
+    pub fn parse_as<T: FromStr>(&self, name: &str) -> Result<T, ApiError> {
+        let Some(raw) = self.get(name) else {
+            return Err(ApiError::bad_request());
+        };
+        raw.parse::<T>().map_err(|_| ApiError::bad_request())
+    }
 }
 
 /// 已解碼且受容量與字元限制的查詢參數唯讀映射。
@@ -336,6 +350,8 @@ impl Reply<()> {
 /// 傳遞至端點處理器的唯讀請求上下文，包含關聯識別碼、可信來源、路徑與查詢參數、驗證主體及模組設定。
 #[derive(Clone, Debug)]
 pub struct RequestContext {
+    mutation: Mutation,
+    lifetime: crate::AuthenticationContext,
     cookies: RequestCookies,
     ids: Identifiers,
     client: ClientInfo,
@@ -343,9 +359,46 @@ pub struct RequestContext {
     query: QueryParams,
     principal: Option<Principal>,
     module_config: Option<Arc<ModuleConfig>>,
+    typed_config: Option<crate::routes::TypedConfig>,
+}
+
+pub(crate) type Mutation = Arc<MutationState>;
+
+#[derive(Debug, Default)]
+pub(crate) struct MutationState {
+    pub(crate) handler: std::sync::OnceLock<ferrum_error::ErrorCode>,
+    pub(crate) authentication: std::sync::Mutex<Option<ferrum_error::ErrorCode>>,
+}
+
+impl MutationState {
+    pub(crate) fn pending(&self) -> Option<ferrum_error::ErrorCode> {
+        self.handler.get().copied().or_else(|| {
+            *self
+                .authentication
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        })
+    }
 }
 
 impl RequestContext {
+    /// 在可能提交寫入前登記結果未明的錯誤碼。僅首次登記有效，
+    /// 外層逾時或取消時使用此碼，呼叫端須先查證再決定是否重試。
+    ///
+    /// ```
+    /// # fn handler(ctx: &ferrum_http::RequestContext) {
+    /// ctx.mark_mutation(ferrum_error::error_code!("order.result_unknown"));
+    /// # }
+    /// ```
+    pub fn mark_mutation(&self, code: ferrum_error::ErrorCode) {
+        let _ = self.mutation.handler.set(code);
+    }
+
+    /// 取得與驗證器共用的截止時間及取消通知。
+    pub fn lifetime(&self) -> &crate::AuthenticationContext {
+        &self.lifetime
+    }
+
     /// 取得端點明確宣告可讀的受管理 Cookie 值。
     pub fn cookie(&self, name: &CookieName) -> Option<&CookieValue> {
         self.cookies.get(name.as_str())
@@ -379,6 +432,17 @@ impl RequestContext {
     /// 依名稱取得動態路徑參數字串。
     pub fn param(&self, name: &str) -> Option<&str> {
         self.params.get(name)
+    }
+
+    /// 依名稱解析單一動態路徑參數為指定型別，缺鍵或格式錯誤皆回傳固定 `400` 而不外洩原始值。
+    ///
+    /// ```
+    /// # fn handler(ctx: &ferrum_http::RequestContext) -> Result<u64, ferrum_http::ApiError> {
+    /// ctx.param_parse("id")
+    /// # }
+    /// ```
+    pub fn param_parse<T: FromStr>(&self, name: &str) -> Result<T, ApiError> {
+        self.params.parse_as(name)
     }
 
     /// 取得已解析與驗證之查詢參數映射。
@@ -418,23 +482,35 @@ impl RequestContext {
             )
         })
     }
+    /// 取得當前設定世代預先載入並快取的模組強型別設定。
+    ///
+    /// 若模組未註冊載入器或請求型別不符，回傳 `None`；設定內容不會在請求期間重複反序列化。
+    pub fn typed_config<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.typed_config
+            .as_deref()
+            .and_then(|value| value.downcast_ref::<T>())
+    }
 }
 
 #[derive(Clone)]
 pub(crate) struct RequestMeta {
+    pub(crate) mutation: Mutation,
+    pub(crate) lifetime: crate::AuthenticationContext,
     pub(crate) cookies: RequestCookies,
     pub(crate) ids: Identifiers,
     pub(crate) client: ClientInfo,
     pub(crate) query: QueryParams,
     pub(crate) principal: Option<Principal>,
     pub(crate) module_config: Option<Arc<ModuleConfig>>,
+    pub(crate) typed_config: Option<crate::routes::TypedConfig>,
     pub(crate) response_limit: usize,
-    pub(crate) default_status: SuccessStatus,
 }
 
 impl RequestMeta {
     pub(crate) fn into_context(self, params: PathParams) -> RequestContext {
         RequestContext {
+            mutation: self.mutation,
+            lifetime: self.lifetime,
             cookies: self.cookies,
             ids: self.ids,
             client: self.client,
@@ -442,6 +518,7 @@ impl RequestMeta {
             query: self.query,
             principal: self.principal,
             module_config: self.module_config,
+            typed_config: self.typed_config,
         }
     }
 }

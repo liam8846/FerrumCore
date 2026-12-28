@@ -15,6 +15,7 @@ const VALIDATION: &str = "ferrumcore-validation";
 const HEALTH: &str = "ferrumcore-health";
 const OBSERVABILITY: &str = "ferrumcore-observability";
 const HTTP: &str = "ferrumcore-http";
+const AUTH: &str = "ferrumcore-module-auth";
 const EXAMPLE: &str = "ferrumcore-module-example";
 const DB: &str = "ferrumcore-db";
 const POSTGRES: &str = "ferrumcore-db-postgres";
@@ -80,9 +81,12 @@ pub(super) fn check(root: &Path) -> io::Result<bool> {
         (VALIDATION, &[ERROR, "garde", "thiserror"][..]),
         (CONFIG, CONFIG_DEPS),
         (HEALTH, &[ERROR, KERNEL, "thiserror"][..]),
+        (AUTH, &[ERROR, KERNEL, "secrecy", "thiserror"][..]),
         (EXAMPLE, &[ERROR, KERNEL, VALIDATION][..]),
         (OBSERVABILITY, OBSERVABILITY_DEPS),
         (HTTP, HTTP_DEPS),
+        ("ferrumcore-jwt", &[ERROR, "thiserror"][..]),
+        ("ferrumcore-redis", &[ERROR, "thiserror"][..]),
         (DB, &[ERROR, "thiserror"][..]),
         (MIGRATION, &[ERROR, KERNEL, "thiserror", "sha2"][..]),
         (
@@ -91,6 +95,7 @@ pub(super) fn check(root: &Path) -> io::Result<bool> {
                 DB,
                 ERROR,
                 MIGRATION,
+                RUNTIME,
                 "secrecy",
                 "sqlx",
                 "thiserror",
@@ -220,6 +225,7 @@ fn permitted(package: &str, dep: &str, expected: &[&str]) -> bool {
                     && !matches!(dep, "sqlx" | "metrics")
                     && (package == OPENAPI || !matches!(dep, "utoipa" | "utoipa-axum")))
         }
+        AUTH => dep == "zeroize",
         RUNTIME => dep == "pin-project-lite",
         _ => false,
     }

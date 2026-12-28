@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrum_auth.operations WHERE id IN\n                (SELECT id FROM ferrum_auth.operations WHERE expires <= statement_timestamp()\n                 ORDER BY expires,id LIMIT 128)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "296226027d275a139f6ac22411d90f26a24bc48e73c501221fe24ed75b3f0fb0"
+}

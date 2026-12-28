@@ -14,7 +14,17 @@ name = "ferrum_http"
 [lints]
 workspace = true
 
+[features]
+default = []
+http2 = ["hyper/http2", "dep:h2"]
+jwt = ["dep:ferrumcore-jwt"]
+redis = ["dep:ferrumcore-redis"]
+test-support = []
+
 [dependencies]
+h2 = { workspace=true,optional=true }
+ferrumcore-jwt = { workspace = true, optional = true, features = ["verify"] }
+ferrumcore-redis = { workspace = true, optional = true, features = ["driver"] }
 axum.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
@@ -24,13 +34,13 @@ ferrumcore-error.workspace = true
 ferrumcore-health.workspace = true
 ferrumcore-kernel.workspace = true
 ferrumcore-observability.workspace = true
-ferrumcore-runtime.workspace = true
+ferrumcore-runtime = { workspace = true, features = ["controlled-files"] }
 ferrumcore-validation.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "net", "signal", "fs", "io-util"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros", "net", "signal", "fs", "io-util"] }
 tower.workspace = true
 tower-http.workspace = true
 

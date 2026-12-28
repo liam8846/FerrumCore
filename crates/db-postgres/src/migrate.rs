@@ -18,7 +18,31 @@ impl Database {
     /// # Ok(())}
     /// ```
     pub async fn compatible(&self, plan: &Plan) -> Result<(), PostgresError> {
-        let deadline = self.deadline();
+        self.compatible_until(plan, self.deadline().into_std())
+            .await
+    }
+
+    /// 以同一父截止時間限制借用、連線身分複驗及歷史比對。逾期拒絕就緒。
+    ///
+    /// ```
+    /// # #[tokio::main(flavor="current_thread")]
+    /// # async fn main() -> Result<(), ferrum_db_postgres::PostgresError> {
+    /// use ferrum_db_postgres::{Database, PostgresError, Role};
+    /// use ferrum_migration::Plan;
+    /// async fn ready(plan: &Plan, end: std::time::Instant) -> Result<(), PostgresError> {
+    ///     let service = Database::connect_from_env_until(Role::Service, end).await?;
+    ///     service.compatible_until(plan, end).await
+    /// }
+    /// let plan = Plan::new([])?;
+    /// assert_eq!(ready(&plan, std::time::Instant::now()).await, Err(ferrum_db::Failure::Timeout.into()));
+    /// # Ok(()) }
+    /// ```
+    pub async fn compatible_until(
+        &self,
+        plan: &Plan,
+        parent: std::time::Instant,
+    ) -> Result<(), PostgresError> {
+        let deadline = self.deadline().min(parent.into());
         let mut lease = self.checkout_verified(deadline).await?;
         let rows = timeout_at(deadline, history(&mut lease.connection))
             .await
@@ -26,6 +50,9 @@ impl Database {
         lease.recycle();
         if !plan.pending(&rows)?.is_empty() {
             return Err(MigrationError::Missing.into());
+        }
+        if Instant::now() >= deadline {
+            return Err(Failure::Timeout.into());
         }
         Ok(())
     }

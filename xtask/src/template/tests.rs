@@ -21,7 +21,10 @@ fn preview_contains_only_portable_inputs_and_refuses_to_replace_files() -> io::R
     assert!(output.join("config/default.toml").is_file());
     assert!(output.join("modules/example/README.md").is_file());
     assert!(output.join("Cargo.lock").is_file());
+    assert_portable_packages(&root, &output)?;
+    assert_skill_files(&root, "minimal", &output)?;
     assert_cookie_defaults(&output)?;
+    assert!(!output.join("deploy").exists());
     assert!(!output.join("target").exists());
     assert!(!output.join("config/local.toml").exists());
     let duplicate = export(&root, "minimal", &output).expect_err("不可覆寫");
@@ -68,14 +71,24 @@ fn standard_contains_only_the_necessary_migration_and_offline_inputs() -> io::Re
         "config/caddy.toml.example",
         "framework/crates/db-postgres/sql/history.sql",
         "framework/crates/db-postgres/sql/session.sql",
+        "framework/modules/auth/src/postgres.rs",
+        "framework/modules/auth/migrations/013_operation_access.sql",
+        "framework/modules/auth/migrations/014_retired_tokens.sql",
+        "framework/modules/auth/migrations/015_retired_access.sql",
+        "framework/modules/auth/Cargo.toml",
         "framework/crates/openapi/src/lib.rs",
         "framework/crates/metrics/src/lib.rs",
+        "framework/crates/jwt/examples/public.json",
         "framework/crates/migration/src/lib.rs",
         ".cargo/config.toml",
     ] {
         assert!(output.join(name).is_file(), "{name}");
     }
+    assert_portable_packages(&root, &output)?;
+    assert_skill_files(&root, "standard", &output)?;
     assert_cookie_defaults(&output)?;
+    assert_deployment_files(&root, &output)?;
+    assert_auth_files(&root, &output)?;
     let cache = "crates/db-postgres/.sqlx";
     assert_eq!(
         fs::read_dir(output.join("framework").join(cache))?.count(),
@@ -119,6 +132,44 @@ fn existing_destinations_and_source_directories_are_protected() -> io::Result<()
     Ok(())
 }
 
+fn assert_portable_packages(root: &Path, output: &Path) -> io::Result<()> {
+    for directory in fs::read_dir(output.join("framework/crates"))? {
+        let path = directory?.path();
+        let relative = path
+            .strip_prefix(output.join("framework"))
+            .map_err(io::Error::other)?;
+        for name in ["Cargo.toml", "README.md", "LICENSE-MIT", "LICENSE-APACHE"] {
+            assert_eq!(
+                fs::read(root.join(relative).join(name))?,
+                fs::read(path.join(name))?,
+                "{relative:?} {name}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn assert_skill_files(root: &Path, template: &str, output: &Path) -> io::Result<()> {
+    assert_eq!(
+        fs::read(root.join("templates").join(template).join("AGENTS.md"))?,
+        fs::read(output.join("AGENTS.md"))?,
+        "{template} AGENTS.md"
+    );
+    for name in [
+        ".agents/skills/ferrumcore-dev/SKILL.md",
+        ".agents/skills/ferrumcore-dev/references/module-and-http.md",
+        ".agents/skills/ferrumcore-dev/references/database-and-migration.md",
+        ".agents/skills/ferrumcore-dev/references/security-and-pitfalls.md",
+    ] {
+        assert_eq!(
+            fs::read(root.join(name))?,
+            fs::read(output.join(name))?,
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
 fn assert_cookie_defaults(output: &Path) -> io::Result<()> {
     let defaults = fs::read_to_string(output.join("config/default.toml"))?;
     for value in [
@@ -128,7 +179,56 @@ fn assert_cookie_defaults(output: &Path) -> io::Result<()> {
     ] {
         assert!(defaults.lines().any(|line| line == value), "{value}");
     }
+    assert!(defaults.contains("[modules.auth]\nenabled = false"));
+    assert!(defaults.contains("per_ip_capacity = 16384"));
+    assert!(defaults.contains("preflight_burst = 128"));
+    assert!(output.join("framework/crates/config/README.md").is_file());
+    assert!(
+        output
+            .join("framework/crates/http/src/admission/limit.rs")
+            .is_file()
+    );
     assert!(output.join("framework/crates/http/README.md").is_file());
     assert!(output.join("framework/crates/http/src/cookie.rs").is_file());
+    Ok(())
+}
+
+fn assert_deployment_files(root: &Path, output: &Path) -> io::Result<()> {
+    for name in [
+        "deploy/redis-quota.cjs",
+        "deploy/Caddyfile",
+        "deploy/Caddy.Dockerfile",
+        "deploy/test-caddy.sh",
+        "deploy/compose.restart.yaml",
+        "deploy/test-restart.sh",
+        "config/caddy.toml.example",
+    ] {
+        assert_eq!(
+            fs::read(root.join(name))?,
+            fs::read(output.join(name))?,
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
+fn assert_auth_files(root: &Path, output: &Path) -> io::Result<()> {
+    let manifest = fs::read_to_string(output.join("Cargo.toml"))?;
+    assert!(manifest.contains("framework/modules/auth"));
+    assert!(
+        output
+            .join("framework/modules/auth/src/http/endpoints.rs")
+            .is_file()
+    );
+    for directory in ["modules/auth/.sqlx", "modules/auth/migrations"] {
+        for entry in fs::read_dir(root.join(directory))? {
+            let entry = entry?;
+            let copy = output
+                .join("framework")
+                .join(directory)
+                .join(entry.file_name());
+            assert_eq!(fs::read(entry.path())?, fs::read(copy)?);
+        }
+    }
     Ok(())
 }

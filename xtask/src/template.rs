@@ -13,11 +13,14 @@ const FRAMEWORK: &[&str] = &[
     "runtime",
     "observability",
     "health",
+    "redis",
+    "jwt",
     "http",
 ];
 const STANDARD: &[&str] = &["db", "db-postgres", "migration", "metrics", "openapi"];
 
 const FILES: &[&str] = &[
+    "AGENTS.md",
     "Cargo.lock",
     "rust-toolchain.toml",
     "clippy.toml",
@@ -28,6 +31,19 @@ const FILES: &[&str] = &[
 ];
 
 pub(super) fn export(root: &Path, template: &str, destination: &Path) -> io::Result<()> {
+    let output = snapshot(root, template, destination)?;
+    writeln!(
+        io::stdout(),
+        "已匯出 {template} 獨立專案至 {}（內含本機框架快照）。",
+        output.display()
+    )
+}
+
+pub(super) fn snapshot(
+    root: &Path,
+    template: &str,
+    destination: &Path,
+) -> io::Result<std::path::PathBuf> {
     if !matches!(template, "minimal" | "standard") || destination.file_name().is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -40,9 +56,21 @@ pub(super) fn export(root: &Path, template: &str, destination: &Path) -> io::Res
     if template == "standard" {
         components.extend_from_slice(STANDARD);
     }
-    let workspace = framework_manifest(&fs::read_to_string(root.join("Cargo.toml"))?, &components)?;
+    let mut workspace =
+        framework_manifest(&fs::read_to_string(root.join("Cargo.toml"))?, &components)?;
+    if template == "standard" {
+        workspace = workspace.replace(
+            r#"members = ["crates/*"]"#,
+            r#"members = ["crates/*", "modules/auth"]"#,
+        );
+    }
     let output = new_directory(root, destination)?;
-    let relocated = manifest.replace(r#"path = "../../crates/"#, r#"path = "framework/crates/"#);
+    let relocated = manifest
+        .replace(r#"path = "../../crates/"#, r#"path = "framework/crates/"#)
+        .replace(
+            r#"path = "../../modules/auth""#,
+            r#"path = "framework/modules/auth""#,
+        );
     fs::write(output.join("Cargo.toml"), relocated)?;
     for name in FILES {
         copy_file(&input, &output, name)?;
@@ -55,15 +83,23 @@ pub(super) fn export(root: &Path, template: &str, destination: &Path) -> io::Res
     for name in ["LICENSE-MIT", "LICENSE-APACHE"] {
         optional(root, &output, name)?;
     }
+    let skill = Path::new(".agents/skills/ferrumcore-dev");
+    copy_markdown_tree(&root.join(skill), &output.join(skill))?;
     copy_file(root, &output, "deny.toml")?;
     let framework = output.join("framework");
     fs::create_dir(&framework)?;
     fs::write(framework.join("Cargo.toml"), workspace)?;
     for name in components {
         let path = Path::new("crates").join(name);
-        copy_file(root, &framework, path.join("Cargo.toml"))?;
-        if name == "http" {
-            copy_file(root, &framework, path.join("README.md"))?;
+        for file in ["Cargo.toml", "README.md", "LICENSE-MIT", "LICENSE-APACHE"] {
+            copy_file(root, &framework, path.join(file))?;
+        }
+        if name == "jwt" {
+            copy_file(root, &framework, path.join("examples/jwt_check.rs"))?;
+            copy_file(root, &framework, path.join("examples/public.json"))?;
+        }
+        if name == "redis" {
+            copy_file(root, &framework, path.join("examples/redis_check.rs"))?;
         }
         copy_sources(
             &root.join(&path).join("src"),
@@ -73,11 +109,7 @@ pub(super) fn export(root: &Path, template: &str, destination: &Path) -> io::Res
     if template == "standard" {
         standard(root, &input, &output, &framework)?;
     }
-    writeln!(
-        io::stdout(),
-        "已匯出 {template} 獨立專案至 {}（內含本機框架快照）。",
-        output.display()
-    )
+    Ok(output)
 }
 
 fn new_directory(root: &Path, destination: &Path) -> io::Result<std::path::PathBuf> {
@@ -102,10 +134,15 @@ fn new_directory(root: &Path, destination: &Path) -> io::Result<std::path::PathB
 }
 
 fn standard(root: &Path, input: &Path, output: &Path, framework: &Path) -> io::Result<()> {
+    copy_file(root, output, "deploy/redis-quota.cjs")?;
     for name in [
         ".cargo/config.toml",
         "apps/migrator/Cargo.toml",
         "deploy/Caddyfile",
+        "deploy/Caddy.Dockerfile",
+        "deploy/test-caddy.sh",
+        "deploy/compose.restart.yaml",
+        "deploy/test-restart.sh",
         "config/caddy.toml.example",
     ] {
         copy_file(input, output, name)?;
@@ -121,7 +158,21 @@ fn standard(root: &Path, input: &Path, output: &Path, framework: &Path) -> io::R
     ] {
         copy_file(root, framework, name)?;
     }
-    let cache = Path::new("crates/db-postgres/.sqlx");
+    copy_file(root, framework, "modules/auth/Cargo.toml")?;
+    optional(root, framework, "modules/auth/README.md")?;
+    copy_sources(
+        &root.join("modules/auth/src"),
+        &framework.join("modules/auth/src"),
+    )?;
+    copy_sql_files(
+        &root.join("modules/auth/migrations"),
+        &framework.join("modules/auth/migrations"),
+    )?;
+    copy_cache(root, framework, Path::new("modules/auth/.sqlx"))?;
+    copy_cache(root, framework, Path::new("crates/db-postgres/.sqlx"))
+}
+
+fn copy_cache(root: &Path, framework: &Path, cache: &Path) -> io::Result<()> {
     let source = root.join(cache);
     if !source.symlink_metadata()?.is_dir() {
         return Err(io::ErrorKind::InvalidData.into());
@@ -195,6 +246,24 @@ fn copy_sources(input: &Path, output: &Path) -> io::Result<()> {
         if kind.is_dir() {
             copy_sources(&entry.path(), &output.join(entry.file_name()))?;
         } else if kind.is_file() && entry.path().extension().is_some_and(|e| e == "rs") {
+            copy_file(input, output, entry.file_name())?;
+        } else if kind.is_symlink() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+    Ok(())
+}
+
+fn copy_markdown_tree(input: &Path, output: &Path) -> io::Result<()> {
+    if !input.symlink_metadata()?.is_dir() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    for entry in fs::read_dir(input)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_markdown_tree(&entry.path(), &output.join(entry.file_name()))?;
+        } else if kind.is_file() && entry.path().extension().is_some_and(|e| e == "md") {
             copy_file(input, output, entry.file_name())?;
         } else if kind.is_symlink() {
             return Err(io::ErrorKind::InvalidData.into());

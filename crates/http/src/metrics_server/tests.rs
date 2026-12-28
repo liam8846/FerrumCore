@@ -5,7 +5,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 use super::{bind, serve};
 use crate::{Application, ServerError};
@@ -68,9 +68,9 @@ async fn metrics_endpoint_serves_prometheus_text_and_rejects_other_routes()
 -> Result<(), ServerError> {
     let listener = bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
     let address = listener.local_addr()?;
-    let (signal, stop) = watch::channel(());
+    let (signal, stop) = watch::channel(None);
     let render = Arc::new(|| "ferrum_http_requests_total 3\n".to_owned());
-    let task = tokio::spawn(serve(listener, render, stop, Duration::from_secs(1)));
+    let task = tokio::spawn(serve(listener, render, stop));
 
     let ok_res = send_raw(address, "GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
     assert!(ok_res.is_ok(), "ok failed: {ok_res:?}");
@@ -101,10 +101,20 @@ async fn metrics_endpoint_serves_prometheus_text_and_rejects_other_routes()
         "{wrong_method}"
     );
 
+    signal.send_replace(Some(Instant::now() + Duration::from_secs(1)));
     drop(signal);
     timeout(Duration::from_secs(2), task)
         .await
         .map_err(|_| ServerError::Shutdown)?
         .map_err(|_| ServerError::State)??;
     Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn parent_deadline_prevents_reporting_late_probe_tasks_as_drained() {
+    let mut tasks = tokio::task::JoinSet::new();
+    assert!(matches!(
+        super::drain(&mut tasks, Instant::now()).await,
+        Err(ServerError::Shutdown)
+    ));
 }

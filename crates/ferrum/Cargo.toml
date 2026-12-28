@@ -16,6 +16,10 @@ workspace = true
 
 [features]
 default = []
+http2 = ["http", "ferrumcore-http/http2"]
+jwt = ["dep:ferrumcore-jwt","ferrumcore-http?/jwt"]
+redis = ["dep:ferrumcore-redis", "ferrumcore-http?/redis"]
+auth = ["http"]
 config = ["dep:ferrumcore-config"]
 runtime = ["dep:ferrumcore-runtime"]
 validation = ["dep:ferrumcore-validation"]
@@ -30,6 +34,8 @@ prometheus = ["metrics", "ferrumcore-metrics/prometheus"]
 openapi = ["http", "dep:ferrumcore-openapi"]
 
 [dependencies]
+ferrumcore-jwt = {workspace=true,optional=true,features=["verify"]}
+ferrumcore-redis = { workspace = true, optional = true, features = ["driver"] }
 ferrumcore-error.workspace = true
 ferrumcore-kernel.workspace = true
 ferrumcore-config = { workspace = true, optional = true }

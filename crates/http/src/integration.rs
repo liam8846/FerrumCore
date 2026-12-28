@@ -1,11 +1,12 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use ferrum_health::Check;
 use tokio::sync::Mutex;
-use tokio::time::timeout;
+use tokio::time::{Instant as Clock, timeout_at};
 
 use crate::routes::HealthState;
 use crate::{Application, Endpoint, ServerError};
@@ -25,6 +26,56 @@ pub enum RequestEvent {
         /// 自接收到產生回應或取消的時間。
         elapsed: Duration,
     },
+}
+
+/// 單一服務的限流計數器，不含來源位址或請求識別碼。
+#[derive(Default)]
+pub struct RateLimitStats {
+    #[cfg(feature = "redis")]
+    pub(crate) redis: std::sync::OnceLock<crate::redis_support::Distributed>,
+    pub(crate) sources: AtomicUsize,
+    pub(crate) per_ip: AtomicUsize,
+    pub(crate) global: AtomicUsize,
+    pub(crate) preflight: AtomicUsize,
+    pub(crate) capacity: AtomicUsize,
+    pub(crate) proxy_fallback: AtomicUsize,
+}
+
+impl RateLimitStats {
+    /// Redis 身分核對成功與命令未明次數。未啟用時不提供，連線釋放後仍保留最終計數。
+    ///
+    /// ```
+    /// assert!(ferrum_http::RateLimitStats::default().redis_counts().is_none());
+    /// ```
+    #[cfg(feature = "redis")]
+    pub fn redis_counts(&self) -> Option<(u64, u64)> {
+        Some(self.redis.get()?.stats.counts())
+    }
+
+    /// 目前保留的來源桶數，含等待回收的閒置桶。
+    pub fn sources(&self) -> usize {
+        self.sources.load(Ordering::Relaxed)
+    }
+    /// 來源超額拒絕總次數。
+    pub fn per_ip(&self) -> usize {
+        self.per_ip.load(Ordering::Relaxed)
+    }
+    /// 一般共用桶超額拒絕總次數。
+    pub fn global(&self) -> usize {
+        self.global.load(Ordering::Relaxed)
+    }
+    /// 預檢共用桶超額拒絕總次數。
+    pub fn preflight(&self) -> usize {
+        self.preflight.load(Ordering::Relaxed)
+    }
+    /// 來源分片滿載而拒絕的總次數。
+    pub fn capacity(&self) -> usize {
+        self.capacity.load(Ordering::Relaxed)
+    }
+    /// 可信代理無有效轉送來源而使用對端的總次數。
+    pub fn proxy_fallback(&self) -> usize {
+        self.proxy_fallback.load(Ordering::Relaxed)
+    }
 }
 
 pub(crate) type Observer = Arc<dyn Fn(RequestEvent) + Send + Sync>;
@@ -69,23 +120,38 @@ impl Drop for Timing<'_> {
 pub(crate) struct Monitor {
     pub(crate) check: Check,
     state: HealthState,
-    observe: Box<dyn Fn() -> Observation + Send + Sync>,
+    observe: Box<dyn Fn(Instant) -> Observation + Send + Sync>,
     serial: Mutex<()>,
 }
 
 impl Monitor {
     pub(crate) async fn check(&self) -> Result<(), ServerError> {
-        let _guard = self.serial.lock().await;
-        let start = Instant::now();
-        let passed = timeout(self.check.timeout, (self.observe)())
+        self.observe_until(None).await
+    }
+
+    pub(crate) async fn check_until(&self, parent: Clock) -> Result<(), ServerError> {
+        self.observe_until(Some(parent)).await
+    }
+
+    async fn observe_until(&self, parent: Option<Clock>) -> Result<(), ServerError> {
+        let start = Clock::now();
+        let local = start + self.check.timeout;
+        let end = parent.map_or(local, |until| until.min(local));
+        let _guard = timeout_at(end, self.serial.lock())
             .await
-            .unwrap_or(false);
+            .map_err(|_| ServerError::Dependency)?;
+        if Clock::now() >= end {
+            return Err(ServerError::Dependency);
+        }
+        let observed = timeout_at(end, (self.observe)(end.into_std())).await;
+        let elapsed = start.elapsed();
+        if end < local && Clock::now() >= end {
+            return Err(ServerError::Dependency);
+        }
+        let passed = observed.unwrap_or(false) && Clock::now() < end;
         let now = Instant::now();
-        let elapsed = now.duration_since(start);
         self.state
-            .write()
-            .map_err(|_| ServerError::State)?
-            .record(&self.check.id, now, elapsed, passed)
+            .with_write(|health| health.record(&self.check.id, now, elapsed, passed))?
             .map_err(|_| ServerError::State)?;
         if !passed || elapsed > self.check.timeout {
             return Err(ServerError::Dependency);
@@ -113,6 +179,16 @@ impl Monitor {
 }
 
 impl Application {
+    /// 取得跨設定世代沿用的限流統計。可在啟動前保留此控制代碼供監控讀取。
+    ///
+    /// ```
+    /// let stats = ferrum_http::Application::default().rate_limit_stats();
+    /// assert_eq!(stats.sources(), 0);
+    /// ```
+    pub fn rate_limit_stats(&self) -> Arc<RateLimitStats> {
+        Arc::clone(&self.rate_stats)
+    }
+
     /// 登錄本機模板的必要外部能力（最多 16 個不同 `Check.id`）。啟動與重載前預檢，之後定期更新快照。
     /// 禁止重複登錄相同檢查識別碼。觀測期間不在請求路徑執行外部操作。
     ///
@@ -124,9 +200,29 @@ impl Application {
     /// let app=ferrum_http::Application::default().require(check,||async{true})?;
     /// # Ok(())}
     /// ```
-    pub fn require<F, Fut>(mut self, check: Check, observe: F) -> Result<Self, ServerError>
+    pub fn require<F, Fut>(self, check: Check, observe: F) -> Result<Self, ServerError>
     where
         F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = bool> + Send + 'static,
+    {
+        self.require_until(check, move |_| observe())
+    }
+
+    /// 登錄必要能力並傳遞包含等候鎖在內的最早絕對期限。重複、逾量或期限無效時拒絕。
+    ///
+    /// ```
+    /// # fn main()->Result<(),ferrum_http::ServerError>{
+    /// use std::time::{Duration, Instant};
+    /// let check = ferrum_health::Check { id:"db.ready".parse()?, owner:"db".parse()?,
+    ///     required:true, timeout:Duration::from_secs(1), ttl:Duration::from_secs(6) };
+    /// let app = ferrum_http::Application::default()
+    ///     .require_until(check, |end| async move { Instant::now() < end })?;
+    /// assert_eq!(app.module_count(), 0);
+    /// # Ok(()) }
+    /// ```
+    pub fn require_until<F, Fut>(mut self, check: Check, observe: F) -> Result<Self, ServerError>
+    where
+        F: Fn(Instant) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = bool> + Send + 'static,
     {
         if self.monitors.len() >= 16
@@ -140,14 +236,12 @@ impl Application {
             return Err(ServerError::Dependency);
         }
         self.health
-            .write()
-            .map_err(|_| ServerError::State)?
-            .register(check.clone())
+            .with_write(|health| health.register(check.clone()))?
             .map_err(|_| ServerError::Dependency)?;
         self.monitors.push(Arc::new(Monitor {
             check,
             state: Arc::clone(&self.health),
-            observe: Box::new(move || Box::pin(observe())),
+            observe: Box::new(move |end| Box::pin(observe(end))),
             serial: Mutex::new(()),
         }));
         Ok(self)
@@ -163,7 +257,10 @@ impl Application {
         observer: impl Fn(RequestEvent) + Send + Sync + 'static,
     ) -> Result<Self, ServerError> {
         if self.observer.is_some() {
-            return Err(ServerError::InvalidRoute);
+            return Err(ServerError::invalid_route(
+                crate::RouteDiagnostic::new(crate::RouteIssue::DuplicateComponent)
+                    .with_field("observer"),
+            ));
         }
         self.observer = Some(Arc::new(observer));
         Ok(self)
@@ -172,7 +269,9 @@ impl Application {
     /// 為啟用的公開路由建立契約，候選文件錯誤時拒絕整次變更。
     ///
     /// ```
-    /// let app=ferrum_http::Application::default().contract(|_|Err(ferrum_http::ServerError::InvalidRoute));
+    /// use ferrum_http::{RouteDiagnostic, RouteIssue, ServerError};
+    /// let app = ferrum_http::Application::default()
+    ///     .contract(|_| Err(ServerError::invalid_route(RouteDiagnostic::new(RouteIssue::InvalidContract))));
     /// assert!(app.is_ok());
     /// ```
     pub fn contract(
@@ -180,7 +279,10 @@ impl Application {
         render: impl Fn(&[&Endpoint]) -> Result<String, ServerError> + Send + Sync + 'static,
     ) -> Result<Self, ServerError> {
         if self.contract.is_some() {
-            return Err(ServerError::InvalidRoute);
+            return Err(ServerError::invalid_route(
+                crate::RouteDiagnostic::new(crate::RouteIssue::DuplicateComponent)
+                    .with_field("contract"),
+            ));
         }
         self.contract = Some(Arc::new(render));
         Ok(self)
@@ -210,6 +312,88 @@ impl Application {
             bind,
             render: Arc::new(render),
         });
+        Ok(self)
+    }
+}
+
+pub(crate) const MAX_CONFIGURERS: usize = 16;
+pub(crate) const MAX_MAINTENANCE: usize = 16;
+
+pub(crate) type Configure = Box<
+    dyn FnOnce(Application, &ferrum_config::Settings, bool) -> Result<Application, ServerError>
+        + Send
+        + Sync,
+>;
+pub(crate) type Maintenance = Box<
+    dyn FnOnce(
+            tokio::sync::watch::Receiver<()>,
+        ) -> Pin<Box<dyn Future<Output = Result<(), ServerError>> + Send>>
+        + Send
+        + Sync,
+>;
+
+impl Application {
+    /// 以啟動時的同一份設定依註冊順序組裝需要重啟的模組（最多 16 個）。
+    /// 第三參數表示僅輸出契約。超過上限或於回呼內巢狀登錄組態器會拒絕啟動。
+    ///
+    /// ```
+    /// # fn main() -> Result<(), ferrum_http::ServerError> {
+    /// let app = ferrum_http::Application::default()
+    ///     .configure(|app, _, _| Ok(app))?
+    ///     .configure(|app, _, _| Ok(app))?;
+    /// assert_eq!(app.module_count(), 0);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn configure(
+        mut self,
+        configure: impl FnOnce(Self, &ferrum_config::Settings, bool) -> Result<Self, ServerError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Result<Self, ServerError> {
+        if self.configurers.len() >= MAX_CONFIGURERS {
+            return Err(ServerError::invalid_route(
+                crate::RouteDiagnostic::new(crate::RouteIssue::ComponentCapacityExceeded)
+                    .with_field("configure"),
+            ));
+        }
+        self.configurers.push(Box::new(configure));
+        Ok(self)
+    }
+
+    /// 登錄由伺服器併發監督的維護工作（最多 16 個）。
+    /// 關閉通知後須在共享排空期限內結束；任一工作提早退出視為依賴故障並觸發整體停機，
+    /// 超額登錄會回傳錯誤。
+    ///
+    /// ```
+    /// # fn main() -> Result<(), ferrum_http::ServerError> {
+    /// let app = ferrum_http::Application::default()
+    ///     .maintenance(|mut stop| async move {
+    ///         let _ = stop.changed().await;
+    ///         Ok(())
+    ///     })?
+    ///     .maintenance(|mut stop| async move {
+    ///         let _ = stop.changed().await;
+    ///         Ok(())
+    ///     })?;
+    /// assert_eq!(app.module_count(), 0);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn maintenance<F, Fut>(mut self, work: F) -> Result<Self, ServerError>
+    where
+        F: FnOnce(tokio::sync::watch::Receiver<()>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), ServerError>> + Send + 'static,
+    {
+        if self.maintenance.len() >= MAX_MAINTENANCE {
+            return Err(ServerError::invalid_route(
+                crate::RouteDiagnostic::new(crate::RouteIssue::ComponentCapacityExceeded)
+                    .with_field("maintenance"),
+            ));
+        }
+        self.maintenance
+            .push(Box::new(move |stop| Box::pin(work(stop))));
         Ok(self)
     }
 }

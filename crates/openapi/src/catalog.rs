@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ferrum_error::{ErrorCategory, ErrorMetadata, FerrumError, Retry, error_code};
-use ferrum_http::{Application, AuthRequirement, Endpoint, HttpMethod, ServerError};
+use ferrum_http::{
+    Application, AuthRequirement, Endpoint, HttpMethod, RouteDiagnostic, RouteIssue, ServerError,
+};
 use serde::{Serialize, de::DeserializeOwned};
 use utoipa::{
     ToSchema,
@@ -54,9 +56,20 @@ struct Binding {
     method: HttpMethod,
     path: &'static str,
     auth: AuthRequirement,
+    jwt: Option<AuthRequirement>,
     compatible: fn(&Endpoint) -> bool,
     models: Vec<Model>,
     operation: Operation,
+}
+
+impl Binding {
+    fn matches(&self, endpoint: &Endpoint) -> bool {
+        self.method == endpoint.method()
+            && self.path == endpoint.path()
+            && self.auth == endpoint.auth()
+            && self.jwt == endpoint.jwt_requirement()
+            && (self.compatible)(endpoint)
+    }
 }
 
 /// 不執行處理器的靜態契約清單。只會匯出指定快照已啟用的公開業務路徑。
@@ -73,6 +86,36 @@ impl Default for Catalog {
 }
 
 impl Catalog {
+    /// 為已登錄的公開端點宣告憑證遭拒的 401 回應，不要求呼叫前已登入。
+    /// 未登錄、型別或路由不符時回傳 Mismatch。
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use ferrum_http::{Endpoint, Reply};
+    /// let endpoint = Endpoint::post("demo.verify", "/api/v1/verify", |_, v:String| async move { Ok(Reply::ok(v)) })?.public();
+    /// let mut catalog = ferrum_openapi::Catalog::default();
+    /// catalog.describe::<String, String>(&endpoint)?;
+    /// catalog.describe_unauthorized(&endpoint)?;
+    /// # Ok(()) }
+    /// ```
+    pub fn describe_unauthorized(&mut self, endpoint: &Endpoint) -> Result<(), ContractError> {
+        let binding = self
+            .bindings
+            .get_mut(endpoint.id())
+            .ok_or(ContractError::Mismatch)?;
+        if binding.auth != AuthRequirement::Public || !binding.matches(endpoint) {
+            return Err(ContractError::Mismatch);
+        }
+        let response =
+            serde_json::from_value(operation::problem(401)).map_err(|_| ContractError::Invalid)?;
+        binding
+            .operation
+            .responses
+            .responses
+            .insert("401".to_owned(), response);
+        Ok(())
+    }
+
     /// 以自訂公開 API 標題與版本建立靜態契約清單。
     pub fn with_info(title: &'static str, version: &'static str) -> Self {
         Self {
@@ -86,7 +129,8 @@ impl Catalog {
     ///
     /// ```
     /// # fn main()->Result<(),Box<dyn std::error::Error>>{
-    /// let echo=ferrum_http::Endpoint::public_json("demo.echo","/api/v1/echo",|input:String|Ok(input))?;
+    /// use ferrum_http::{Endpoint, Reply};
+    /// let echo=Endpoint::post("demo.echo","/api/v1/echo",|_, input:String| async move { Ok(Reply::ok(input)) })?.public();
     /// let mut catalog=ferrum_openapi::Catalog::default();
     /// catalog.describe::<String,String>(&echo)?;
     /// assert!(catalog.render(&[&echo])?.contains("demo.echo"));
@@ -97,40 +141,44 @@ impl Catalog {
         I: ToSchema + DeserializeOwned + 'static,
         O: ToSchema + Serialize + 'static,
     {
-        if !matches!(
-            endpoint.method(),
-            HttpMethod::Post | HttpMethod::Put | HttpMethod::Patch
-        ) || !endpoint.matches::<I, O>()
+        if !endpoint.has_request_body()
+            || !matches!(
+                endpoint.method(),
+                HttpMethod::Post | HttpMethod::Put | HttpMethod::Patch
+            )
+            || !endpoint.matches::<I, O>()
         {
             return Err(ContractError::Mismatch);
         }
-        self.check_insert_slot(endpoint)?;
-        let mut models = Vec::new();
-        let input = schema::<I>(&mut models);
-        let output = schema::<O>(&mut models);
-        if models.len() > 128 {
-            return Err(ContractError::Capacity);
+        self.register_binding::<I, O>(endpoint, Some(schema::<I>))
+    }
+
+    /// 從無請求本文的 `POST` 命令端點及其輸出型別建立契約。
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use ferrum_http::{Endpoint, Reply};
+    /// let trigger = Endpoint::post_empty("demo.trigger", "/api/v1/trigger", |_| async {
+    ///     Ok(Reply::no_content())
+    /// })?
+    /// .public();
+    /// let mut catalog = ferrum_openapi::Catalog::default();
+    /// catalog.describe_post_empty::<()>(&trigger)?;
+    /// assert!(catalog.render(&[&trigger])?.contains("demo.trigger"));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn describe_post_empty<O>(&mut self, endpoint: &Endpoint) -> Result<(), ContractError>
+    where
+        O: ToSchema + Serialize + 'static,
+    {
+        if endpoint.has_request_body()
+            || endpoint.method() != HttpMethod::Post
+            || !endpoint.matches::<(), O>()
+        {
+            return Err(ContractError::Mismatch);
         }
-        let operation = operation::json_body(
-            endpoint.id(),
-            endpoint.path(),
-            &input,
-            &output,
-            endpoint.success_status(),
-            endpoint.auth(),
-        )?;
-        self.bindings.insert(
-            endpoint.id(),
-            Binding {
-                method: endpoint.method(),
-                path: endpoint.path(),
-                auth: endpoint.auth(),
-                compatible: Endpoint::matches::<I, O>,
-                models,
-                operation,
-            },
-        );
-        Ok(())
+        self.register_binding::<(), O>(endpoint, None)
     }
 
     /// 從無請求本文的公開 `GET` 端點及其輸出型別建立契約。
@@ -141,7 +189,7 @@ impl Catalog {
         if endpoint.method() != HttpMethod::Get || !endpoint.matches::<(), O>() {
             return Err(ContractError::Mismatch);
         }
-        self.describe_read_only::<O>(endpoint)
+        self.register_binding::<(), O>(endpoint, None)
     }
 
     /// 從無請求本文的公開 `DELETE` 端點及其輸出型別建立契約。
@@ -152,22 +200,29 @@ impl Catalog {
         if endpoint.method() != HttpMethod::Delete || !endpoint.matches::<(), O>() {
             return Err(ContractError::Mismatch);
         }
-        self.describe_read_only::<O>(endpoint)
+        self.register_binding::<(), O>(endpoint, None)
     }
 
-    fn describe_read_only<O>(&mut self, endpoint: &Endpoint) -> Result<(), ContractError>
+    fn register_binding<I, O>(
+        &mut self,
+        endpoint: &Endpoint,
+        input_schema: Option<fn(&mut Vec<Model>) -> String>,
+    ) -> Result<(), ContractError>
     where
-        O: ToSchema + Serialize + 'static,
+        I: 'static,
+        O: ToSchema + 'static,
     {
         self.check_insert_slot(endpoint)?;
         let mut models = Vec::new();
+        let input = input_schema.map(|build| build(&mut models));
         let output = schema::<O>(&mut models);
         if models.len() > 128 {
             return Err(ContractError::Capacity);
         }
-        let operation = operation::read_only(
+        let operation = operation::build(
             endpoint.id(),
             endpoint.path(),
+            input.as_deref(),
             &output,
             endpoint.success_status(),
             endpoint.auth(),
@@ -178,7 +233,8 @@ impl Catalog {
                 method: endpoint.method(),
                 path: endpoint.path(),
                 auth: endpoint.auth(),
-                compatible: Endpoint::matches::<(), O>,
+                jwt: endpoint.jwt_requirement(),
+                compatible: Endpoint::matches::<I, O>,
                 models,
                 operation,
             },
@@ -207,8 +263,11 @@ impl Catalog {
     /// assert!(app.is_ok());
     /// ```
     pub fn attach(self, application: Application) -> Result<Application, ServerError> {
-        application
-            .contract(move |routes| self.render(routes).map_err(|_| ServerError::InvalidRoute))
+        application.contract(move |routes| {
+            self.render(routes).map_err(|_| {
+                ServerError::invalid_route(RouteDiagnostic::new(RouteIssue::InvalidContract))
+            })
+        })
     }
 
     /// 同時以 Utoipa 與 Axum 驗證操作組合，輸出最多 2 MiB 的 OpenAPI 3.1 JSON。
@@ -235,11 +294,7 @@ impl Catalog {
                 .bindings
                 .get(endpoint.id())
                 .ok_or(ContractError::Mismatch)?;
-            if entry.method != endpoint.method()
-                || entry.path != endpoint.path()
-                || entry.auth != endpoint.auth()
-                || !(entry.compatible)(endpoint)
-            {
+            if !entry.matches(endpoint) {
                 return Err(ContractError::Mismatch);
             }
             if let Some(name) = endpoint
@@ -247,6 +302,7 @@ impl Catalog {
                 .and_then(ferrum_http::CookiePolicy::credential)
             {
                 cookies.insert(name);
+                has_bearer |= endpoint.accepts_jwt();
             } else if entry.auth != AuthRequirement::Public {
                 has_bearer = true;
             }

@@ -34,14 +34,20 @@ pub(super) fn run(address: SocketAddr) -> Result<Load> {
         .map(|_| Client::open(address))
         .collect::<io::Result<Vec<_>>>()?;
     let start = Instant::now() + Duration::from_millis(40);
-    let mut jobs = Vec::new();
-    for (worker, connection) in connections.into_iter().enumerate() {
-        jobs.push(thread::Builder::new().spawn(move || send(connection, start, worker))?);
-    }
-    let mut samples = Vec::with_capacity(COUNT);
-    for job in jobs {
-        samples.extend(job.join().map_err(|_| "量測工作失敗")??);
-    }
+    let mut samples = thread::scope(|scope| -> Result<_> {
+        let mut jobs = Vec::with_capacity(WORKERS);
+        for (worker, connection) in connections.into_iter().enumerate() {
+            jobs.push(
+                thread::Builder::new()
+                    .spawn_scoped(scope, move || send(connection, start, worker))?,
+            );
+        }
+        let mut samples = Vec::with_capacity(COUNT);
+        for job in jobs {
+            samples.extend(job.join().map_err(|_| "量測工作失敗")??);
+        }
+        Ok(samples)
+    })?;
     let time = start.elapsed();
     samples.sort_unstable_by_key(|sample| sample.index);
     Ok(Load { samples, time })

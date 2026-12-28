@@ -1,0 +1,39 @@
+[package]
+name = "ferrumcore-jwt"
+description = "受控本機金鑰的 JWT 存取權杖驗證器"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+include = ["/src/**/*.rs", "/examples/public.json", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[lib]
+name = "ferrum_jwt"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+verify = ["dep:ferrumcore-runtime", "dep:base64", "dep:ed25519-dalek", "dep:jsonwebtoken", "dep:serde", "dep:serde_json", "dep:secrecy", "dep:tokio"]
+
+[dependencies]
+ferrumcore-error.workspace = true
+ferrumcore-runtime = { workspace = true, optional = true, features = ["controlled-files"] }
+thiserror.workspace = true
+base64 = { workspace=true, optional=true }
+ed25519-dalek = { workspace=true,optional=true }
+jsonwebtoken = { workspace=true, optional=true }
+serde = { workspace=true, optional=true }
+serde_json = { workspace=true, optional=true }
+secrecy = { workspace=true, optional=true }
+tokio = {workspace=true,optional=true,features=["time","rt"]}
+
+[[example]]
+name="jwt_check"
+required-features=["verify"]
+
+[dev-dependencies]
+proptest.workspace=true
+tokio = { workspace=true,features=["macros","rt"] }

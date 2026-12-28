@@ -15,8 +15,40 @@ pub struct IpNet {
 }
 
 impl IpNet {
-    pub(crate) fn matches_every_address(&self) -> bool {
-        self.prefix == 0
+    /// 僅接受非空且未涵蓋整個 IPv4、IPv6 或 IPv4 映射空間的代理清單。
+    /// 網段聯集也受檢查，不能以拆分 CIDR 規避。
+    ///
+    /// ```
+    /// # fn main() -> Result<(), ferrum_config::ConfigError> {
+    /// use ferrum_config::IpNet;
+    /// assert!(IpNet::restricted_proxies(&["127.0.0.1/32".parse()?]));
+    /// assert!(!IpNet::restricted_proxies(&["0.0.0.0/1".parse()?, "128.0.0.0/1".parse()?]));
+    /// # Ok(()) }
+    /// ```
+    pub fn restricted_proxies(nets: &[Self]) -> bool {
+        let mut v6 = Vec::new();
+        let mut mapped = Vec::new();
+        let first = u128::from(Ipv4Addr::UNSPECIFIED.to_ipv6_mapped());
+        let last = first | u128::from(u32::MAX);
+        for net in nets {
+            let prefix = u32::from(net.prefix);
+            match net.addr {
+                IpAddr::V4(ip) => {
+                    let start = u128::from(ip.to_ipv6_mapped());
+                    let mask = u32::MAX.checked_shr(prefix).unwrap_or(0);
+                    mapped.push((start, start | u128::from(mask)));
+                }
+                IpAddr::V6(ip) => {
+                    let start = u128::from(ip);
+                    let end = start | u128::MAX.checked_shr(prefix).unwrap_or(0);
+                    v6.push((start, end));
+                    if end >= first && start <= last {
+                        mapped.push((start.max(first), end.min(last)));
+                    }
+                }
+            }
+        }
+        !nets.is_empty() && !covers(v6, 0, u128::MAX) && !covers(mapped, first, last)
     }
 
     /// 判斷指定位址是否落於此網段內。
@@ -40,6 +72,20 @@ impl IpNet {
             _ => false,
         }
     }
+}
+
+fn covers(mut ranges: Vec<(u128, u128)>, mut next: u128, last: u128) -> bool {
+    ranges.sort_unstable();
+    for (start, end) in ranges {
+        if start > next {
+            return false;
+        }
+        if end >= last {
+            return true;
+        }
+        next = next.max(end + 1);
+    }
+    false
 }
 
 impl fmt::Display for IpNet {

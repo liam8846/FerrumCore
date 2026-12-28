@@ -75,6 +75,24 @@ pub(crate) struct HttpFields {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "u32", range(min = 1, max = 100_000))]
     pub(crate) rate_limit_burst: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u32", range(min = 1, max = 100_000))]
+    pub(crate) per_ip_rate_per_sec: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u32", range(min = 1, max = 100_000))]
+    pub(crate) per_ip_burst: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u32", range(min = 1, max = 1_048_576))]
+    pub(crate) per_ip_capacity: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u32", range(min = 1, max = 86_400))]
+    pub(crate) per_ip_idle_secs: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u32", range(min = 1, max = 100_000))]
+    pub(crate) preflight_rate_per_sec: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u32", range(min = 1, max = 100_000))]
+    pub(crate) preflight_burst: Option<u32>,
 }
 
 #[derive(Default, Serialize, Deserialize, JsonSchema)]
@@ -87,7 +105,7 @@ pub(crate) struct ModuleFields {
     pub(crate) settings: toml::Table,
 }
 
-pub(crate) const KEYS: [&str; 17] = [
+pub(crate) const KEYS: [&str; 23] = [
     "version",
     "runtime.prepare_timeout",
     "runtime.drain_timeout",
@@ -105,6 +123,12 @@ pub(crate) const KEYS: [&str; 17] = [
     "http.max_response_bytes",
     "http.rate_limit_per_sec",
     "http.rate_limit_burst",
+    "http.per_ip_rate_per_sec",
+    "http.per_ip_burst",
+    "http.per_ip_capacity",
+    "http.per_ip_idle_secs",
+    "http.preflight_rate_per_sec",
+    "http.preflight_burst",
 ];
 
 pub(crate) fn safe_key(path: &str) -> &'static str {
@@ -140,6 +164,12 @@ impl Raw {
             self.http.max_response_bytes.is_some(),
             self.http.rate_limit_per_sec.is_some(),
             self.http.rate_limit_burst.is_some(),
+            self.http.per_ip_rate_per_sec.is_some(),
+            self.http.per_ip_burst.is_some(),
+            self.http.per_ip_capacity.is_some(),
+            self.http.per_ip_idle_secs.is_some(),
+            self.http.preflight_rate_per_sec.is_some(),
+            self.http.preflight_burst.is_some(),
         ];
         KEYS.into_iter()
             .zip(present)
@@ -231,31 +261,52 @@ impl Raw {
                 normalize_origin(origin)?;
             }
         }
-        check_u32_range(
-            "http.max_request_bytes",
-            self.http.max_request_bytes,
-            1_024,
-            1_048_576,
-        )?;
-        check_u32_range(
-            "http.max_response_bytes",
-            self.http.max_response_bytes,
-            1_024,
-            4_194_304,
-        )?;
-        check_u32_range(
-            "http.rate_limit_per_sec",
-            self.http.rate_limit_per_sec,
-            1,
-            100_000,
-        )?;
-        check_u32_range(
-            "http.rate_limit_burst",
-            self.http.rate_limit_burst,
-            1,
-            100_000,
-        )?;
+        for (field, value, min, max) in self.http.numeric_bounds() {
+            check_u32_range(field, value, min, max)?;
+        }
         Ok(())
+    }
+}
+
+impl HttpFields {
+    fn numeric_bounds(&self) -> [(&'static str, Option<u32>, u32, u32); 10] {
+        [
+            (
+                "http.max_request_bytes",
+                self.max_request_bytes,
+                1_024,
+                1_048_576,
+            ),
+            (
+                "http.max_response_bytes",
+                self.max_response_bytes,
+                1_024,
+                4_194_304,
+            ),
+            (
+                "http.rate_limit_per_sec",
+                self.rate_limit_per_sec,
+                1,
+                100_000,
+            ),
+            ("http.rate_limit_burst", self.rate_limit_burst, 1, 100_000),
+            (
+                "http.per_ip_rate_per_sec",
+                self.per_ip_rate_per_sec,
+                1,
+                100_000,
+            ),
+            ("http.per_ip_burst", self.per_ip_burst, 1, 100_000),
+            ("http.per_ip_capacity", self.per_ip_capacity, 1, 1_048_576),
+            ("http.per_ip_idle_secs", self.per_ip_idle_secs, 1, 86_400),
+            (
+                "http.preflight_rate_per_sec",
+                self.preflight_rate_per_sec,
+                1,
+                100_000,
+            ),
+            ("http.preflight_burst", self.preflight_burst, 1, 100_000),
+        ]
     }
 }
 

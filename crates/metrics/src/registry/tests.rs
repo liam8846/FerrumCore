@@ -13,6 +13,37 @@ fn simple() -> Definition {
 }
 
 #[test]
+fn cleanup_gauges_have_explicit_units_and_no_labels() {
+    for name in [
+        "ferrum_tests_duration_microseconds",
+        "ferrum_tests_streak_batches",
+    ] {
+        let gauge = Definition {
+            name,
+            kind: Kind::Gauge,
+            ..simple()
+        };
+        assert_eq!(gauge.cost(), Ok(1));
+        assert_eq!(
+            Definition {
+                labels: Labels::StatusClass,
+                ..gauge
+            }
+            .cost(),
+            Err(MetricError::Invalid)
+        );
+        assert_eq!(
+            Definition {
+                name: "ferrum_tests_other",
+                ..gauge
+            }
+            .cost(),
+            Err(MetricError::Invalid)
+        );
+    }
+}
+
+#[test]
 fn rejection_is_atomic_and_preserves_the_budget() -> Result<(), MetricError> {
     for maximum in [0, 4097, usize::MAX] {
         assert!(matches!(Registry::new(maximum), Err(MetricError::Budget)));

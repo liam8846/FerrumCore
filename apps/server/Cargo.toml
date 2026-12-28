@@ -11,12 +11,18 @@ workspace = true
 
 [features]
 default = []
+http2 = ["ferrumcore-http/http2"]
+jwt = ["ferrumcore-http/jwt","dep:ferrumcore-kernel","dep:serde"]
+redis = ["ferrumcore-http/redis"]
 example = ["dep:ferrumcore-module-example", "dep:serde"]
+auth = ["auth-storage", "ferrumcore-module-auth/http"]
+auth-storage = ["postgres", "dep:ferrumcore-module-auth"]
 postgres = ["dep:ferrumcore-db-postgres", "dep:ferrumcore-error", "dep:ferrumcore-health", "dep:ferrumcore-migration", "ferrumcore-module-example?/migration"]
 metrics = ["dep:ferrumcore-metrics"]
-openapi = ["dep:ferrumcore-openapi", "dep:utoipa"]
+openapi = ["dep:ferrumcore-openapi", "dep:utoipa", "ferrumcore-module-auth?/schema"]
 
 [dependencies]
+ferrumcore-kernel = { workspace = true, optional = true }
 ferrumcore-db-postgres = { workspace = true, optional = true }
 ferrumcore-error = { workspace = true, optional = true }
 ferrumcore-health = { workspace = true, optional = true }
@@ -24,10 +30,11 @@ ferrumcore-metrics = { workspace = true, optional = true, features = ["prometheu
 ferrumcore-migration = { workspace = true, optional = true }
 ferrumcore-openapi = { workspace = true, optional = true }
 ferrumcore-http.workspace = true
+ferrumcore-module-auth = { workspace = true, optional = true, features = ["postgres"] }
 ferrumcore-module-example = { workspace = true, optional = true }
 ferrumcore-observability.workspace = true
 serde = { workspace = true, optional = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
 utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]

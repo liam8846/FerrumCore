@@ -38,3 +38,7 @@ Cookie 預設停用。以 `Endpoint::with_cookie_policy` 宣告各端點可讀�
 設定 `http.cookies_enabled = true`，讓 `http.allowed_hosts` 包含外部主機名稱，並將實際反代對端列入 `http.trusted_proxies`。由同一 HTTPS 來源提供前端與 `/api/*`。本機也使用 HTTPS 反代及受信任的開發 CA，例如讓本機 Caddy 提供 `https://localhost` 並轉送完整 Host。跨來源須設定明確的 HTTPS `http.allowed_origins` 與 `http.allow_credentials = true`，且前端須使用 `credentials: "include"`。跨站另需設定 `http.cookie_same_site = "none"`，實際傳送仍受瀏覽器的第三方 Cookie 政策約束。
 
 Cookie 路由的非安全方法，包括首次登入，須攜帶核准的 `Origin` 與 `X-CSRF-Protection: 1`。透過 `Reply::with_cookie` 或 `Reply::clear_cookie` 回傳變更。反代須原樣轉送每筆 `Set-Cookie` 與 `Cache-Control: no-store`。可使用 `--check` 驗證設定。
+
+minimal 不編入 PostgreSQL 或內建認證服務，啟用 `[modules.auth]` 時拒絕啟動。可使用 `CookieAuthenticator::authenticate_with_context` 將父請求的截止時間與取消通知交給自訂驗證器。需要內建帳號及工作階段儲存時請採用 standard。
+
+此模板未提供 redis、jwt 或 http2 的應用層 Feature。預設使用 HTTP/1.1，不需要額外秘密或外部服務。若需要上述整合，請使用 standard。

@@ -4,7 +4,7 @@ FerrumCore 的統一入口。預設只提供錯誤與核心契約，應用自行
 
 在 FerrumCore 儲存庫根目錄執行 `cargo doc --locked --no-deps -p ferrumcore --open` 可查看 API 文件。
 
-選配功能包括 `config`、`db`、`health`、`http`、`metrics`、`migration`、`observability`、`openapi`、`postgres`、`prometheus`、`runtime`、`validation`。
+選配功能包括 `auth`（透過 `ferrum::auth` 提供 HTTP 認證與 Cookie 契約，私有業務模組由應用直接組裝）、`config`、`db`、`health`、`http`、`metrics`、`migration`、`observability`、`openapi`、`postgres`、`prometheus`、`runtime`、`validation`。
 
 ## 使用範例
 

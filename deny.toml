@@ -4,6 +4,7 @@ yanked = "deny"
 [licenses]
 allow = ["MIT", "Apache-2.0", "ISC", "BSD-3-Clause", "Unicode-3.0", "Zlib"]
 exceptions = [
+    { crate = "xxhash-rust@0.8.21", allow = ["BSL-1.0"] },
     { crate = "notify@8.2.2", allow = ["CC0-1.0"] },
     { crate = "webpki-roots@1.0.12", allow = ["CDLA-Permissive-2.0"] },
 ]

@@ -17,6 +17,13 @@ fn trusted_proxy_extracts_rightmost_untrusted_client_and_ignores_spoofed_headers
     assert_eq!(direct.client_ip(), untrusted);
     assert!(!direct.is_https());
     assert!(!direct.is_trusted_proxy());
+    for ip in ["2001:db8::10", "::ffff:127.0.0.1"] {
+        let ip = ip.parse().expect("有效 IPv6");
+        let forged = resolve_client(ip, &headers, &nets);
+        assert_eq!(forged.client_ip(), ip);
+        assert!(!forged.is_https());
+        assert!(!forged.is_trusted_proxy());
+    }
     let proxied = resolve_client(proxy, &headers, &nets);
     assert_eq!(
         proxied.client_ip(),
@@ -42,18 +49,19 @@ fn host_and_origin_policies_enforce_allowlists_and_same_origin() {
         .expect("測試請求");
     assert_eq!(
         valid_host(&request, &hosts),
-        Some("api.example.com:8443".to_owned())
+        Some(("API.Example.COM", Some(8443)))
     );
     let v6 = Request::get("/api/v1/echo")
         .header(header::HOST, "[::1]:3000")
         .body(Body::empty())
         .expect("測試請求");
-    assert_eq!(valid_host(&v6, &hosts), Some("[::1]:3000".to_owned()));
+    assert_eq!(valid_host(&v6, &hosts), Some(("[::1]", Some(3000))));
     let client_https = ClientInfo {
         peer_ip: IpAddr::V6(Ipv6Addr::LOCALHOST),
         client_ip: IpAddr::V6(Ipv6Addr::LOCALHOST),
         https: true,
         trusted_proxy: true,
+        proxy_fallback: false,
     };
     let mut same = HeaderMap::new();
     same.insert(
@@ -61,13 +69,21 @@ fn host_and_origin_policies_enforce_allowlists_and_same_origin() {
         HeaderValue::from_static("https://api.example.com:8443"),
     );
     assert_eq!(
-        check_origin(&same, "api.example.com:8443", &client_https, &[], false),
+        check_origin(
+            &same,
+            "api.example.com",
+            Some(8443),
+            &client_https,
+            &[],
+            false
+        ),
         Ok(OriginPolicy::SameOrigin)
     );
     assert_eq!(
         check_origin(
             &same,
-            "api.example.com:8443",
+            "api.example.com",
+            Some(8443),
             &client_https,
             &["https://app.example.com".to_owned()],
             false
@@ -83,6 +99,7 @@ fn host_and_origin_policies_enforce_allowlists_and_same_origin() {
         check_origin(
             &cors,
             "api.example.com",
+            None,
             &client_https,
             &["https://app.example.com".to_owned()],
             true
@@ -92,7 +109,7 @@ fn host_and_origin_policies_enforce_allowlists_and_same_origin() {
         ))
     );
     assert_eq!(
-        check_origin(&cors, "api.example.com", &client_https, &[], false),
+        check_origin(&cors, "api.example.com", None, &client_https, &[], false),
         Err(StatusCode::FORBIDDEN)
     );
 }

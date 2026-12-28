@@ -21,6 +21,8 @@ pub use ferrum_db_postgres as postgres;
 pub use ferrum_health as health;
 #[cfg(feature = "http")]
 pub use ferrum_http as http;
+#[cfg(feature = "jwt")]
+pub use ferrum_jwt as jwt;
 #[cfg(feature = "metrics")]
 pub use ferrum_metrics as metrics;
 #[cfg(feature = "migration")]
@@ -29,7 +31,23 @@ pub use ferrum_migration as migration;
 pub use ferrum_observability as observability;
 #[cfg(feature = "openapi")]
 pub use ferrum_openapi as openapi;
+#[cfg(feature = "redis")]
+pub use ferrum_redis as redis;
 #[cfg(feature = "runtime")]
 pub use ferrum_runtime as runtime;
 #[cfg(feature = "validation")]
 pub use ferrum_validation as validation;
+
+/// HTTP 認證與 Session Cookie 契約。實際業務模組由應用組裝。
+///
+/// ```
+/// let session = ferrum::auth::CookieName::new("__Host-session");
+/// assert!(session.is_ok());
+/// ```
+#[cfg(feature = "auth")]
+pub mod auth {
+    pub use ferrum_http::{
+        AuthHeaders, AuthRequirement, AuthenticationContext, Authenticator, CookieAuthenticator,
+        CookieName, CookiePolicy, CookieValue, LoginLimit, Principal, authenticator_fn,
+    };
+}

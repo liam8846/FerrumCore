@@ -29,7 +29,8 @@ fn supported_language_uses_highest_acceptable_weight_and_a_bounded_fallback() {
 #[tokio::test]
 async fn internal_response_is_replaced_with_localized_public_problem() {
     let raw = (StatusCode::INTERNAL_SERVER_ERROR, "private diagnostic").into_response();
-    let response = finalize(raw, ids(), Language::English, "urn:test:", false);
+    let en = HeaderValue::from_static("en");
+    let response = finalize(raw, ids(), Some(&en), "urn:test:", false);
     let headers = response.headers();
     assert_eq!(
         headers.get(header::CONTENT_TYPE).expect("媒體"),
@@ -59,14 +60,7 @@ async fn bounded_validation_report_redacts_private_rules() {
     assert!(!report.push("name", error_code!("validation.invalid")));
     let mut raw = StatusCode::UNPROCESSABLE_ENTITY.into_response();
     raw.extensions_mut().insert(report);
-    let body = json(finalize(
-        raw,
-        ids(),
-        Language::default(),
-        "urn:test:",
-        false,
-    ))
-    .await;
+    let body = json(finalize(raw, ids(), None, "urn:test:", false)).await;
     assert_eq!(
         body.pointer("/errors/0/code"),
         Some(&json!("validation.invalid"))

@@ -1,21 +1,22 @@
 {
 	admin off
+	order rate_limit before reverse_proxy
 	log {
 		output stderr
-		format json {
-			time_format iso8601
+		format filter {
+			wrap json {
+				time_format iso8601
+			}
+			fields {
+				remote_ip delete
+				request delete
+			}
 		}
 		level INFO
 	}
 }
 
-{$FERRUM_DOMAIN:localhost} {
-	encode zstd gzip
-
-	request_body {
-		max_size 16KB
-	}
-
+(edge_headers) {
 	header {
 		-Server
 		Strict-Transport-Security "max-age=63072000; includeSubDomains"
@@ -25,12 +26,41 @@
 		Permissions-Policy "geolocation=(), microphone=(), camera=()"
 		Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
 	}
+}
+
+(edge_problem) {
+	import edge_headers
+	header {
+		Content-Type application/problem+json
+		Cache-Control no-store
+		-Set-Cookie
+	}
+	respond `{"type":"urn:ferrum:problem:{args[0]}","title":"{args[1]}","status":{err.status_code},"code":"{args[0]}","trace_id":"{http.request.uuid}"}` {err.status_code}
+}
+
+{$FERRUM_DOMAIN:localhost} {
+	encode zstd gzip
+
+	request_body {
+		max_size 16KB
+	}
+
+	import edge_headers
 
 	handle /health/* {
-		respond 404
+		error 404
 	}
 
 	handle /api/* {
+		rate_limit {
+			zone ferrum_api_per_ip {
+				key {http.request.remote.host}
+				events 32
+				window 1s
+			}
+			sweep_interval 5s
+		}
+
 		reverse_proxy {$FERRUM_UPSTREAM:127.0.0.1:3000} {
 			header_up Host {hostport}
 			header_up X-Forwarded-For {remote_host}
@@ -45,6 +75,7 @@
 			}
 
 			transport http {
+				versions {$FERRUM_UPSTREAM_PROTOCOL:1.1}
 				dial_timeout 2s
 				response_header_timeout 10s
 				read_timeout 15s
@@ -54,6 +85,27 @@
 	}
 
 	handle {
-		respond 404
+		error 404
+	}
+
+	handle_errors 404 {
+		import edge_problem http.not_found 找不到資源
+	}
+
+	handle_errors 413 {
+		import edge_problem http.body_too_large 請求內容過大
+	}
+
+	handle_errors 429 {
+		header Retry-After 1
+		import edge_problem http.rate_limited 請求過於頻繁
+	}
+
+	handle_errors 4xx {
+		import edge_problem http.invalid_request 請求格式無效
+	}
+
+	handle_errors 5xx {
+		import edge_problem http.upstream_failed 上游服務無法完成請求
 	}
 }

@@ -9,7 +9,41 @@ struct Message {
 }
 
 fn route(id: &'static str, path: &'static str) -> Endpoint {
-    Endpoint::public_json(id, path, |message: Message| Ok(message)).expect("靜態操作")
+    Endpoint::post(id, path, |_, message: Message| async move {
+        Ok(ferrum_http::Reply::ok(message))
+    })
+    .expect("靜態操作")
+    .public()
+}
+
+#[test]
+fn public_credential_rejection_keeps_security_empty() -> Result<(), Box<dyn std::error::Error>> {
+    let endpoint = route("demo.verify", "/api/v1/verify");
+    let other = route("demo.echo", "/api/v1/echo");
+    let mut catalog = Catalog::default();
+    assert_eq!(
+        catalog.describe_unauthorized(&endpoint),
+        Err(ContractError::Mismatch)
+    );
+    catalog.describe::<Message, Message>(&endpoint)?;
+    catalog.describe::<Message, Message>(&other)?;
+    catalog.describe_unauthorized(&endpoint)?;
+    let doc: Value = serde_json::from_str(&catalog.render(&[&endpoint, &other])?)?;
+    let op = doc
+        .pointer("/paths/~1api~1v1~1verify/post")
+        .expect("驗證操作");
+    assert_eq!(op.get("security"), Some(&json!([])));
+    assert_eq!(
+        op.pointer(
+            "/responses/401/content/application~1problem+json/schema/properties/status/enum"
+        ),
+        Some(&json!([401]))
+    );
+    assert!(
+        doc.pointer("/paths/~1api~1v1~1echo/post/responses/401")
+            .is_none()
+    );
+    Ok(())
 }
 
 #[test]
@@ -78,7 +112,10 @@ fn different_types_paths_and_duplicate_names_fail_closed() -> Result<(), Box<dyn
     let route_a = route("demo.one", "/api/v1/one");
     let alias = route("demo.one", "/api/v1/two");
     let collision = route("demo.two", "/api/v1/one");
-    let mismatch = Endpoint::public_json("demo.one", "/api/v1/one", |value: u32| Ok(value))?;
+    let mismatch = Endpoint::post("demo.one", "/api/v1/one", |_, value: u32| async move {
+        Ok(ferrum_http::Reply::ok(value))
+    })?
+    .public();
     let mut catalog = Catalog::default();
     assert_eq!(catalog.render(&[&route_a]), Err(ContractError::Mismatch));
     assert_eq!(
@@ -135,15 +172,16 @@ fn incompatible_schema_names_cannot_silently_override_each_other() {
 #[test]
 fn get_and_post_can_share_a_path_with_custom_info_and_params()
 -> Result<(), Box<dyn std::error::Error>> {
-    let get_op = Endpoint::public_get("demo.get", "/api/v1/items/{id}", |_| async {
-        Ok(Message { text: "ok".into() })
-    })?;
-    let post_op = Endpoint::public_async_json(
-        HttpMethod::Post,
+    let get_op = Endpoint::get("demo.get", "/api/v1/items/{id}", |_| async {
+        Ok(ferrum_http::Reply::ok(Message { text: "ok".into() }))
+    })?
+    .public();
+    let post_op = Endpoint::post(
         "demo.create",
         "/api/v1/items/{id}",
-        |msg: Message| async move { Ok(msg) },
-    )?;
+        |_, msg: Message| async move { Ok(ferrum_http::Reply::ok(msg)) },
+    )?
+    .public();
     let mut catalog = Catalog::with_info("自訂服務", "2.1.0");
     catalog.describe_get::<Message>(&get_op)?;
     catalog.describe::<Message, Message>(&post_op)?;
@@ -170,19 +208,19 @@ fn get_and_post_can_share_a_path_with_custom_info_and_params()
 fn custom_success_statuses_render_matching_openapi_responses()
 -> Result<(), Box<dyn std::error::Error>> {
     use ferrum_http::{Reply, RequestContext, SuccessStatus};
-    let create_op = Endpoint::public_json_with_context(
-        HttpMethod::Post,
+    let create_op = Endpoint::post(
         "demo.create",
         "/api/v2/items",
         |_ctx: RequestContext, msg: Message| async move { Ok(Reply::created(msg)) },
     )?
+    .public()
     .with_success_status(SuccessStatus::Created);
-    let delete_op = Endpoint::public_query(
-        HttpMethod::Delete,
+    let delete_op = Endpoint::delete(
         "demo.delete",
         "/api/v2/items/{id}",
         |_ctx: RequestContext| async move { Ok(Reply::no_content()) },
     )?
+    .public()
     .with_success_status(SuccessStatus::NoContent);
     let mut catalog = Catalog::default();
     catalog.describe::<Message, Message>(&create_op)?;
@@ -209,8 +247,7 @@ fn custom_success_statuses_render_matching_openapi_responses()
 fn protected_endpoints_emit_bearer_security_scheme_and_401_response()
 -> Result<(), Box<dyn std::error::Error>> {
     use ferrum_http::{Reply, RequestContext};
-    let protected = Endpoint::public_query(
-        HttpMethod::Get,
+    let protected = Endpoint::get(
         "demo.secret",
         "/api/v1/secret",
         |_ctx: RequestContext| async move { Ok(Reply::ok(Message { text: "ok".into() })) },
@@ -235,26 +272,42 @@ fn protected_endpoints_emit_bearer_security_scheme_and_401_response()
     Ok(())
 }
 
-#[test]
-fn cookie_session_contract_matches_active_operation_policies()
--> Result<(), Box<dyn std::error::Error>> {
+fn cookie_test_endpoints() -> Result<[Endpoint; 4], Box<dyn std::error::Error>> {
     use ferrum_http::{CookieName, CookiePolicy};
     let session = CookieName::new("__Host-session").map_err(|_| "Session 名稱無效")?;
     let refresh = CookieName::new("__Host-refresh").map_err(|_| "Refresh 名稱無效")?;
-    let account = Endpoint::public_get("demo.account", "/api/v1/account", |_| async { Ok(1_u8) })?
-        .require_auth()
-        .with_cookie_policy(CookiePolicy::default().authenticate_with(session.clone()))?;
-    let renew = Endpoint::public_json("demo.refresh", "/api/v1/refresh", |value: u8| Ok(value))?
-        .require_auth()
-        .with_cookie_policy(
-            CookiePolicy::default()
-                .authenticate_with(refresh.clone())
-                .write(refresh),
-        )?;
-    let login = Endpoint::public_json("demo.login", "/api/v1/login", |value: u8| Ok(value))?
-        .with_cookie_policy(CookiePolicy::default().write(session))?;
-    let bearer = Endpoint::public_get("demo.bearer", "/api/v1/bearer", |_| async { Ok(1_u8) })?
-        .require_auth();
+    let account = Endpoint::get("demo.account", "/api/v1/account", |_| async {
+        Ok(ferrum_http::Reply::ok(1_u8))
+    })?
+    .require_auth()
+    .with_cookie_policy(CookiePolicy::default().authenticate_with(session.clone()))?;
+    let renew = Endpoint::post(
+        "demo.refresh",
+        "/api/v1/refresh",
+        |_, value: u8| async move { Ok(ferrum_http::Reply::ok(value)) },
+    )?
+    .require_auth()
+    .with_cookie_policy(
+        CookiePolicy::default()
+            .authenticate_with(refresh.clone())
+            .write(refresh),
+    )?;
+    let login = Endpoint::post("demo.login", "/api/v1/login", |_, value: u8| async move {
+        Ok(ferrum_http::Reply::ok(value))
+    })?
+    .public()
+    .with_cookie_policy(CookiePolicy::default().write(session))?;
+    let bearer = Endpoint::get("demo.bearer", "/api/v1/bearer", |_| async {
+        Ok(ferrum_http::Reply::ok(1_u8))
+    })?
+    .require_auth();
+    Ok([account, renew, login, bearer])
+}
+
+#[test]
+fn cookie_session_contract_matches_active_operation_policies()
+-> Result<(), Box<dyn std::error::Error>> {
+    let [account, renew, login, bearer] = cookie_test_endpoints()?;
     let mut catalog = Catalog::default();
     catalog.describe_get::<u8>(&account)?;
     catalog.describe_get::<u8>(&bearer)?;
@@ -326,4 +379,38 @@ fn assert_cookie_write_contract(doc: &Value) {
                 .is_none()
         );
     }
+}
+
+#[test]
+fn empty_post_contract_omits_request_body_and_rejects_mismatched_describers()
+-> Result<(), Box<dyn std::error::Error>> {
+    use ferrum_http::{Reply, SuccessStatus};
+    let trigger = Endpoint::post_empty("demo.trigger", "/api/v1/items/{id}/run", |_| async {
+        Ok(Reply::no_content())
+    })?
+    .public()
+    .with_success_status(SuccessStatus::NoContent);
+    let regular_post = Endpoint::post("demo.echo", "/api/v1/echo", |_, _: ()| async {
+        Ok(Reply::no_content())
+    })?
+    .public();
+    let mut catalog = Catalog::default();
+    assert_eq!(
+        catalog.describe::<(), ()>(&trigger),
+        Err(ContractError::Mismatch)
+    );
+    assert_eq!(
+        catalog.describe_post_empty::<()>(&regular_post),
+        Err(ContractError::Mismatch)
+    );
+    catalog.describe_post_empty::<()>(&trigger)?;
+    let doc: Value = serde_json::from_str(&catalog.render(&[&trigger])?)?;
+    let op = doc
+        .pointer("/paths/~1api~1v1~1items~1{id}~1run/post")
+        .expect("無本文 POST 操作");
+    assert_eq!(op.get("operationId"), Some(&json!("demo.trigger")));
+    assert!(op.get("requestBody").is_none());
+    assert!(op.pointer("/responses/204").is_some());
+    assert_eq!(op.pointer("/parameters/0/name"), Some(&json!("id")));
+    Ok(())
 }

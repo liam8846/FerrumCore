@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ferrum_db_postgres::{ConnectionSettings, Database, Role};
+use ferrum_db_postgres::{Database, Role};
 use ferrum_error::FerrumError;
 use ferrum_health::Check;
 use ferrum_http::{Application, ServerError};
@@ -11,14 +11,18 @@ fn failed(error: impl FerrumError) -> ServerError {
     ServerError::Dependency
 }
 
-pub(super) async fn connect(required: bool) -> Result<Option<Arc<Database>>, ServerError> {
+pub(super) async fn connect(
+    required: bool,
+    end: std::time::Instant,
+) -> Result<Option<Arc<Database>>, ServerError> {
     if !required {
         return Ok(None);
     }
-    let settings = ConnectionSettings::from_env(Role::Service)
-        .await
-        .map_err(failed)?;
-    let database = Arc::new(Database::connect(settings).await.map_err(failed)?);
+    let database = Arc::new(
+        Database::connect_from_env_until(Role::Service, end)
+            .await
+            .map_err(failed)?,
+    );
     Ok(Some(database))
 }
 
@@ -38,28 +42,29 @@ pub(super) fn attach(
         ttl: Duration::from_secs(9),
     };
     let shared = Arc::clone(database);
-    application.require(check, move || {
+    application.require_until(check, move |end| {
         let database = Arc::clone(&shared);
         let plan = Arc::clone(&plan);
-        async move { database.compatible(&plan).await.is_ok() }
+        async move { database.compatible_until(&plan, end).await.is_ok() }
     })
 }
 
 fn load_plan() -> Result<ferrum_migration::Plan, ServerError> {
-    #[cfg(feature = "example")]
-    {
-        ferrum_migration::Plan::merge([ferrum_module_example::migrations().map_err(failed)?])
-            .map_err(failed)
-    }
-    #[cfg(not(feature = "example"))]
-    {
-        ferrum_migration::Plan::merge([]).map_err(failed)
-    }
+    ferrum_migration::Plan::merge([
+        #[cfg(feature = "auth-storage")]
+        ferrum_module_auth::migrations().map_err(failed)?,
+        #[cfg(feature = "example")]
+        ferrum_module_example::migrations().map_err(failed)?,
+    ])
+    .map_err(failed)
 }
 
-pub(super) async fn close(database: Option<Arc<Database>>) -> Result<(), ServerError> {
+pub(super) async fn close(
+    database: Option<Arc<Database>>,
+    end: std::time::Instant,
+) -> Result<(), ServerError> {
     if let Some(database) = database {
-        database.close().await.map_err(failed)?;
+        database.close_until(end).await.map_err(failed)?;
     }
     Ok(())
 }

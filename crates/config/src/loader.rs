@@ -221,27 +221,23 @@ fn environment_path(key: &str, prefix: &str) -> Result<String, ConfigError> {
     Ok(key.replace("__", ".").to_ascii_lowercase())
 }
 
+fn parse_env_uint<T: std::str::FromStr>(key: &str, value: &str) -> Result<T, ConfigError> {
+    let invalid = || ConfigError::new(safe_key(key), Issue::InvalidValue);
+    if value.starts_with('0') || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    value.parse::<T>().map_err(|_| invalid())
+}
+
 fn set_environment(raw: &mut Raw, key: &str, value: &str) -> Result<(), ConfigError> {
     let invalid = || ConfigError::new(safe_key(key), Issue::InvalidValue);
-    let number = || {
-        if value.starts_with('0') || !value.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(invalid());
-        }
-        value.parse::<u16>().map_err(|_| invalid())
-    };
-    let count = || {
-        if value.starts_with('0') || !value.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(invalid());
-        }
-        value.parse::<u32>().map_err(|_| invalid())
-    };
     match key {
         "runtime.prepare_timeout" => raw.runtime.prepare_timeout = Some(value.to_owned()),
         "runtime.drain_timeout" => raw.runtime.drain_timeout = Some(value.to_owned()),
         "runtime.request_timeout" => raw.runtime.request_timeout = Some(value.to_owned()),
-        "runtime.max_in_flight" => raw.runtime.max_in_flight = Some(number()?),
+        "runtime.max_in_flight" => raw.runtime.max_in_flight = Some(parse_env_uint(key, value)?),
         "http.bind" => raw.http.bind = Some(value.to_owned()),
-        "http.port" => raw.http.port = Some(number()?),
+        "http.port" => raw.http.port = Some(parse_env_uint(key, value)?),
         "http.allowed_hosts" => raw.http.allowed_hosts = Some(parse_env_list(key, value)?),
         "http.trusted_proxies" => raw.http.trusted_proxies = Some(parse_env_list(key, value)?),
         "http.allowed_origins" => raw.http.allowed_origins = Some(parse_env_list(key, value)?),
@@ -259,10 +255,24 @@ fn set_environment(raw: &mut Raw, key: &str, value: &str) -> Result<(), ConfigEr
                 _ => return Err(invalid()),
             })
         }
-        "http.max_request_bytes" => raw.http.max_request_bytes = Some(count()?),
-        "http.max_response_bytes" => raw.http.max_response_bytes = Some(count()?),
-        "http.rate_limit_per_sec" => raw.http.rate_limit_per_sec = Some(count()?),
-        "http.rate_limit_burst" => raw.http.rate_limit_burst = Some(count()?),
+        "http.max_request_bytes" => raw.http.max_request_bytes = Some(parse_env_uint(key, value)?),
+        "http.max_response_bytes" => {
+            raw.http.max_response_bytes = Some(parse_env_uint(key, value)?)
+        }
+        "http.rate_limit_per_sec" => {
+            raw.http.rate_limit_per_sec = Some(parse_env_uint(key, value)?)
+        }
+        "http.rate_limit_burst" => raw.http.rate_limit_burst = Some(parse_env_uint(key, value)?),
+        "http.per_ip_rate_per_sec" => {
+            raw.http.per_ip_rate_per_sec = Some(parse_env_uint(key, value)?)
+        }
+        "http.per_ip_burst" => raw.http.per_ip_burst = Some(parse_env_uint(key, value)?),
+        "http.per_ip_capacity" => raw.http.per_ip_capacity = Some(parse_env_uint(key, value)?),
+        "http.per_ip_idle_secs" => raw.http.per_ip_idle_secs = Some(parse_env_uint(key, value)?),
+        "http.preflight_rate_per_sec" => {
+            raw.http.preflight_rate_per_sec = Some(parse_env_uint(key, value)?)
+        }
+        "http.preflight_burst" => raw.http.preflight_burst = Some(parse_env_uint(key, value)?),
         _ => set_module_environment(raw, key, value)?,
     }
     Ok(())

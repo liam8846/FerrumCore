@@ -41,20 +41,28 @@ const HTTP: [Definition; 3] = [
     },
 ];
 
-fn class(status: Option<u16>) -> &'static str {
+fn status_index(status: Option<u16>) -> usize {
     match status {
-        Some(200..=299) => "2xx",
-        Some(300..=399) => "3xx",
-        Some(400..=499) => "4xx",
-        Some(500..=599) => "5xx",
-        None => "cancelled",
-        _ => "other",
+        Some(200..=299) => 0,
+        Some(300..=399) => 1,
+        Some(400..=499) => 2,
+        Some(500..=599) => 3,
+        None => 4,
+        _ => 5,
     }
+}
+
+#[cfg(test)]
+fn class(status: Option<u16>) -> &'static str {
+    Labels::CLASSES
+        .get(status_index(status))
+        .copied()
+        .unwrap_or("other")
 }
 
 /// 僅在應用組裝時註冊固定數量的控制代碼。記錄路徑不接收識別碼、網址或例外訊息。
 pub struct Requests {
-    counts: [(&'static str, Counter); 6],
+    counts: [Counter; 6],
     active: Gauge,
     duration: Histogram,
 }
@@ -82,8 +90,7 @@ impl Requests {
             metrics::describe_gauge!(IN_FLIGHT, Unit::Count, ACTIVE_HELP);
             metrics::describe_histogram!(DURATION, Unit::Seconds, TIME_HELP);
             Self {
-                counts: Labels::CLASSES
-                    .map(|name| (name, metrics::counter!(COUNT,"status_class"=>name))),
+                counts: Labels::CLASSES.map(|name| metrics::counter!(COUNT,"status_class"=>name)),
                 active: metrics::gauge!(IN_FLIGHT),
                 duration: metrics::histogram!(DURATION),
             }
@@ -98,8 +105,7 @@ impl Requests {
     /// 結束一次計量，未送出回應即被取消時傳入空值。
     pub fn finished(&self, status: Option<u16>, elapsed: Duration) {
         self.active.decrement(1.0);
-        let label = class(status);
-        if let Some((_, count)) = self.counts.iter().find(|(key, _)| *key == label) {
+        if let Some(count) = self.counts.get(status_index(status)) {
             count.increment(1);
         }
         self.duration.record(elapsed.as_secs_f64());

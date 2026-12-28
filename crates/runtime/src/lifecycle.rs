@@ -18,6 +18,7 @@ mod tests;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Budget {
     prepare: Duration,
+    prepare_end: Option<Instant>,
     drain: Duration,
     instances: usize,
 }
@@ -38,9 +39,38 @@ impl Budget {
         }
         Ok(Self {
             prepare,
+            prepare_end: None,
             drain,
             instances,
         })
+    }
+
+    /// 為本次切換指定更早的準備截止時間，不延長原預算，也不影響後續世代。
+    ///
+    /// ```
+    /// # fn main() -> Result<(), ferrum_runtime::RuntimeError> {
+    /// use std::time::{Duration, Instant};
+    /// let limit = Duration::from_secs(3);
+    /// let budget = ferrum_runtime::Budget::new(limit, limit, 2)?;
+    /// assert_ne!(budget, budget.prepare_before(Instant::now() + limit));
+    /// # Ok(()) }
+    /// ```
+    pub fn prepare_before(mut self, end: std::time::Instant) -> Self {
+        let end = Instant::from_std(end);
+        self.prepare_end = Some(self.prepare_end.map_or(end, |prior| prior.min(end)));
+        self
+    }
+
+    fn recurring(self) -> Self {
+        Self {
+            prepare_end: None,
+            ..self
+        }
+    }
+
+    fn deadline(self) -> Instant {
+        let own = Instant::now() + self.prepare;
+        self.prepare_end.map_or(own, |end| end.min(own))
     }
 }
 
@@ -213,6 +243,10 @@ impl<D: Lifecycle, T: PartialEq> Runtime<D, T> {
         F: FnOnce(&Plan, &BTreeMap<ModuleId, Arc<D::Instance>>) -> Result<T, RuntimeError>,
     {
         self.check_revision(revision)?;
+        let budget = budget.prepare_before(budget.deadline().into_std());
+        if Instant::now() >= budget.deadline() {
+            return Err(RuntimeError::Timeout(Phase::Prepare, None));
+        }
         let plan = self.registry.plan(selection)?;
         let current = self.published.current()?;
         let affected = current.as_deref().map_or_else(
@@ -235,8 +269,15 @@ impl<D: Lifecycle, T: PartialEq> Runtime<D, T> {
             && let Some(old) = current.as_deref()
         {
             let data = build(&plan, &self.active)?;
+            if Instant::now() >= budget.deadline() {
+                return Err(RuntimeError::Timeout(Phase::Prepare, None));
+            }
             self.revision = revision.get();
-            if old.data == data && self.budget == budget {
+            let unchanged = old.data == data && self.budget.recurring() == budget.recurring();
+            if Instant::now() >= budget.deadline() {
+                return Err(RuntimeError::Timeout(Phase::Prepare, None));
+            }
+            if unchanged {
                 return Ok(Outcome {
                     generation: old.id,
                     published: false,
@@ -247,6 +288,7 @@ impl<D: Lifecycle, T: PartialEq> Runtime<D, T> {
             drop(current);
             let next = Snapshot {
                 id: generation,
+                published_at: Instant::now(),
                 data,
                 plan,
                 cancellation: watch::Sender::new(false),
@@ -270,7 +312,7 @@ impl<D: Lifecycle, T: PartialEq> Runtime<D, T> {
     where
         F: FnOnce(&Plan, &BTreeMap<ModuleId, Arc<D::Instance>>) -> Result<T, RuntimeError>,
     {
-        let deadline = Instant::now() + budget.prepare;
+        let deadline = budget.deadline();
         if let Err(error) = self.prepare(&plan, &affected, generation, deadline).await {
             return Err(self.rollback(error, budget.drain).await);
         }
@@ -285,6 +327,7 @@ impl<D: Lifecycle, T: PartialEq> Runtime<D, T> {
         drop(instances);
         let next = Snapshot {
             id: generation,
+            published_at: Instant::now(),
             data,
             plan,
             cancellation: watch::Sender::new(false),
@@ -317,12 +360,12 @@ impl<D: Lifecycle, T: PartialEq> Runtime<D, T> {
         budget: Budget,
     ) -> Result<Outcome, RuntimeError> {
         let generation = next.id;
-        let current = match self.published.swap(Some(next)) {
+        let current = match self.published.swap(Some((next, budget.deadline()))) {
             Ok(previous) => previous,
             Err(error) => return Err(self.rollback(error, budget.drain).await),
         };
         self.commit(current, &affected);
-        self.budget = budget;
+        self.budget = budget.recurring();
         let cleanup_error = self.recover().await.err();
         Ok(Outcome {
             generation,
@@ -414,6 +457,34 @@ impl<D: Lifecycle, T: PartialEq> Runtime<D, T> {
         self.cleanup_until(Instant::now() + self.budget.drain).await
     }
 
+    /// 在父期限與本代排空期限的較早者前回收退場資源，不關閉目前服務。
+    /// 逾期或停止失敗會回報錯誤，尚未完成的實例仍由本執行環境隔離。
+    ///
+    /// ```
+    /// # #[tokio::main(flavor="current_thread")]
+    /// # async fn main() -> Result<(), ferrum_runtime::RuntimeError> {
+    /// use ferrum_runtime::{Budget, Lifecycle, Preparation, Registry, Runtime};
+    /// use ferrum_kernel::ModuleId;
+    /// use std::time::{Duration, Instant};
+    /// struct Local;
+    /// impl Lifecycle for Local {
+    ///     type Instance = ();
+    ///     type Error = std::convert::Infallible;
+    ///     async fn prepare(&self, _: &ModuleId, _: Preparation<'_, ()>) -> Result<(), Self::Error> { Ok(()) }
+    ///     async fn stop(&self, _: &ModuleId, _: &mut ()) -> Result<(), Self::Error> { Ok(()) }
+    /// }
+    /// let limit = Duration::from_secs(1);
+    /// let budget = Budget::new(limit, limit, 1)?;
+    /// let mut runtime: Runtime<Local, ()> = Runtime::new(Registry::default(), Local, budget);
+    /// runtime.recover_until(Instant::now() + limit).await?;
+    /// assert!(runtime.recover_until(Instant::now()).await.is_err());
+    /// # Ok(()) }
+    /// ```
+    pub async fn recover_until(&mut self, end: std::time::Instant) -> Result<(), RuntimeError> {
+        let deadline = Instant::from_std(end).min(Instant::now() + self.budget.drain);
+        self.cleanup_until(deadline).await
+    }
+
     async fn cleanup_until(&mut self, deadline: Instant) -> Result<(), RuntimeError> {
         if !self.cleanup.cancellations.is_empty() {
             drain_all(&self.cleanup.cancellations, deadline).await?;
@@ -429,7 +500,16 @@ impl<D: Lifecycle, T: PartialEq> Runtime<D, T> {
                 .await
                 .map_err(|_| expired())?
                 .map_err(|e| RuntimeError::Operation(id.clone(), Phase::Stop, Box::new(e)))?;
-            self.cleanup.resources.pop();
+            let stopped = self.cleanup.resources.pop();
+            if Instant::now() >= deadline {
+                return Err(RuntimeError::Timeout(
+                    Phase::Stop,
+                    stopped.map(|(id, _)| id),
+                ));
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(RuntimeError::Timeout(Phase::Drain, None));
         }
         Ok(())
     }
@@ -441,7 +521,36 @@ impl<D: Lifecycle, T: PartialEq> Runtime<D, T> {
     ///     -> Result<(), ferrum_runtime::RuntimeError> { rt.shutdown().await }
     /// ```
     pub async fn shutdown(&mut self) -> Result<(), RuntimeError> {
-        let deadline = Instant::now() + self.budget.drain;
+        self.shutdown_until((Instant::now() + self.budget.drain).into_std())
+            .await
+    }
+
+    /// 立即停止接單，使用父截止時間與本世代排空期限的較早者。
+    /// 以剩餘時間的一半等待租約自然釋放，再通知取消。逾期回報 [RuntimeError::Timeout]，
+    /// 保留尚未完成的清理工作，已停止的實例不會再停止一次。
+    ///
+    /// ```
+    /// # #[tokio::main(flavor="current_thread")]
+    /// # async fn main() -> Result<(), ferrum_runtime::RuntimeError> {
+    /// use ferrum_runtime::{Budget, Lifecycle, Preparation, Registry, Runtime};
+    /// use ferrum_kernel::ModuleId;
+    /// use std::time::{Duration, Instant};
+    /// struct Local;
+    /// impl Lifecycle for Local {
+    ///     type Instance = ();
+    ///     type Error = std::convert::Infallible;
+    ///     async fn prepare(&self, _: &ModuleId, _: Preparation<'_, ()>) -> Result<(), Self::Error> { Ok(()) }
+    ///     async fn stop(&self, _: &ModuleId, _: &mut ()) -> Result<(), Self::Error> { Ok(()) }
+    /// }
+    /// let limit = Duration::from_secs(1);
+    /// let budget = Budget::new(limit, limit, 1)?;
+    /// let mut runtime: Runtime<Local, ()> = Runtime::new(Registry::default(), Local, budget);
+    /// runtime.shutdown_until(Instant::now() + limit).await?;
+    /// assert!(runtime.reader().acquire().is_err());
+    /// # Ok(()) }
+    /// ```
+    pub async fn shutdown_until(&mut self, end: std::time::Instant) -> Result<(), RuntimeError> {
+        let deadline = Instant::from_std(end).min(Instant::now() + self.budget.drain);
         if !self.closed {
             let current = self.published.swap(None)?;
             self.closed = true;

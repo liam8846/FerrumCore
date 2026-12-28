@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrum_auth.sessions SET revoked=$2 WHERE id IN\n        (SELECT id FROM ferrum_auth.sessions WHERE account_id=$1 AND revoked IS NULL AND cleanup_at>$2\n         ORDER BY created DESC,id DESC OFFSET $3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5b662545e68f393512bbfc8814f73169d285b87fc3c9cfd93c7b2d9005e4ab58"
+}

@@ -1,5 +1,5 @@
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{
@@ -14,7 +14,7 @@ use tokio::{
     sync::Semaphore,
     time::{Instant, timeout_at},
 };
-use tower::{ServiceExt, limit::ConcurrencyLimit, timeout::Timeout};
+use tower::ServiceExt;
 
 use crate::ClientInfo;
 use crate::context::QueryParams;
@@ -24,37 +24,22 @@ use crate::integration::{Observer, Timing};
 use crate::policy::{
     OriginPolicy, apply_cors_headers, check_origin, resolve_client, valid_host, vary,
 };
-use crate::problem::{Language, finalize};
+use crate::problem::finalize;
 use crate::routes::Routes;
 
+mod limit;
+pub use limit::LoginLimit;
 pub(crate) mod route;
+#[cfg(test)]
+mod source_tests;
 
 use route::{Admission, RouteName};
 
 #[cfg(test)]
 mod tests;
 
-struct Bucket {
-    tokens: f64,
-    last: Instant,
-}
-
-impl Bucket {
-    fn take(&mut self, now: Instant, per_sec: u32, burst: u32) -> bool {
-        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
-        self.last = now;
-        let max_burst = f64::from(burst);
-        let clamped = self.tokens.min(max_burst);
-        self.tokens = (clamped + elapsed * f64::from(per_sec)).min(max_burst);
-        if self.tokens < 1.0 {
-            return false;
-        }
-        self.tokens -= 1.0;
-        true
-    }
-}
-
 struct DispatchContext {
+    deadline: Instant,
     ids: Identifiers,
     client: ClientInfo,
     query: QueryParams,
@@ -74,33 +59,70 @@ struct CorsResponse {
     credentials: bool,
 }
 
+impl CorsResponse {
+    fn for_origin(policy: &OriginPolicy, credentials: bool) -> Option<Self> {
+        match policy {
+            OriginPolicy::AllowCors(origin) | OriginPolicy::Preflight(origin) => Some(Self {
+                origin: origin.clone(),
+                credentials,
+            }),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) struct Gate {
+    #[cfg(feature = "http2")]
+    pub(crate) http2: bool,
     reader: Reader<Routes>,
     namespace: &'static str,
     waiting: Semaphore,
     running: Arc<Semaphore>,
-    rate: Mutex<Bucket>,
+    limits: limit::Limits,
     observer: Option<Observer>,
 }
 
 impl Gate {
+    #[cfg(feature = "http2")]
+    pub(crate) fn accepts_peer(&self, peer: IpAddr) -> bool {
+        self.reader.acquire().is_ok_and(|lease| {
+            lease
+                .data()
+                .settings
+                .trusted_proxies()
+                .iter()
+                .any(|net| net.contains(peer))
+        })
+    }
+
+    pub(crate) fn publish_limits(&self) -> Result<(), crate::ServerError> {
+        let lease = self.reader.acquire()?;
+        self.limits.publish(
+            &lease.data().settings,
+            lease.generation(),
+            lease.published_at(),
+        );
+        Ok(())
+    }
+
     pub(crate) fn new(
         reader: Reader<Routes>,
         capacity: usize,
-        burst: u32,
+        settings: &ferrum_config::Settings,
+        stats: Arc<crate::RateLimitStats>,
         namespace: &'static str,
         observer: Option<Observer>,
+        #[cfg(feature = "http2")] http2: bool,
     ) -> Self {
         Self {
             reader,
             namespace,
             observer,
+            #[cfg(feature = "http2")]
+            http2,
             waiting: Semaphore::new(capacity + 32),
             running: Arc::new(Semaphore::new(capacity)),
-            rate: Mutex::new(Bucket {
-                tokens: f64::from(burst),
-                last: Instant::now(),
-            }),
+            limits: limit::Limits::new(settings, stats),
         }
     }
 
@@ -115,7 +137,7 @@ impl Gate {
             .observer
             .as_ref()
             .map(|observer| Timing::new(observer, start));
-        let language = Language::preferred(request.headers());
+        let accept_language = request.headers().get(header::ACCEPT_LANGUAGE).cloned();
         let mut body_pending = !request.body().is_end_stream();
         let preflight = request.method() == Method::OPTIONS;
         let (outcome, https, cors) = match self
@@ -127,7 +149,13 @@ impl Gate {
         };
         let (name, response) = outcome;
         let close = body_pending && response.extensions().get::<BodyConsumed>().is_none();
-        let mut response = finalize(response, ids, language, self.namespace, https);
+        let mut response = finalize(
+            response,
+            ids,
+            accept_language.as_ref(),
+            self.namespace,
+            https,
+        );
         let headers = response.headers_mut();
         vary(headers, "Origin");
         if preflight {
@@ -152,6 +180,10 @@ impl Gate {
 
     fn inspect_frame(&self, request: &Request<Body>) -> Result<(), StatusCode> {
         let headers = request.headers();
+        #[cfg(feature = "http2")]
+        if self.http2 && (headers.len() > 64 || request.method() == Method::CONNECT) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
         if headers.get_all(header::CONTENT_TYPE).iter().count() > 1 {
             return Err(StatusCode::BAD_REQUEST);
         }
@@ -166,16 +198,61 @@ impl Gate {
         Ok(())
     }
 
-    fn take_rate(&self, per_sec: u32, burst: u32) -> Result<(), StatusCode> {
-        if !self
-            .rate
-            .lock()
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-            .take(Instant::now(), per_sec, burst)
-        {
-            return Err(StatusCode::TOO_MANY_REQUESTS);
+    fn check_source(
+        &self,
+        path: &str,
+        client: ClientInfo,
+        preflight: bool,
+        lease: &ferrum_runtime::Lease<Routes>,
+    ) -> Result<(), StatusCode> {
+        if client.proxy_fallback {
+            self.limits.proxy_fallback();
+        }
+        if is_probe(path) {
+            return Ok(());
+        }
+        let settings = &lease.data().settings;
+        self.limits.source(
+            client.client_ip(),
+            settings,
+            lease.generation(),
+            lease.published_at(),
+        )?;
+        if preflight {
+            self.limits
+                .shared(settings, lease.generation(), true, lease.published_at())?;
         }
         Ok(())
+    }
+
+    #[cfg(feature = "redis")]
+    async fn distributed(
+        &self,
+        path: &str,
+        post: bool,
+        ip: IpAddr,
+        deadline: Instant,
+        lease: &mut ferrum_runtime::Lease<Routes>,
+    ) -> Option<Response> {
+        use ferrum_error::FerrumError;
+        let quotas = self.limits.distributed()?;
+        if is_probe(path) {
+            return None;
+        }
+        let login = post && path == crate::SessionRoute::Login.contract().2;
+        let result = tokio::select! {
+            biased;
+            ()=lease.cancelled()=>Err(ferrum_redis::RedisError::Unknown),
+            result=quotas.check(ip,login,deadline.into_std())=>result,
+        };
+        match result {
+            Ok(true) => None,
+            Ok(false) => Some(rejection(StatusCode::TOO_MANY_REQUESTS)),
+            Err(error) => Some(
+                crate::ApiError::new(StatusCode::SERVICE_UNAVAILABLE, error.metadata().code())
+                    .into_response(),
+            ),
+        }
     }
 
     async fn dispatch(
@@ -197,9 +274,30 @@ impl Gate {
             .reader
             .acquire()
             .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, false))?;
+        let deadline = start + lease.data().settings.request_timeout();
         let (client, origin_policy) = request_origin(&request, peer_ip, &lease.data().settings)?;
         let https = client.is_https();
         let allow_credentials = https && lease.data().settings.allow_credentials();
+        let cors = CorsResponse::for_origin(&origin_policy, allow_credentials);
+        let preflight = matches!(origin_policy, OriginPolicy::Preflight(_));
+        if let Err(status) = self.check_source(request.uri().path(), client, preflight, &lease) {
+            drain_on_reject(request, drain_until(start, deadline), body_pending).await;
+            return Ok(dispatch_outcome(rejection(status), cors, https));
+        }
+        #[cfg(feature = "redis")]
+        if let Some(response) = self
+            .distributed(
+                request.uri().path(),
+                request.method() == Method::POST,
+                client.client_ip(),
+                queue_until(start, deadline),
+                &mut lease,
+            )
+            .await
+        {
+            drain_on_reject(request, drain_until(start, deadline), body_pending).await;
+            return Ok(dispatch_outcome(response, cors, https));
+        }
         if let OriginPolicy::Preflight(origin) = origin_policy {
             let response =
                 preflight_response(&origin, &lease.data().router, request, allow_credentials).await;
@@ -210,13 +308,6 @@ impl Gate {
                 cors: None,
             });
         }
-        let cors = match &origin_policy {
-            OriginPolicy::AllowCors(origin) => Some(CorsResponse {
-                origin: origin.clone(),
-                credentials: allow_credentials,
-            }),
-            _ => None,
-        };
         let response = match QueryParams::parse(request.uri().query()) {
             Ok(query) => self
                 .dispatch_route(
@@ -225,6 +316,7 @@ impl Gate {
                     body_pending,
                     &mut lease,
                     DispatchContext {
+                        deadline,
                         ids,
                         client,
                         query,
@@ -248,52 +340,73 @@ impl Gate {
         ctx: DispatchContext,
     ) -> Result<Response, StatusCode> {
         let routes = lease.data();
-        if let Err(status) = self.check_admission(routes, &request) {
-            drain_on_reject(request, start, body_pending).await;
-            return Err(status);
+        if let Err(status) = self.check_admission(lease, &request) {
+            drain_on_reject(request, drain_until(start, ctx.deadline), body_pending).await;
+            return Ok(rejection(status));
         }
-        let deadline = start + routes.settings.request_timeout();
-        request.extensions_mut().insert(Admission {
-            ids: ctx.ids,
-            client: ctx.client,
-            query: ctx.query,
-            start,
+        let deadline = ctx.deadline;
+        let queue_deadline = queue_until(start, deadline);
+        let probe_request = is_probe(request.uri().path());
+        let mutation = if probe_request {
+            None
+        } else {
+            let mutation = crate::context::Mutation::default();
+            request.extensions_mut().insert(Admission {
+                mutation: mutation.clone(),
+                ids: ctx.ids,
+                client: ctx.client,
+                query: ctx.query,
+                drain_until: drain_until(start, deadline),
+                deadline,
+                origin: ctx.origin,
+                allow_credentials: ctx.allow_credentials,
+            });
+            Some(mutation)
+        };
+        let work = execute_service(
+            routes.router.clone(),
+            Arc::clone(&self.running),
+            request,
+            queue_deadline,
             deadline,
-            origin: ctx.origin,
-            allow_credentials: ctx.allow_credentials,
-        });
-        let queue_deadline = deadline.min(start + Duration::from_millis(100));
-        let service =
-            ConcurrencyLimit::with_semaphore(routes.router.clone(), Arc::clone(&self.running));
-        let work = execute_service(service, request, queue_deadline, deadline);
-        tokio::select! {
+        );
+        let outcome = tokio::select! {
             biased;
             ()=lease.cancelled()=>Err(StatusCode::SERVICE_UNAVAILABLE),
             result=work=>result,
+        };
+        match (outcome, mutation.as_ref().and_then(|m| m.pending())) {
+            (Err(_), Some(code)) => {
+                Ok(crate::ApiError::new(StatusCode::SERVICE_UNAVAILABLE, code).into_response())
+            }
+            (result, _) => result,
         }
     }
 
-    fn check_admission(&self, routes: &Routes, request: &Request<Body>) -> Result<(), StatusCode> {
+    fn check_admission(
+        &self,
+        lease: &ferrum_runtime::Lease<Routes>,
+        request: &Request<Body>,
+    ) -> Result<(), StatusCode> {
+        let routes = lease.data();
         let path = request.uri().path();
-        let is_probe = matches!(path, "/health/startup" | "/health/live" | "/health/ready");
-        if !is_probe {
-            self.take_rate(
-                routes.settings.rate_limit_per_sec(),
-                routes.settings.rate_limit_burst(),
+        if !is_probe(path) {
+            self.limits.shared(
+                &routes.settings,
+                lease.generation(),
+                false,
+                lease.published_at(),
             )?;
         }
-        if path.starts_with("/api/")
-            && !routes
-                .health
-                .read()
-                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-                .snapshot(std::time::Instant::now())
-                .ready()
-        {
+        if path.starts_with("/api/") && !routes.health.is_ready() {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
         Ok(())
     }
+}
+
+fn is_probe(path: &str) -> bool {
+    matches!(path, "/health/startup" | "/health/live" | "/health/ready")
 }
 
 fn request_origin(
@@ -304,13 +417,14 @@ fn request_origin(
     let headers = request.headers();
     let client = resolve_client(peer_ip, headers, settings.trusted_proxies());
     let https = client.is_https();
-    let host =
+    let (host, port) =
         valid_host(request, settings.allowed_hosts()).ok_or((StatusCode::BAD_REQUEST, https))?;
     let preflight = request.method() == Method::OPTIONS
         && headers.contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
     let origin = check_origin(
         headers,
-        &host,
+        host,
+        port,
         &client,
         settings.allowed_origins(),
         preflight,
@@ -319,11 +433,28 @@ fn request_origin(
     Ok((client, origin))
 }
 
+fn rejection(status: StatusCode) -> Response {
+    let mut response = status.into_response();
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, header::HeaderValue::from_static("1"));
+    }
+    response
+}
+
 fn dispatch_outcome(
     mut response: Response,
     cors: Option<CorsResponse>,
     https: bool,
 ) -> DispatchOutcome {
+    if response.status() == StatusCode::TOO_MANY_REQUESTS
+        && !response.headers().contains_key(header::RETRY_AFTER)
+    {
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, header::HeaderValue::from_static("1"));
+    }
     let name = response
         .extensions()
         .get::<RouteName>()
@@ -356,25 +487,31 @@ fn content_length(headers: &axum::http::HeaderMap) -> Result<Option<u64>, Status
 }
 
 async fn execute_service(
-    service: ConcurrencyLimit<axum::Router>,
+    router: axum::Router,
+    running: Arc<Semaphore>,
     request: Request<Body>,
     queue_deadline: Instant,
     deadline: Instant,
 ) -> Result<Response, StatusCode> {
-    let Ok(ready) = timeout_at(
-        queue_deadline,
-        ServiceExt::<Request<Body>>::ready_oneshot(service),
-    )
-    .await
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let now = Instant::now();
-    if now >= queue_deadline {
+    let _permit = timeout_at(queue_deadline, running.acquire_owned())
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if Instant::now() >= queue_deadline {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-    Timeout::new(ready, deadline - now)
-        .oneshot(request)
-        .await
-        .map_err(|_| StatusCode::GATEWAY_TIMEOUT)
+    let work = router.oneshot(request);
+    tokio::pin!(work);
+    let guarded = std::future::poll_fn(|cx| {
+        if Instant::now() >= deadline {
+            return std::task::Poll::Ready(None);
+        }
+        work.as_mut().poll(cx).map(Some)
+    });
+    match timeout_at(deadline, guarded).await {
+        Ok(Some(Ok(response))) if Instant::now() < deadline => Ok(response),
+        _ => Err(StatusCode::GATEWAY_TIMEOUT),
+    }
 }
 
 async fn preflight_response(
@@ -446,25 +583,30 @@ fn allowed_cors_header(name: &str, credentials: bool) -> bool {
         || (credentials && name.eq_ignore_ascii_case(CSRF_HEADER))
 }
 
-async fn drain_on_reject(request: Request<Body>, start: Instant, body_pending: &mut bool) {
+fn queue_until(start: Instant, deadline: Instant) -> Instant {
+    deadline.min(start + Duration::from_millis(100))
+}
+
+fn drain_until(start: Instant, deadline: Instant) -> Instant {
+    deadline.min(start + Duration::from_millis(10))
+}
+
+async fn drain_on_reject(request: Request<Body>, until: Instant, body_pending: &mut bool) {
     if *body_pending {
-        *body_pending = !drain_limited(request, start).await;
+        *body_pending = !drain_limited(request, until).await;
     }
 }
 
-async fn drain_limited(request: Request<Body>, start: Instant) -> bool {
+async fn drain_limited(request: Request<Body>, until: Instant) -> bool {
     const LIMIT: usize = 1024;
-    if request.headers().contains_key(header::EXPECT)
+    if Instant::now() >= until
+        || request.headers().contains_key(header::EXPECT)
         || !matches!(request.body().size_hint().upper(), Some(size) if size <= LIMIT as u64)
     {
         return false;
     }
     matches!(
-        timeout_at(
-            start + Duration::from_millis(10),
-            axum::body::to_bytes(request.into_body(), LIMIT),
-        )
-        .await,
+        timeout_at(until, axum::body::to_bytes(request.into_body(), LIMIT)).await,
         Ok(Ok(_))
     )
 }

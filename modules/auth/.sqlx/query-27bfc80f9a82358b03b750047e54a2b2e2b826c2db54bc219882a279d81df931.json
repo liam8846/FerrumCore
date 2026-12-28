@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id,revision,phc FROM ferrum_auth.accounts\n                WHERE login=$1 AND NOT disabled AND (blocked_until IS NULL OR\n                blocked_until <= (extract(epoch FROM clock_timestamp())*1000000)::bigint)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ferrum_auth.accounts",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ferrum_auth.accounts",
+            "name": "revision"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "phc",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ferrum_auth.accounts",
+            "name": "phc"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "27bfc80f9a82358b03b750047e54a2b2e2b826c2db54bc219882a279d81df931"
+}

@@ -7,61 +7,71 @@ use ferrum_http::{Application, ServerError};
 
 #[cfg(feature = "example")]
 mod example;
+#[cfg(feature = "jwt")]
+mod identity;
 #[cfg(feature = "metrics")]
 mod metrics;
 #[cfg(feature = "postgres")]
 mod postgres;
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    let log_options =
-        ferrum_observability::LogOptions::default().allow_target_prefix(env!("CARGO_CRATE_NAME"));
-    let Ok(logs) = ferrum_observability::install_with(log_options) else {
-        return ExitCode::FAILURE;
-    };
-    let status = match start().await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            let code = error.code();
-            ferrum_observability::event("server.failed", Some(code));
-            if std::env::args_os().skip(1).any(|arg| arg == "--check") {
-                use std::io::Write;
-                let _ = writeln!(std::io::stderr().lock(), "檢查未通過：{code}");
-            }
-            ExitCode::FAILURE
-        }
-    };
-    if !matches!(
-        tokio::task::spawn_blocking(move || logs.flush()).await,
-        Ok(Ok(()))
-    ) {
-        return ExitCode::FAILURE;
-    }
-    status
+fn main() -> ExitCode {
+    ferrum_http::bootstrap_with_plan(env!("CARGO_CRATE_NAME"), start)
 }
 
 #[derive(Default)]
 struct RuntimeDeps {
+    #[cfg(feature = "auth")]
+    stats: std::sync::Arc<ferrum_module_auth::SessionStats>,
     #[cfg(feature = "postgres")]
     database: Option<std::sync::Arc<ferrum_db_postgres::Database>>,
 }
 
 fn assemble(deps: &RuntimeDeps) -> Result<Application, ServerError> {
     let application = Application::default();
+    #[cfg(feature = "redis")]
+    let application = application.with_redis();
+    #[cfg(feature = "openapi")]
+    let catalog = ferrum_openapi::Catalog::default();
+    #[cfg(all(any(feature = "example", feature = "jwt"), feature = "openapi"))]
+    let mut catalog = catalog;
+    #[cfg(feature = "jwt")]
+    let application = identity::register(
+        application,
+        #[cfg(feature = "openapi")]
+        &mut catalog,
+    )?;
     #[cfg(feature = "example")]
     let application = {
         #[cfg(feature = "postgres")]
         let store = deps.database.clone();
         #[cfg(not(feature = "postgres"))]
         let store = ();
-        example::register(application, store)?
+        example::register(
+            application,
+            store,
+            #[cfg(feature = "openapi")]
+            &mut catalog,
+        )?
     };
     #[cfg(not(feature = "postgres"))]
     let _ = deps;
     #[cfg(all(feature = "postgres", not(feature = "example")))]
     let _ = &deps.database;
-    #[cfg(all(feature = "openapi", not(feature = "example")))]
-    let application = ferrum_openapi::Catalog::default().attach(application)?;
+    #[cfg(all(feature = "auth", feature = "openapi"))]
+    let application = ferrum_module_auth::SessionHttp::attach_openapi_observed(
+        application,
+        deps.database.clone(),
+        catalog,
+        deps.stats.clone(),
+    )?;
+    #[cfg(all(feature = "auth", not(feature = "openapi")))]
+    let application = ferrum_module_auth::SessionHttp::attach_observed(
+        application,
+        deps.database.clone(),
+        deps.stats.clone(),
+    )?;
+    #[cfg(all(not(feature = "auth"), feature = "openapi"))]
+    let application = catalog.attach(application)?;
     Ok(application)
 }
 
@@ -91,39 +101,58 @@ fn enabled(key: &str, mode: &str) -> Result<bool, ServerError> {
     }
 }
 
-async fn start() -> Result<(), ServerError> {
+async fn start(plan: &mut ferrum_http::ServerPlan) -> Result<(), ServerError> {
+    let end = plan.prepare().await?;
     if std::env::args_os()
         .skip(1)
         .any(|arg| arg == "--schema" || arg == "--openapi")
     {
-        let application = assemble(&RuntimeDeps::default())?;
-        return ferrum_http::run(application).await;
+        return plan.run(assemble(&RuntimeDeps::default())?).await;
     }
     let metrics_kind = parse_metrics_kind()?;
     let required = enabled("FERRUM_POSTGRES", "required")?;
     if (metrics_kind != MetricsKind::Off && !cfg!(feature = "metrics"))
         || (required && !cfg!(feature = "postgres"))
+        || std::time::Instant::now() >= end
     {
         return Err(ServerError::Argument);
     }
     #[cfg(feature = "postgres")]
-    let database = postgres::connect(required).await?;
+    let database = postgres::connect(required, end).await?;
     let deps = RuntimeDeps {
+        #[cfg(feature = "auth")]
+        stats: Default::default(),
         #[cfg(feature = "postgres")]
         database: database.clone(),
     };
-    let application = assemble(&deps)?;
     #[cfg(feature = "metrics")]
-    let (application, report) = metrics::install(application, metrics_kind)?;
+    let mut report = None;
+    let result = async {
+        let application = assemble(&deps)?;
+        #[cfg(feature = "metrics")]
+        let application = {
+            let (installed, output) = metrics::install(
+                application,
+                metrics_kind,
+                #[cfg(feature = "auth")]
+                deps.stats,
+            )?;
+            report = output;
+            installed
+        };
+        #[cfg(feature = "postgres")]
+        let application = postgres::attach(application, database.as_ref())?;
+        plan.run(application).await
+    }
+    .await;
     #[cfg(feature = "postgres")]
-    let application = postgres::attach(application, database.as_ref())?;
-    let result = ferrum_http::run(application).await;
-    #[cfg(feature = "postgres")]
-    let closed = postgres::close(database).await;
+    let closed = postgres::close(database, plan.shutdown_deadline()).await;
     #[cfg(feature = "metrics")]
-    metrics::finish(report);
+    let delivered = metrics::finish(report, plan.shutdown_deadline()).await;
     result?;
     #[cfg(feature = "postgres")]
     closed?;
+    #[cfg(feature = "metrics")]
+    delivered?;
     Ok(())
 }

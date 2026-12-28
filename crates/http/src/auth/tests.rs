@@ -2,7 +2,7 @@ use axum::http::{HeaderValue, header};
 
 use super::*;
 use crate::context::{Reply, RequestContext};
-use crate::endpoint::{Endpoint, HttpMethod};
+use crate::endpoint::Endpoint;
 use crate::fixtures::{ENABLED, application, descriptor, ids, local, settings};
 use crate::routes::Application;
 use crate::service::{Service, check};
@@ -10,6 +10,30 @@ use crate::service::{Service, check};
 mod route_authorization;
 
 struct StaticBearer;
+
+proptest::proptest! {
+    #[test]
+    fn authorization_cannot_be_crowded_out_or_formatted(before in 0usize..40) {
+        let mut map = HeaderMap::new();
+        for n in 0..=40 {
+            if n == before {
+                map.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer example-value"));
+            }
+            let key = header::HeaderName::from_bytes(format!("x-key-{n}").as_bytes()).expect("合法自訂標頭");
+            map.insert(key, HeaderValue::from_static("example-header"));
+        }
+        let parsed = AuthHeaders::from_header_map(&map);
+        assert_eq!(parsed.headers.len(), MAX_AUTH_HEADERS);
+        assert_eq!(parsed.bearer_token(), Some("example-value"));
+        assert_eq!(parsed, parsed.clone());
+        let debug = format!("{parsed:#?}");
+        assert!(!debug.contains("example") && !debug.contains("x-key"));
+        map.append(header::AUTHORIZATION, HeaderValue::from_static("Bearer duplicate"));
+        let duplicate = AuthHeaders::from_header_map(&map);
+        assert!(duplicate.authorization().is_none());
+        assert_ne!(parsed, duplicate);
+    }
+}
 
 impl Authenticator for StaticBearer {
     fn authenticate<'a>(
@@ -83,8 +107,7 @@ async fn authenticator_fn_and_reply_headers_work_end_to_end() -> Result<(), crat
             _ => Err(ApiError::unauthorized()),
         }
     });
-    let create_op = Endpoint::public_json_with_context(
-        HttpMethod::Post,
+    let create_op = Endpoint::post(
         "demo.create_item",
         "/api/v1/items",
         |ctx: RequestContext, name: String| async move {
@@ -135,8 +158,7 @@ async fn authenticator_fn_and_reply_headers_work_end_to_end() -> Result<(), crat
 #[test]
 fn protected_endpoints_fail_closed_when_authenticator_is_missing() -> Result<(), crate::ServerError>
 {
-    let read_op = Endpoint::public_query(
-        HttpMethod::Get,
+    let read_op = Endpoint::get(
         "demo.orders",
         "/api/v1/orders",
         |ctx: RequestContext| async move {
@@ -152,9 +174,13 @@ fn protected_endpoints_fail_closed_when_authenticator_is_missing() -> Result<(),
     assert!(check(&app, &settings(ENABLED)).is_err());
     assert!(check(&app, &settings("")).is_err());
     assert!(
-        Endpoint::public_json("demo.a", "/api/v1/a", |v: u8| Ok(v))?
-            .require_scope("Bad")
-            .is_err()
+        Endpoint::post(
+            "demo.a",
+            "/api/v1/a",
+            |_, v: u8| async move { Ok(Reply::ok(v)) }
+        )?
+        .require_scope("Bad")
+        .is_err()
     );
     assert!(
         application()
@@ -167,8 +193,7 @@ fn protected_endpoints_fail_closed_when_authenticator_is_missing() -> Result<(),
 
 #[tokio::test]
 async fn authenticator_enforces_401_403_and_injects_principal() -> Result<(), crate::ServerError> {
-    let read_op = Endpoint::public_query(
-        HttpMethod::Get,
+    let read_op = Endpoint::get(
         "demo.orders",
         "/api/v1/orders",
         |ctx: RequestContext| async move {
@@ -180,8 +205,7 @@ async fn authenticator_enforces_401_403_and_injects_principal() -> Result<(), cr
         },
     )?
     .require_scope("orders.read")?;
-    let write_op = Endpoint::public_json_with_context(
-        HttpMethod::Post,
+    let write_op = Endpoint::post(
         "demo.write_orders",
         "/api/v1/orders",
         |ctx: RequestContext, value: String| async move {

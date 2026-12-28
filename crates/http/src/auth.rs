@@ -4,8 +4,13 @@ use std::pin::Pin;
 
 use axum::http::{HeaderMap, StatusCode};
 use ferrum_error::error_code;
+use ferrum_kernel::MAX_PRINCIPAL_SCOPES;
+use secrecy::{ExposeSecret, SecretString};
 
 use crate::{ApiError, ClientInfo};
+
+mod namespace;
+pub use namespace::SessionRoute;
 
 #[cfg(test)]
 mod tests;
@@ -13,7 +18,6 @@ mod tests;
 const MAX_AUTH_HEADERS: usize = 16;
 const MAX_AUTH_VALUE_LEN: usize = 4096;
 const MAX_SUBJECT_LEN: usize = 128;
-const MAX_SCOPES: usize = 64;
 const MAX_SCOPE_LEN: usize = 64;
 
 /// 端點所需的存取驗證層級。預設為公開，不接受隱含降級。
@@ -60,7 +64,7 @@ impl Principal {
         }
         let mut collected = BTreeSet::new();
         for scope in scopes {
-            if !valid_scope(&scope) || collected.len() >= MAX_SCOPES {
+            if !valid_scope(&scope) || collected.len() >= MAX_PRINCIPAL_SCOPES {
                 return Err(ApiError::new(
                     StatusCode::UNAUTHORIZED,
                     error_code!("http.unauthorized"),
@@ -91,15 +95,39 @@ impl Principal {
 }
 
 /// 傳遞至驗證器的受控標頭視圖，只保留 `authorization` 與單值 `x-*` 標頭。
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Default)]
 pub struct AuthHeaders {
-    headers: BTreeMap<String, String>,
+    headers: BTreeMap<String, SecretString>,
 }
+
+impl std::fmt::Debug for AuthHeaders {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthHeaders")
+            .field("count", &self.headers.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for AuthHeaders {
+    fn eq(&self, other: &Self) -> bool {
+        self.headers.len() == other.headers.len()
+            && self.headers.iter().all(|(k, v)| {
+                other
+                    .headers
+                    .get(k)
+                    .is_some_and(|w| v.expose_secret() == w.expose_secret())
+            })
+    }
+}
+
+impl Eq for AuthHeaders {}
 
 impl AuthHeaders {
     /// 取得單值 `Authorization` 標頭內容。
     pub fn authorization(&self) -> Option<&str> {
-        self.headers.get("authorization").map(String::as_str)
+        self.headers
+            .get("authorization")
+            .map(ExposeSecret::expose_secret)
     }
 
     /// 依 `Bearer <token>` 格式解析單值認證權杖，拒絕空白或含控制字元內容。
@@ -121,19 +149,17 @@ impl AuthHeaders {
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .get(&name.to_ascii_lowercase())
-            .map(String::as_str)
+            .map(ExposeSecret::expose_secret)
     }
 
     pub(crate) fn from_header_map(map: &HeaderMap) -> Self {
         let mut headers = BTreeMap::new();
-        for key in map.keys() {
+        let custom = map.keys().filter(|key| key.as_str().starts_with("x-"));
+        for key in std::iter::once(&axum::http::header::AUTHORIZATION).chain(custom) {
             if headers.len() >= MAX_AUTH_HEADERS {
                 break;
             }
             let lower = key.as_str();
-            if lower != "authorization" && !lower.starts_with("x-") {
-                continue;
-            }
             let mut values = map.get_all(key).iter();
             let Some(first) = values.next() else {
                 continue;
@@ -150,7 +176,7 @@ impl AuthHeaders {
             {
                 continue;
             }
-            headers.insert(lower.to_owned(), text.to_owned());
+            headers.insert(lower.to_owned(), SecretString::from(text));
         }
         Self { headers }
     }

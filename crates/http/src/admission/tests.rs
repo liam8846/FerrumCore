@@ -4,6 +4,19 @@ use serde_json::json;
 use super::*;
 use crate::fixtures::{ENABLED, ids, json, local, post, probe, start};
 
+mod deadlines;
+
+proptest::proptest! {
+    #[test]
+    fn distributed_limits_and_service_queue_consume_one_budget(ms in 0u64..30000) {
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(ms);
+        let until = queue_until(start, deadline);
+        proptest::prop_assert_eq!(until - start, Duration::from_millis(ms.min(100)));
+        proptest::prop_assert_eq!(queue_until(start, until), until);
+    }
+}
+
 #[tokio::test]
 async fn missing_duplicate_or_external_hosts_never_reach_handlers() {
     let service = start("").await;
@@ -37,7 +50,7 @@ async fn missing_duplicate_or_external_hosts_never_reach_handlers() {
         .insert(header::HOST, HeaderValue::from_static("127.0.0.1:3000"));
     assert_eq!(
         valid_host(&request, &allowed),
-        Some("127.0.0.1:3000".to_owned())
+        Some(("127.0.0.1", Some(3000)))
     );
     *request.uri_mut() = "http://example.invalid/health/live"
         .parse()
@@ -45,11 +58,40 @@ async fn missing_duplicate_or_external_hosts_never_reach_handlers() {
     assert!(valid_host(&request, &allowed).is_none());
 }
 
+#[tokio::test(start_paused = true)]
+async fn interrupted_mutation_keeps_the_first_result_unknown_code() {
+    use crate::fixtures::{PATH, descriptor, settings};
+    use crate::{Application, Endpoint, Reply, service::Service};
+    let route = Endpoint::post("demo.write", PATH, |ctx, _: serde_json::Value| async move {
+        ctx.mark_mutation(ferrum_error::error_code!("demo.result_unknown"));
+        ctx.mark_mutation(ferrum_error::error_code!("demo.other"));
+        std::future::pending::<Result<Reply<bool>, crate::ApiError>>().await
+    })
+    .expect("寫入路由")
+    .public();
+    let app = Application::default()
+        .register(descriptor(), [route])
+        .expect("測試應用");
+    let service = Service::start(app, settings(ENABLED))
+        .await
+        .expect("啟動服務");
+    let response = service.gate.respond(post("{}"), ids(), local()).await;
+    assert_eq!(response.status(), 503);
+    assert!(!response.headers().contains_key(header::RETRY_AFTER));
+    assert_eq!(
+        json(response).await.get("code"),
+        Some(&json!("demo.result_unknown"))
+    );
+}
+
 struct Pending;
 
 #[tokio::test(start_paused = true)]
 async fn rate_rejection_closes_unread_post_but_preserves_normal_reuse() {
-    let service = start(ENABLED).await;
+    let service = start(&format!(
+        "[http]\nper_ip_rate_per_sec=128\nper_ip_burst=256\n{ENABLED}"
+    ))
+    .await;
     let gate = &service.gate;
     let success = gate.respond(post(r#"{"value":1}"#), ids(), local()).await;
     assert_eq!(success.status(), 200);
@@ -178,11 +220,15 @@ async fn full_queue_rejects_immediately_and_capacity_recovers_after_timeout() {
 #[tokio::test(start_paused = true)]
 async fn rate_is_separate_from_capacity_and_refills_at_a_bounded_rate() {
     let service = start(ENABLED).await;
-    for _ in 0..256 {
+    for i in 0..256u16 {
         assert_eq!(
             service
                 .gate
-                .respond(post(r#"{"value":1}"#), ids(), local())
+                .respond(
+                    post(r#"{"value":1}"#),
+                    ids(),
+                    IpAddr::from([192, 0, 2, (i / 32) as u8])
+                )
                 .await
                 .status(),
             200
@@ -239,8 +285,12 @@ async fn unknown_endpoint_consumes_small_body_and_bounds_pending_wait() {
 
 #[tokio::test(start_paused = true)]
 async fn rate_limit_keeps_only_drained_connections_reusable() {
-    let service = start(ENABLED).await;
-    service.gate.rate.lock().expect("速率桶").tokens = 0.0;
+    let service = start(&format!("[http]\nrate_limit_burst=1\n{ENABLED}")).await;
+    let first = service
+        .gate
+        .respond(post(r#"{"value":1}"#), ids(), IpAddr::from([192, 0, 2, 1]))
+        .await;
+    assert_eq!(first.status(), 200);
     let mut waiting = post("{}");
     waiting
         .headers_mut()

@@ -8,6 +8,7 @@ use crate::{Phase, Plan, RuntimeError};
 
 pub(crate) struct Snapshot<T> {
     pub(crate) id: GenerationId,
+    pub(crate) published_at: Instant,
     pub(crate) data: T,
     pub(crate) plan: Plan,
     pub(crate) cancellation: watch::Sender<bool>,
@@ -49,6 +50,17 @@ pub struct Lease<T> {
 }
 
 impl<T> Lease<T> {
+    /// 快照在發布鎖內切換的單調時間，供跨世代的額度結算使用。
+    ///
+    /// ```
+    /// fn check(lease: &ferrum_runtime::Lease<()>) {
+    ///     assert!(lease.published_at() <= tokio::time::Instant::now());
+    /// }
+    /// ```
+    pub fn published_at(&self) -> Instant {
+        self.snapshot.published_at
+    }
+
     /// 本次工作使用的世代。
     pub fn generation(&self) -> GenerationId {
         self.snapshot.id
@@ -96,10 +108,17 @@ impl<T> Publisher<T> {
 
     pub(crate) fn swap(
         &self,
-        next: Option<Snapshot<T>>,
+        next: Option<(Snapshot<T>, Instant)>,
     ) -> Result<Option<Arc<Snapshot<T>>>, RuntimeError> {
-        let next = next.map(Arc::new);
         let mut guard = self.0.write().map_err(|_| RuntimeError::InvalidState)?;
+        let now = Instant::now();
+        if next.as_ref().is_some_and(|(_, end)| now >= *end) {
+            return Err(RuntimeError::Timeout(Phase::Prepare, None));
+        }
+        let next = next.map(|(mut snapshot, _)| {
+            snapshot.published_at = now;
+            Arc::new(snapshot)
+        });
         Ok(std::mem::replace(&mut *guard, next))
     }
 }
@@ -123,7 +142,7 @@ pub(crate) async fn drain_all(
             cancellation.closed().await;
         }
     };
-    if timeout_at(signal, wait_all).await.is_ok() {
+    if timeout_at(signal, wait_all).await.is_ok() && Instant::now() < deadline {
         return Ok(());
     }
     for cancellation in cancellations {
@@ -134,7 +153,9 @@ pub(crate) async fn drain_all(
             cancellation.closed().await;
         }
     };
-    timeout_at(deadline, wait_rest)
-        .await
-        .map_err(|_| RuntimeError::Timeout(Phase::Drain, None))
+    if timeout_at(deadline, wait_rest).await.is_ok() && Instant::now() < deadline {
+        Ok(())
+    } else {
+        Err(RuntimeError::Timeout(Phase::Drain, None))
+    }
 }

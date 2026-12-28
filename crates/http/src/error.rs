@@ -10,6 +10,9 @@ use ferrum_validation::ValidationErrors;
 use crate::CookieName;
 use crate::cookie::{CookieChanges, invalid_cookie_output};
 
+mod diagnostic;
+pub use diagnostic::{ModuleConfigDiagnostic, ModuleConfigIssue, RouteDiagnostic, RouteIssue};
+
 #[cfg(test)]
 mod tests;
 
@@ -49,9 +52,9 @@ impl ApiError {
             ErrorCategory::Conflict => StatusCode::CONFLICT,
             ErrorCategory::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             ErrorCategory::Timeout => StatusCode::GATEWAY_TIMEOUT,
-            ErrorCategory::Unavailable | ErrorCategory::ResourceExhausted => {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
+            ErrorCategory::ResultUnknown
+            | ErrorCategory::Unavailable
+            | ErrorCategory::ResourceExhausted => StatusCode::SERVICE_UNAVAILABLE,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         Self {
@@ -147,8 +150,11 @@ pub enum ServerError {
     #[error("本機服務資源無法使用")]
     Io(#[from] std::io::Error),
     /// 靜態路由缺少必要資訊、衝突或超出上限。
-    #[error("路由登錄不符合契約")]
-    InvalidRoute,
+    #[error("{0}")]
+    InvalidRoute(Box<RouteDiagnostic>),
+    /// 模組自訂設定區段未通過結構或語意驗證。
+    #[error("{0}")]
+    ModuleConfig(Box<ModuleConfigDiagnostic>),
     /// 連接埠或併發容量已變更，不支援熱更新。
     #[error("變更需要重新啟動服務")]
     RestartRequired,
@@ -170,6 +176,67 @@ pub enum ServerError {
 }
 
 impl ServerError {
+    /// 維護工作無法繼續時記錄固定錯誤碼，並要求服務停止接受新請求。
+    ///
+    /// ```
+    /// use ferrum_http::ServerError;
+    /// let error = ServerError::maintenance_failed(&ServerError::State);
+    /// assert!(matches!(error, ServerError::Dependency));
+    /// ```
+    pub fn maintenance_failed(error: &impl FerrumError) -> Self {
+        ferrum_observability::event("maintenance.failed", Some(error.metadata().code()));
+        Self::Dependency
+    }
+
+    /// 以結構化安全診斷建立 [`Self::InvalidRoute`] 錯誤。
+    ///
+    /// ```
+    /// use ferrum_http::{RouteDiagnostic, RouteIssue, ServerError};
+    /// let error = ServerError::invalid_route(RouteDiagnostic::new(RouteIssue::InvalidPath));
+    /// assert_eq!(error.code().as_str(), "server.invalid_route");
+    /// ```
+    pub fn invalid_route(diagnostic: RouteDiagnostic) -> Self {
+        Self::InvalidRoute(Box::new(diagnostic))
+    }
+
+    /// 以結構化安全診斷建立 [`Self::ModuleConfig`] 錯誤。
+    ///
+    /// ```
+    /// # fn main() -> Result<(), ferrum_kernel::KernelError> {
+    /// use ferrum_http::{ModuleConfigDiagnostic, ServerError};
+    /// let error = ServerError::module_config(ModuleConfigDiagnostic::invalid_document("demo".parse()?));
+    /// assert_eq!(error.code().as_str(), "config.invalid_document");
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn module_config(diagnostic: ModuleConfigDiagnostic) -> Self {
+        Self::ModuleConfig(Box::new(diagnostic))
+    }
+
+    /// 取得僅供本機啟動、`--check` 與重載診斷使用的路由違規資訊。
+    pub fn route_diagnostic(&self) -> Option<&RouteDiagnostic> {
+        match self {
+            Self::InvalidRoute(diagnostic) => Some(diagnostic),
+            _ => None,
+        }
+    }
+
+    /// 取得僅供本機啟動、`--check` 與重載診斷使用的模組設定違規資訊。
+    pub fn module_config_diagnostic(&self) -> Option<&ModuleConfigDiagnostic> {
+        match self {
+            Self::ModuleConfig(diagnostic) => Some(diagnostic),
+            _ => None,
+        }
+    }
+
+    /// 取得供本機 `--check` 顯示的安全診斷摘要，不含底層 I/O 原文或秘密。
+    pub fn check_summary(&self) -> String {
+        match self {
+            Self::Runtime(error) => error.to_string(),
+            _ => self.to_string(),
+        }
+    }
+
     /// 只供內部日誌使用的穩定錯誤碼。
     pub fn code(&self) -> ErrorCode {
         self.metadata().code()
@@ -190,7 +257,8 @@ impl FerrumError for ServerError {
             Self::Config(e) => return e.metadata(),
             Self::Runtime(e) => return e.metadata(),
             Self::Io(_) => (error_code!("server.io"), Unavailable),
-            Self::InvalidRoute => (error_code!("server.invalid_route"), Configuration),
+            Self::InvalidRoute(_) => (error_code!("server.invalid_route"), Configuration),
+            Self::ModuleConfig(diagnostic) => (diagnostic.code(), Configuration),
             Self::RestartRequired => (error_code!("server.restart_required"), Configuration),
             Self::Unstable => (error_code!("server.unstable_source"), Configuration),
             Self::Argument => (error_code!("server.argument"), Validation),

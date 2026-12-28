@@ -21,6 +21,12 @@ use crate::service::{self, Service};
 use crate::source::{Input, monitor};
 use crate::{Application, ServerError};
 
+mod bootstrap;
+#[cfg(feature = "http2")]
+pub(crate) mod h2;
+mod plan;
+pub use bootstrap::{bootstrap, bootstrap_with_plan};
+pub use plan::ServerPlan;
 #[cfg(test)]
 mod tests;
 
@@ -86,8 +92,9 @@ pub async fn run_until(
     application: Application,
     shutdown: impl Future<Output = io::Result<()>>,
 ) -> Result<(), ServerError> {
-    let options = Options::parse(std::env::args_os().skip(1))?;
-    run_with_options(application, options, None, shutdown).await
+    let mut plan = ServerPlan::new((Instant::now() + Duration::from_secs(300)).into_std());
+    plan.prepare().await?;
+    plan.run_until(application, shutdown).await
 }
 
 /// 由作業系統指派 IPv4 回送連接埠，並持續持有同一接聽 socket 直到停止接收請求。
@@ -105,53 +112,116 @@ pub async fn run_on_ephemeral_port(
     ready: impl FnOnce(NonZeroU16) -> io::Result<()>,
     shutdown: impl Future<Output = io::Result<()>>,
 ) -> Result<(), ServerError> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let parent = Instant::now() + Duration::from_secs(300);
+    let mut plan = ServerPlan::new(parent.into_std());
+    let listener = timeout_at(parent, TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .map_err(|_| ServerError::Dependency)??;
     let port = NonZeroU16::new(listener.local_addr()?.port()).ok_or(ServerError::State)?;
     let options = Options {
         port: Some(port.get()),
         ..Options::default()
     };
-    run_with_options(application, options, Some(listener), async move {
+    plan.load(options).await?;
+    plan.execute(application, Some(listener), async move {
         ready(port)?;
         shutdown.await
     })
     .await
 }
 
-async fn run_with_options(
+async fn inspect(
+    application: Application,
+    settings: ferrum_config::Settings,
+    document: bool,
+    end: Instant,
+) -> Result<(), ServerError> {
+    let routes = crate::routes::Routes::build(
+        settings,
+        &application.health,
+        &application.endpoints,
+        &application.validators,
+        &application.typed_loaders,
+        application.contract.as_ref(),
+        &application.authenticators,
+    )?;
+    if document {
+        let document = routes.contract.ok_or(ServerError::Argument)?;
+        return output(document, end).await;
+    }
+    for check in application.monitors {
+        check.check_until(end).await?;
+    }
+    output("設定與模組相依驗證通過".to_owned(), end).await
+}
+
+async fn assemble(
     mut application: Application,
-    options: Options,
+    settings: &ferrum_config::Settings,
+    options: &Options,
+    end: Instant,
+) -> Result<Application, ServerError> {
+    let configurers = std::mem::take(&mut application.configurers);
+    for configure in configurers {
+        application = configure(application, settings, options.openapi)?;
+        if !application.configurers.is_empty() {
+            return Err(ServerError::invalid_route(
+                crate::RouteDiagnostic::new(crate::RouteIssue::NestedConfigure)
+                    .with_field("configure"),
+            ));
+        }
+    }
+    #[cfg(feature = "redis")]
+    {
+        application =
+            crate::redis_support::attach(application, settings, options.openapi, end.into_std())
+                .await?;
+    }
+    #[cfg(feature = "http2")]
+    {
+        application = h2::attach(application, settings)?;
+    }
+    service::check(&application, settings)?;
+    #[cfg(feature = "jwt")]
+    if options.check && crate::jwt::registered(&application.endpoints) {
+        application.authenticators =
+            crate::jwt::prepare(application.authenticators, settings, end.into_std()).await?;
+    }
+    if Instant::now() >= end {
+        return Err(ServerError::Dependency);
+    }
+    Ok(application)
+}
+
+async fn output(text: String, end: Instant) -> Result<(), ServerError> {
+    let jobs = ferrum_runtime::Blocking::new(1)?;
+    jobs.run(end.into_std(), move || {
+        writeln!(io::stdout().lock(), "{text}")
+    })
+    .await??;
+    jobs.drain(end.into_std()).await?;
+    Ok(())
+}
+
+async fn run_with_options(
+    application: Application,
+    prepared: plan::Prepared,
     listener: Option<TcpListener>,
     shutdown: impl Future<Output = io::Result<()>>,
+    stop: &mut Option<Instant>,
 ) -> Result<(), ServerError> {
+    let plan::Prepared {
+        options,
+        source,
+        end,
+    } = prepared;
     if options.schema {
-        writeln!(io::stdout().lock(), "{}", ferrum_config::schema())?;
-        return Ok(());
+        return output(ferrum_config::schema().to_string(), end).await;
     }
-    let input = Arc::new(Input::local(options.port)?);
-    let settings = timeout(Duration::from_secs(5), input.read())
-        .await
-        .map_err(|_| ServerError::Unstable)??;
-    service::check(&application, &settings)?;
+    let (input, settings) = source.ok_or(ServerError::State)?;
+    let mut application = assemble(application, &settings, &options, end).await?;
     if options.check || options.openapi {
-        let routes = crate::routes::Routes::build(
-            settings,
-            &application.health,
-            &application.endpoints,
-            &application.validators,
-            application.contract.as_ref(),
-            &application.authenticators,
-        )?;
-        if options.openapi {
-            let document = routes.contract.ok_or(ServerError::Argument)?;
-            writeln!(io::stdout().lock(), "{document}")?;
-            return Ok(());
-        }
-        for check in application.monitors {
-            check.check().await?;
-        }
-        writeln!(io::stdout().lock(), "設定與模組相依驗證通過")?;
-        return Ok(());
+        return inspect(application, settings, options.openapi, end).await;
     }
     let metrics = application.metrics.take();
     let bind_ip = settings.bind();
@@ -161,20 +231,27 @@ async fn run_with_options(
     {
         return Err(ServerError::Argument);
     }
-    let mut service = Service::start(application, settings).await?;
+    let mut service = Service::start_until(application, settings, end).await?;
     let listener = match listener {
         Some(listener) => listener,
-        None => TcpListener::bind(address).await?,
+        None => timeout_at(end, TcpListener::bind(address))
+            .await
+            .map_err(|_| ServerError::Dependency)??,
     };
     let metrics_listener = match metrics {
         Some(endpoint) => Some((
-            crate::metrics_server::bind(endpoint.bind).await?,
+            timeout_at(end, crate::metrics_server::bind(endpoint.bind))
+                .await
+                .map_err(|_| ServerError::Dependency)??,
             endpoint.render,
         )),
         None => None,
     };
+    if Instant::now() >= end {
+        return Err(ServerError::Dependency);
+    }
     event("server.ready", None);
-    serve(
+    let result = serve(
         listener,
         bind_ip.is_loopback(),
         &mut service,
@@ -182,7 +259,9 @@ async fn run_with_options(
         metrics_listener,
         shutdown,
     )
-    .await
+    .await;
+    *stop = Some(service.begin_shutdown());
+    result
 }
 
 #[cfg(unix)]
@@ -212,47 +291,99 @@ async fn serve(
     let gate = Arc::clone(&service.gate);
     let capacity = service.connection_limit;
     let (draining, stop) = watch::channel(());
-    let metrics_task = metrics_listener.map(|(metrics, render)| {
-        tokio::spawn(crate::metrics_server::serve(
-            metrics,
-            render,
-            stop.clone(),
-            service.drain_timeout,
-        ))
-    });
+    let (stop_metrics, stopping) = watch::channel(None);
+    let mut metrics = JoinSet::new();
+    if let Some((listener, render)) = metrics_listener {
+        metrics.spawn(crate::metrics_server::serve(listener, render, stopping));
+    }
+    let mut maintenance = JoinSet::new();
+    for start in std::mem::take(&mut service.maintenance) {
+        maintenance.spawn(start(stop.clone()));
+    }
     let monitors = service.monitors.clone();
     let observe = watch_monitors(monitors);
     let result = tokio::select! {
         biased;
         result=shutdown=>result.map_err(ServerError::Io),
         result=observe=>result,
-        result=monitor(service,input)=>result,
+        _=metrics.join_next(),if !metrics.is_empty()=>Err(ServerError::Dependency),
+        _=maintenance.join_next(),if !maintenance.is_empty()=>Err(ServerError::Dependency),
+        result=monitor(service,Arc::clone(&input))=>result,
         result=accept(&listener,loopback_only,gate,capacity,&mut connections,stop)=>result,
     };
     drop(listener);
+    let deadline = service.begin_shutdown();
+    stop_metrics.send_replace(Some(deadline));
     drop(draining);
     event("server.draining", None);
-    let deadline = Instant::now() + service.drain_timeout;
-    let (cleanup, drained, metrics_drained) = tokio::join!(
+    let (cleanup, drained, metrics_drained, maintained, sources) = tokio::join!(
         service.shutdown(),
         drain_connections(&mut connections, deadline),
-        drain_metrics(metrics_task),
+        drain_metrics(&mut metrics, deadline),
+        drain_maintenance(&mut maintenance, deadline),
+        input.jobs.drain(deadline.into_std()),
     );
+    #[cfg(feature = "redis")]
+    if let Some(redis) = &service.redis {
+        redis
+            .close(deadline.into_std())
+            .await
+            .map_err(|_| ServerError::Dependency)?;
+    }
+    maintained?;
+    sources?;
     drained?;
     metrics_drained?;
     cleanup?;
     result?;
+    if Instant::now() >= deadline {
+        return Err(ServerError::Shutdown);
+    }
     event("server.stopped", None);
     Ok(())
 }
 
-async fn drain_metrics(
-    task: Option<tokio::task::JoinHandle<Result<(), ServerError>>>,
+async fn drain_maintenance(
+    tasks: &mut JoinSet<Result<(), ServerError>>,
+    deadline: Instant,
 ) -> Result<(), ServerError> {
-    let Some(handle) = task else {
-        return Ok(());
-    };
-    handle.await.map_err(|_| ServerError::State)?
+    match timeout_at(deadline, join_maintenance(tasks)).await {
+        Ok(result) if Instant::now() < deadline => result,
+        _ => {
+            tasks.abort_all();
+            Err(ServerError::Shutdown)
+        }
+    }
+}
+
+async fn join_maintenance(tasks: &mut JoinSet<Result<(), ServerError>>) -> Result<(), ServerError> {
+    let mut failure = None;
+    while let Some(joined) = tasks.join_next().await {
+        let outcome = match joined {
+            Ok(result) => result,
+            Err(_) => Err(ServerError::State),
+        };
+        if let Err(error) = outcome
+            && failure.is_none()
+        {
+            failure = Some(error);
+        }
+    }
+    failure.map_or(Ok(()), Err)
+}
+
+async fn drain_metrics(
+    tasks: &mut JoinSet<Result<(), ServerError>>,
+    end: Instant,
+) -> Result<(), ServerError> {
+    match timeout_at(end, tasks.join_next()).await {
+        Ok(Some(joined)) if Instant::now() < end => joined.map_err(|_| ServerError::State)?,
+        Ok(None) if Instant::now() < end => Ok(()),
+        _ => {
+            tasks.abort_all();
+            Err(ServerError::Shutdown)
+        }
+    }
 }
 
 async fn watch_monitors(
@@ -277,8 +408,8 @@ async fn drain_connections(
     deadline: Instant,
 ) -> Result<(), ServerError> {
     match timeout_at(deadline, join_all(connections)).await {
-        Ok(result) => result?,
-        Err(_) => {
+        Ok(result) if Instant::now() < deadline => result?,
+        _ => {
             connections.abort_all();
             return Err(ServerError::Shutdown);
         }
@@ -341,6 +472,13 @@ async fn connection(
 ) {
     if stream.set_nodelay(true).is_err() {
         event("http.transport_failed", Some(error_code!("http.transport")));
+        return;
+    }
+    #[cfg(feature = "http2")]
+    if gate.http2 {
+        if gate.accepts_peer(peer_ip) {
+            h2::serve(stream, peer_ip, gate, stop).await;
+        }
         return;
     }
     transport(stream, peer_ip, gate, stop).await;

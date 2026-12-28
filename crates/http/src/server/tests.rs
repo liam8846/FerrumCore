@@ -15,6 +15,54 @@ proptest! {
 }
 
 use super::*;
+
+#[tokio::test(start_paused = true)]
+async fn inspection_checks_cannot_restart_the_clock() -> Result<(), ServerError> {
+    let mut app = Application::default();
+    for id in ["db.ready", "quota.ready"] {
+        let check = ferrum_health::Check {
+            id: id.parse()?,
+            owner: "db".parse()?,
+            required: true,
+            timeout: Duration::from_secs(1),
+            ttl: Duration::from_secs(6),
+        };
+        app = app.require(check, || async {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            true
+        })?;
+    }
+    let end = Instant::now() + Duration::from_secs(1);
+    assert!(matches!(
+        inspect(app, fixtures::settings(""), false, end).await,
+        Err(ServerError::Dependency)
+    ));
+    assert_eq!(Instant::now(), end);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_uses_the_live_generation_and_caps_slow_metrics() -> Result<(), ServerError> {
+    let mut service = fixtures::start("").await;
+    assert!(
+        service
+            .reload(fixtures::settings("runtime.drain_timeout='240ms'"))
+            .await?
+    );
+    let start = Instant::now();
+    let end = service.begin_shutdown();
+    assert_eq!(end, start + Duration::from_millis(240));
+    tokio::time::advance(Duration::from_millis(100)).await;
+    assert_eq!(service.begin_shutdown(), end);
+    let mut metrics = JoinSet::new();
+    metrics.spawn(std::future::pending());
+    let (result, other) = tokio::join!(drain_metrics(&mut metrics, end), service.shutdown());
+    assert!(matches!(result, Err(ServerError::Shutdown)));
+    other?;
+    assert_eq!(Instant::now(), end);
+    assert!(metrics.join_next().await.expect("保留任務").is_err());
+    Ok(())
+}
 use crate::fixtures::{self, ENABLED};
 
 #[test]
@@ -250,6 +298,7 @@ async fn loopback_serves_multiple_connections_and_stops_on_signal() {
     let (signal, stopping) = oneshot::channel();
     let mut service = fixtures::start(ENABLED).await;
     let input = Input {
+        jobs: ferrum_runtime::Blocking::new(4).expect("監看工作上限"),
         file: "config/default.toml".into(),
         environment: vec![],
         port: None,
@@ -311,6 +360,7 @@ async fn concurrent_shutdown_and_drain_complete_within_single_budget() {
     let (signal, stopping) = oneshot::channel();
     let mut service = fixtures::start("[runtime]\ndrain_timeout='50ms'").await;
     let input = Input {
+        jobs: ferrum_runtime::Blocking::new(4).expect("監看工作上限"),
         file: "config/default.toml".into(),
         environment: vec![],
         port: None,
@@ -339,3 +389,47 @@ async fn concurrent_shutdown_and_drain_complete_within_single_budget() {
     .expect("併行排空須於期限內結束");
     result.expect("正常完成排空");
 }
+
+#[tokio::test]
+async fn maintenance_is_notified_and_drained_on_shutdown() -> Result<(), ServerError> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let (done, finished) = oneshot::channel();
+    let app = fixtures::application().maintenance(move |mut stop| async move {
+        let _ = stop.changed().await;
+        done.send(()).map_err(|_| ServerError::State)
+    })?;
+    let mut service = Service::start(app, fixtures::settings(ENABLED)).await?;
+    let input = Input {
+        jobs: ferrum_runtime::Blocking::new(4).expect("監看工作上限"),
+        file: "config/default.toml".into(),
+        environment: vec![],
+        port: None,
+    };
+    serve(listener, true, &mut service, Arc::new(input), None, async {
+        Ok(())
+    })
+    .await?;
+    finished.await.map_err(|_| ServerError::State)
+}
+
+#[tokio::test(start_paused = true)]
+async fn parent_deadline_rejects_late_connection_and_metrics_completion() {
+    let mut connections = JoinSet::new();
+    let mut metrics = JoinSet::new();
+    let mut maintenance = JoinSet::new();
+    let end = Instant::now();
+    assert!(matches!(
+        drain_connections(&mut connections, end).await,
+        Err(ServerError::Shutdown)
+    ));
+    assert!(matches!(
+        drain_metrics(&mut metrics, end).await,
+        Err(ServerError::Shutdown)
+    ));
+    assert!(matches!(
+        drain_maintenance(&mut maintenance, end).await,
+        Err(ServerError::Shutdown)
+    ));
+}
+
+mod lifecycle;

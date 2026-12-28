@@ -10,10 +10,15 @@ SELECT current_setting('server_version_num')::int4 AS "version!",
                     WHERE n.nspname !~ '^pg_(temp|toast)' AND has_schema_privilege(n.oid,'CREATE'))
          OR EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
                     WHERE n.nspname = 'ferrum_meta' AND c.relname = 'migrations'
-                      AND (has_table_privilege(c.oid,'TRUNCATE,DELETE,TRIGGER,MAINTAIN')
+                      AND (has_table_privilege(c.oid, CASE WHEN current_setting('server_version_num')::int4 >= 170000
+                            THEN 'TRUNCATE,DELETE,TRIGGER,MAINTAIN' ELSE 'TRUNCATE,DELETE,TRIGGER' END)
                         OR has_any_column_privilege(c.oid,'INSERT,UPDATE,REFERENCES')))) AS "ddl!",
        (session_user = current_user AND NOT pg_is_in_recovery()
          AND current_setting('search_path') = 'pg_catalog'
+         AND CASE WHEN current_setting('server_version_num')::int4 >= 170000
+                  THEN set_config('transaction_timeout', current_setting('statement_timeout'), false)
+                       = current_setting('statement_timeout')
+                  ELSE true END
          AND EXISTS (SELECT 1 FROM pg_stat_ssl WHERE pid = pg_backend_pid() AND ssl)) AS "primary_tls!"
 FROM pg_roles r
 WHERE rolname = session_user;

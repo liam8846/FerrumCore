@@ -108,7 +108,7 @@ impl<'a> MakeWriter<'a> for Output {
     fn make_writer(&'a self) -> Line {
         Line {
             output: self.clone(),
-            bytes: Vec::new(),
+            bytes: Vec::with_capacity(256),
             oversized: false,
         }
     }
@@ -195,12 +195,16 @@ impl Drop for LogGuard {
     }
 }
 
-fn write_lines(lines: mpsc::Receiver<Vec<u8>>, mut sink: impl Write) -> io::Result<()> {
-    for bytes in lines {
-        sink.write_all(&bytes)?;
-        sink.flush()?;
+fn write_lines(lines: mpsc::Receiver<Vec<u8>>, sink: impl Write) -> io::Result<()> {
+    let mut writer = io::BufWriter::with_capacity(16 * 1024, sink);
+    while let Ok(bytes) = lines.recv() {
+        writer.write_all(&bytes)?;
+        while let Ok(next) = lines.try_recv() {
+            writer.write_all(&next)?;
+        }
+        writer.flush()?;
     }
-    sink.flush()
+    writer.flush()
 }
 
 fn level_rank(level: &tracing::Level) -> u8 {
@@ -213,9 +217,16 @@ fn level_rank(level: &tracing::Level) -> u8 {
     }
 }
 
+fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
 fn is_forbidden_field(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    FORBIDDEN_FIELDS.iter().any(|word| lower.contains(word))
+    FORBIDDEN_FIELDS
+        .iter()
+        .any(|word| contains_ignore_ascii_case(name, word))
 }
 
 #[cfg(test)]
@@ -313,6 +324,10 @@ pub fn event(name: &'static str, code: Option<ErrorCode>) {
 /// 記錄一筆已完成的請求。只收集已登錄路由識別，不記錄 URL、標頭或內容。
 pub fn request(ids: Identifiers, route: &'static str, status: u16, elapsed: Duration) {
     let micros = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
-    tracing::info!(target: TARGET,event="http.request",request_id=%ids.request_id(),trace_id=%ids.trace_id(),
+    let mut request_buf = [0u8; 36];
+    let mut trace_buf = [0u8; 32];
+    let request_id = ids.encode_request_id(&mut request_buf);
+    let trace_id = ids.encode_trace_id(&mut trace_buf);
+    tracing::info!(target: TARGET,event="http.request",request_id,trace_id,
         route_id=route,status,duration_us=micros);
 }

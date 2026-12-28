@@ -1,0 +1,122 @@
+use crate::{
+    AccountId, AccountVersion, AuthError, Credentials, LoginName, Password, PasswordRecord,
+    Session, SessionDigest,
+};
+use std::time::Instant;
+
+/// 密碼工作須有界，不得持有資料庫連線或在截止後回傳成功。
+pub trait PasswordService: Send + Sync {
+    /// 驗證新密碼政策，使用獨立安全亂數鹽產生儲存紀錄。
+    fn hash(
+        &self,
+        password: Password,
+        deadline: Instant,
+    ) -> impl Future<Output = Result<PasswordRecord, AuthError>> + Send;
+
+    /// 比對失敗回傳 false。未知帳號以 None 執行相同成本的工作且不得成功。
+    fn verify(
+        &self,
+        password: Password,
+        record: Option<PasswordRecord>,
+        deadline: Instant,
+    ) -> impl Future<Output = Result<bool, AuthError>> + Send;
+}
+
+/// 已由呼叫端授權的管理操作，禁止直接映射外部輸入。
+pub enum AccountChange {
+    /// 保存新密碼紀錄、提升版本並撤銷所有工作階段。
+    Password(PasswordRecord),
+    /// 停用帳號、提升版本並撤銷所有工作階段。
+    Disable,
+}
+
+/// 密碼比對結果，儲存層仍須以最新帳號狀態決定是否接受。
+pub enum LoginDecision {
+    /// 原子記錄一次失敗，不建立工作階段。
+    Reject,
+    /// 僅於允許登入時保存摘要，清除失敗計數並執行工作階段上限。
+    Issue(SessionDigest),
+}
+
+/// 受信任的帳號儲存邊界。所有操作受父截止時間限制，結果未明時禁止重送。
+pub trait AccountStore: Send + Sync {
+    /// 由已授權的管理操作建立帳號，正規化名稱重複時回傳 Conflict。
+    fn create(
+        &self,
+        name: LoginName,
+        record: PasswordRecord,
+        deadline: Instant,
+    ) -> impl Future<Output = Result<AccountId, AuthError>> + Send;
+
+    /// 管理操作須在同一交易內核對版本、變更狀態並撤銷工作階段。
+    fn change(
+        &self,
+        expected: AccountVersion,
+        change: AccountChange,
+        deadline: Instant,
+    ) -> impl Future<Output = Result<(), AuthError>> + Send;
+
+    /// 只讀取可嘗試登入的帳號快照。不存在、停用或冷卻時回傳 None。
+    fn credentials(
+        &self,
+        name: &LoginName,
+        deadline: Instant,
+    ) -> impl Future<Output = Result<Option<Credentials>, AuthError>> + Send;
+
+    /// 原子複核版本、停用和冷卻狀態。失敗計數必須在回傳 Denied 前提交。
+    fn finish(
+        &self,
+        expected: AccountVersion,
+        decision: LoginDecision,
+        deadline: Instant,
+    ) -> impl Future<Output = Result<Session, AuthError>> + Send;
+}
+
+pub(crate) fn check(deadline: Instant) -> Result<(), AuthError> {
+    if Instant::now() >= deadline {
+        return Err(AuthError::ResultUnknown);
+    }
+    Ok(())
+}
+
+/// 查詢帳號、離線比對密碼，再於交易內複核並簽發工作階段。呼叫端產生新憑證並只傳入摘要。
+/// 不存在、停用、冷卻及錯誤密碼均回傳 Denied。逾時後不開始新的寫入。
+///
+/// ```
+/// # use ferrum_module_auth::{AccountStore, PasswordService, Password, SessionDigest, login};
+/// # async fn example(store: &impl AccountStore, service: &impl PasswordService, password: Password, digest: SessionDigest, name: &ferrum_module_auth::LoginName) {
+/// let result = login(store, service, name, password,
+///     digest, std::time::Instant::now()).await;
+/// assert!(matches!(result, Err(ferrum_module_auth::AuthError::ResultUnknown)));
+/// # }
+/// ```
+pub async fn login(
+    store: &impl AccountStore,
+    service: &impl PasswordService,
+    name: &LoginName,
+    password: Password,
+    digest: SessionDigest,
+    deadline: Instant,
+) -> Result<Session, AuthError> {
+    check(deadline)?;
+    let credentials = store.credentials(name, deadline).await?;
+    check(deadline)?;
+    let (version, record) = match credentials {
+        Some(value) => (Some(value.version), Some(value.record)),
+        None => (None, None),
+    };
+    let verified = service.verify(password, record, deadline).await?;
+    check(deadline)?;
+    let version = version.ok_or(AuthError::Denied)?;
+    let decision = if verified {
+        LoginDecision::Issue(digest)
+    } else {
+        LoginDecision::Reject
+    };
+    let session = store.finish(version, decision, deadline).await?;
+    check(deadline)?;
+    if !verified || session.owner != version {
+        return Err(AuthError::Denied);
+    }
+    Ok(session)
+}

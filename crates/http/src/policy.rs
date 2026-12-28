@@ -18,6 +18,7 @@ pub struct ClientInfo {
     client_ip: IpAddr,
     https: bool,
     trusted_proxy: bool,
+    pub(crate) proxy_fallback: bool,
 }
 
 impl ClientInfo {
@@ -62,38 +63,45 @@ pub(crate) fn resolve_client(
             client_ip: peer_ip,
             https: false,
             trusted_proxy: false,
+            proxy_fallback: false,
         };
     }
-    let client_ip = forwarded_client(headers, is_trusted).unwrap_or(peer_ip);
+    let forwarded = forwarded_client(headers, is_trusted);
     let https = forwarded_https(headers);
     ClientInfo {
         peer_ip,
-        client_ip,
+        client_ip: forwarded.unwrap_or(peer_ip),
+        proxy_fallback: forwarded.is_none(),
         https,
         trusted_proxy: true,
     }
 }
 
 fn forwarded_client(headers: &HeaderMap, is_trusted: impl Fn(IpAddr) -> bool) -> Option<IpAddr> {
-    let mut hops = Vec::new();
+    let mut hops = [IpAddr::from([0; 4]); MAX_FORWARDED_HOPS];
+    let mut count = 0usize;
     for value in headers.get_all("x-forwarded-for") {
         let text = value.to_str().ok()?;
         for part in text.split(',') {
             let trimmed = part.trim();
-            if trimmed.is_empty() || hops.len() >= MAX_FORWARDED_HOPS {
+            if trimmed.is_empty() || count >= MAX_FORWARDED_HOPS {
                 return None;
             }
-            hops.push(trimmed.parse::<IpAddr>().ok()?);
+            let slot = hops.get_mut(count)?;
+            *slot = trimmed.parse::<IpAddr>().ok()?;
+            count += 1;
         }
     }
-    if hops.is_empty() {
+    let slice = hops.get(..count)?;
+    if slice.is_empty() {
         return None;
     }
-    hops.iter()
+    slice
+        .iter()
         .rev()
         .find(|ip| !is_trusted(**ip))
         .copied()
-        .or_else(|| hops.first().copied())
+        .or_else(|| slice.first().copied())
 }
 
 fn forwarded_https(headers: &HeaderMap) -> bool {
@@ -107,24 +115,42 @@ fn forwarded_https(headers: &HeaderMap) -> bool {
     first.trim().eq_ignore_ascii_case("https")
 }
 
-pub(crate) fn valid_host(request: &Request<Body>, allowed_hosts: &[String]) -> Option<String> {
-    let mut all = request.headers().get_all(header::HOST).iter();
-    let value = all.next().and_then(|v| v.to_str().ok())?;
-    if all.next().is_some()
-        || request.uri().authority().is_some()
-        || request.uri().scheme().is_some()
+pub(crate) fn valid_host<'a>(
+    request: &'a Request<Body>,
+    allowed_hosts: &[String],
+) -> Option<(&'a str, Option<u16>)> {
+    let value = authority_value(request)?;
+    let (host, port) = split_host_header(value)?;
+    if !allowed_hosts
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(host))
     {
         return None;
     }
-    let (host, port) = split_host_header(value)?;
-    let lower = host.to_ascii_lowercase();
-    if !allowed_hosts.iter().any(|allowed| allowed == &lower) {
+    Some((host, port))
+}
+
+fn authority_value(request: &Request<Body>) -> Option<&str> {
+    let mut all = request.headers().get_all(header::HOST).iter();
+    let first = all.next();
+    if all.next().is_some() {
         return None;
     }
-    Some(match port {
-        Some(port) => format!("{lower}:{port}"),
-        None => lower,
-    })
+    #[cfg(feature = "http2")]
+    if request.version() == axum::http::Version::HTTP_2 {
+        let authority = request.uri().authority()?.as_str();
+        if !matches!(request.uri().scheme_str(), Some("http" | "https"))
+            || authority.contains('@')
+            || first.is_some_and(|host| !host.as_bytes().eq_ignore_ascii_case(authority.as_bytes()))
+        {
+            return None;
+        }
+        return Some(authority);
+    }
+    if request.uri().authority().is_some() || request.uri().scheme().is_some() {
+        return None;
+    }
+    first?.to_str().ok()
 }
 
 fn split_host_header(value: &str) -> Option<(&str, Option<u16>)> {
@@ -135,7 +161,7 @@ fn split_host_header(value: &str) -> Option<(&str, Option<u16>)> {
         if let Some((host, port)) = value.split_once("]:") {
             let inner = host.strip_prefix('[')?;
             inner.parse::<Ipv6Addr>().ok()?;
-            return Some((&value[..host.len() + 1], Some(parse_port(port)?)));
+            return Some((value.get(..host.len() + 1)?, Some(parse_port(port)?)));
         }
         let inner = value.strip_prefix('[')?.strip_suffix(']')?;
         inner.parse::<Ipv6Addr>().ok()?;
@@ -157,6 +183,7 @@ fn parse_port(port: &str) -> Option<u16> {
 pub(crate) fn check_origin(
     headers: &HeaderMap,
     request_host: &str,
+    request_port: Option<u16>,
     client: &ClientInfo,
     allowed_origins: &[String],
     is_options: bool,
@@ -168,17 +195,21 @@ pub(crate) fn check_origin(
     if all.next().is_some() {
         return Err(StatusCode::FORBIDDEN);
     }
-    let origin = raw
+    let (scheme, host, port) = raw
         .to_str()
         .ok()
-        .and_then(normalize_request_origin)
+        .and_then(parse_origin_parts)
         .ok_or(StatusCode::FORBIDDEN)?;
-    let scheme = if client.is_https() { "https" } else { "http" };
-    let self_origin = normalize_request_origin(&format!("{scheme}://{request_host}"))
-        .ok_or(StatusCode::FORBIDDEN)?;
-    if origin == self_origin && !is_options {
+    let self_scheme = if client.is_https() { "https" } else { "http" };
+    let self_port = normalize_port(self_scheme, request_port);
+    let norm_port = normalize_port(scheme, port);
+    let same_origin = scheme.eq_ignore_ascii_case(self_scheme)
+        && host.eq_ignore_ascii_case(request_host)
+        && norm_port == self_port;
+    if same_origin && !is_options {
         return Ok(OriginPolicy::SameOrigin);
     }
+    let origin = format_origin(scheme, host, norm_port);
     if !allowed_origins.iter().any(|allowed| allowed == &origin) {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -189,28 +220,43 @@ pub(crate) fn check_origin(
     }
 }
 
-fn normalize_request_origin(value: &str) -> Option<String> {
+fn normalize_port(scheme: &str, port: Option<u16>) -> Option<u16> {
+    match port {
+        Some(443) if scheme.eq_ignore_ascii_case("https") => None,
+        Some(80) if scheme.eq_ignore_ascii_case("http") => None,
+        other => other,
+    }
+}
+
+fn parse_origin_parts(value: &str) -> Option<(&str, &str, Option<u16>)> {
     if value.is_empty()
         || value.len() > 253
         || value.chars().any(|c| c.is_whitespace() || c.is_control())
     {
         return None;
     }
-    let lower = value.to_ascii_lowercase();
-    let (scheme, authority) = lower.split_once("://")?;
-    if !matches!(scheme, "http" | "https")
+    let (scheme, authority) = value.split_once("://")?;
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
         || authority.is_empty()
         || authority.contains(['*', '/', '?', '#', '@', '\\'])
     {
         return None;
     }
     let (host, port) = split_host_header(authority)?;
-    Some(match port {
-        Some(443) if scheme == "https" => format!("{scheme}://{host}"),
-        Some(80) if scheme == "http" => format!("{scheme}://{host}"),
-        Some(port) => format!("{scheme}://{host}:{port}"),
-        None => format!("{scheme}://{host}"),
-    })
+    Some((scheme, host, port))
+}
+
+fn format_origin(scheme: &str, host: &str, port: Option<u16>) -> String {
+    let scheme_lower = if scheme.eq_ignore_ascii_case("https") {
+        "https"
+    } else {
+        "http"
+    };
+    let host_lower = host.to_ascii_lowercase();
+    match port {
+        Some(port) => format!("{scheme_lower}://{host_lower}:{port}"),
+        None => format!("{scheme_lower}://{host_lower}"),
+    }
 }
 
 pub(crate) fn apply_cors_headers(
@@ -253,6 +299,10 @@ pub(crate) fn apply_cors_headers(
 }
 
 pub(crate) fn vary(headers: &mut HeaderMap, field: &'static str) {
+    if !headers.contains_key(header::VARY) {
+        headers.insert(header::VARY, HeaderValue::from_static(field));
+        return;
+    }
     let present = headers
         .get_all(header::VARY)
         .iter()

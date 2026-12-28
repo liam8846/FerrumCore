@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrum_auth.sessions SET revoked=(extract(epoch FROM clock_timestamp())*1000000)::bigint\n        WHERE account_id=$1 AND revoked IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b61db1f6f9b0706639bc8db441333943ae7c3b928db800c8e9e97403c116a755"
+}

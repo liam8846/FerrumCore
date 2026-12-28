@@ -2,7 +2,7 @@
 
 **安全優先的 Rust 模組化後端模板**
 
-從本機 JSON API 起步，按需加入 PostgreSQL、OpenAPI、Prometheus 與 Caddy。預設只監聽本機，啟動與開發第一個端點都不需要外部服務。
+從本機 JSON API 起步，按需加入 PostgreSQL、OpenAPI、Prometheus 與 Caddy。[第二階段選配功能](#第二階段選配功能)提供 Redis 分散式限流、JWT 驗證和內網 HTTP/2。預設只監聽本機，啟動與開發第一個端點都不需要外部服務。
 
 [架構](#系統架構與技術棧) · [目錄](#目錄結構) · [前置需求](#前置需求) · [環境變數](#環境變數設定) · [資料庫初始化](#啟動相依服務與資料庫初始化) · [啟動](#啟動應用程式) · [API 與測試](#api-文件與測試) · [遷移](#資料庫變更規範) · [部署](#部署與維運)
 
@@ -80,9 +80,27 @@ FerrumCore/
 
 反向代理使用的 `allowed_hosts`、`trusted_proxies` 與 CORS 來源白名單可在 TOML 設定。設定範例見 [config/caddy.toml.example](config/caddy.toml.example)。
 
+### 選配本機帳密與 Session
+
+伺服器使用 `--features auth` 及 `FERRUM_POSTGRES=required`。請先用遷移工具的 `--no-default-features --features auth-storage -- --plan` 核對計畫。若已部署 example，兩端的 Feature 都須一併包含 `example`。使用分離的遷移角色完成遷移，再以服務角色執行 `--check`。沒有預設帳號或公開註冊端點。
+
+在既有 `[http]` 啟用 `cookies_enabled`、設定可信反代與正確主機，保留 `cookie_same_site = "strict"`。在 `[modules.auth]` 設定 `enabled = true`、`concurrency = 2`，並以 `blocked_sha256` 字串陣列提供非空的本機弱密碼清單，每項為 64 字元小寫十六進位 SHA-256 摘要。整份 TOML 限 64 KiB。啟停與變更認證設定須重啟。未編入或依賴不完整時拒絕啟動。
+
+所有端點都要求可信 HTTPS。POST 請用 `application/json` 並傳送符合政策的 `Origin` 及 `X-CSRF-Protection: 1`。登入由每個程序按來源 IP 再限流，每秒補一枚、突發五次，最多記錄 16,384 個來源。
+
+| 操作 | 行為 |
+| --- | --- |
+| `POST /api/auth/login` | JSON 欄位 `username`、`password`。成功後寫入 `__Host-session`。 |
+| `GET /api/auth/me` | 回傳 `subject` 與 `scopes`，不含登入名稱或憑證。 |
+| `POST /api/auth/renew` | 傳送 `{}`。輪替並保留原絕對期限。並行失敗不清除 Cookie。 |
+| `POST /api/auth/logout` | 傳送 `{}`。撤銷當前工作階段並清除 Cookie，已失效或缺少 Cookie 也可清除。 |
+| `POST /api/auth/logout-all` | 傳送 `{}`。驗證後撤銷該帳號所有工作階段並清除 Cookie。 |
+
+Cookie 使用 32 位元組安全亂數的小寫十六進位編碼，設定 `Path=/; Secure; HttpOnly` 且無 Domain。主庫只保存傳輸值的 SHA-256 摘要。工作階段閒置 30 分鐘或累計 12 小時失效。回應不包含憑證本文。錯誤帳密與冷卻均回覆 401，來源超額回覆 429，儲存或密碼工作容量不足回覆 503。
+
 ## Cookie Session 與混合模式
 
-Cookie 預設停用。要加入 Cookie 路由，先請應用註冊 `Application::cookie_authenticator`，再透過 `Endpoint::with_cookie_policy` 宣告端點的 `CookieName`、驗證來源與讀寫權限。公開登入端點可只宣告寫入。純 Cookie Session 讓日常 API 驗證 Session Cookie。混合模式讓日常 API 沿用短期 Bearer，並只在登入、更新與登出端點處理 Refresh Cookie。Session 儲存、輪替、撤銷和登入仍由應用管理。
+Cookie 預設停用。要加入 Cookie 路由，先請應用註冊 `Application::cookie_authenticator`，再透過 `Endpoint::with_cookie_policy` 宣告端點的 `CookieName`、驗證來源與讀寫權限。公開登入端點可只宣告寫入。純 Cookie Session 讓日常 API 驗證 Session Cookie。混合模式讓日常 API 沿用短期 Bearer，並只在登入、更新與登出端點處理 Refresh Cookie。可選用 [auth 模組](modules/auth/README.md) 的 PostgreSQL 工作階段與 Argon2id 登入流程，或自行實作驗證器。
 
 啟用時設定 `http.cookies_enabled = true`，讓 `http.allowed_hosts` 包含外部主機名稱，並讓 `http.trusted_proxies` 只包含實際的反代對端。由同一個 HTTPS 來源提供前端與 `/api/*`。本機也使用 HTTPS 反代及受信任的開發 CA，例如讓本機 Caddy 提供 `https://localhost` 並保留原始 Host（包含非預設連接埠）。跨來源時明確設定 HTTPS `http.allowed_origins` 和 `http.allow_credentials = true`，前端使用 `credentials: "include"`。跨站部署另需 `http.cookie_same_site = "none"`，憑證能否傳送仍取決於瀏覽器的第三方 Cookie 政策。
 
@@ -178,11 +196,24 @@ cargo run --locked -p ferrumcore-server --features example,openapi -- --openapi
 
 | 指令 | 驗證範圍 |
 | --- | --- |
-| `cargo xtask contracts` | 驗證啟用與停用範例模組時的 OpenAPI 契約，輸出至 `target/contracts/`。 |
+| `cargo xtask contracts` | 驗證預設、範例與認證組合的 OpenAPI 契約，輸出至 `target/contracts/`。 |
+| `cargo xtask lint` | 全功能工作區與未編入 PostgreSQL 的 Release 量測組合各執行一次 Clippy，警告均視為錯誤。 |
 | `cargo xtask test` | 執行工作區預設與全功能測試，以及全功能 doctest。 |
 | `cargo xtask postgres` | 啟動隔離的 TLS 容器，驗證 PostgreSQL、交易、權限與遷移。 |
-| `cargo xtask templates` | 驗證兩種模板的格式、Lint、功能組合、測試與依賴稽核。 |
-| `cargo xtask verify` | 執行共用的工作區驗證集合。 |
+| `cargo xtask templates` | 驗證兩種模板的格式、Clippy、功能組合、測試與依賴稽核。standard 另驗證未編入 PostgreSQL 的 Release 範例。 |
+| `cargo xtask workspace-matrix` | 單獨執行 `check` 的工作區功能編譯矩陣，保留 `--depth 2` 與全部目標。 |
+| `cargo xtask standard-matrix` | 單獨執行 `templates` 的 standard 完整功能編譯矩陣，包含範例模組與遷移工具。 |
+| `cargo xtask quick -p ferrumcore-http` | 開發時指定一個工作區套件。檢查工作區格式與原始碼規範，執行該套件的全功能 Clippy、預設與全功能測試。 |
+| `cargo xtask quick --affected` | 依相對於 HEAD 的已暫存、未暫存及未追蹤原始碼，納入工作區內所有反向依賴。涉及基礎契約、xtask、非 src 檔案或無法限定範圍時執行完整 verify。 |
+| `cargo xtask verify` | 交付前執行完整工作區驗證。局部驗證不可取代此步驟。每一步的耗時寫入標準錯誤，標準輸出保留 JSONL。 |
+
+CI 將 `verify` 分成 `ci-quality`、`ci-tests`、`ci-templates` 三組，所有平台與分組均須成功。完整入口功能矩陣另由 `cargo xtask facade-powerset` 執行。依賴圖檢查只在同一工作區、套件及目標內合併本地功能遞迴展開後等價的輸入。Cargo 仍負責解析實際相依關係，每一組原始輸入都會分別驗證隔離規則。
+
+### 功能編譯矩陣
+
+本機與 CI 使用 `cargo-hack 0.6.48` 的 `--partition`。每片在 `target/matrix/<workspace 或 standard>/<分片編號>` 內獨立建置。首次執行須各自編譯依賴，後續可重用 Cargo 建置結果。只有矩陣子程序設定 `CARGO_INCREMENTAL=0`，減少大量不同功能組合的增量編譯檔案。
+
+預設每兩個可用邏輯處理器配置一片，至少一片，工作區上限兩片，standard 上限四片。記憶體或磁碟有限時，可設定環境變數 `FERRUM_MATRIX_WORKERS=1` 依序執行。可指定範圍為 1 至 4。分片數只影響排程，所有分片都必須成功，且各片列出的命令順序與總數須相符，每個索引均須恰好執行一次。無法判讀執行紀錄時驗證失敗。
 
 ## 資料庫變更規範
 
@@ -219,6 +250,24 @@ cargo build --locked --release -p ferrumcore-migrator
 
 設定 `http.trusted_proxies` 時，只納入實際 Caddy 對端的 IP 網段。正式環境開始接流量前，先執行設定檢查與內網就緒探針。
 
+### 建置及驗證邊緣限流
+
+從專案根目錄執行下列 PowerShell 指令。建置使用固定摘要的 Caddy 2.11.9 映像和 [mholt/caddy-ratelimit](https://github.com/mholt/caddy-ratelimit/tree/5625512f24f6f59d6f64fb3aafe5eecff0b286db)。官方預設執行檔缺少 `http.handlers.rate_limit`，無法直接載入此設定。
+
+```powershell
+docker build -f deploy/Caddy.Dockerfile -t ferrumcore-caddy:local deploy
+docker run --rm --network none ferrumcore-caddy:local caddy list-modules --versions
+Get-Content -Raw -Encoding utf8 deploy/test-caddy.sh | docker run -i --rm --network none --entrypoint sh ferrumcore-caddy:local -c 'tr -d "\r" | sh -e'
+```
+
+測試容器使用臨時本機 CA、兩個回環來源與模擬後端，無須發布連接埠。一般 API 與 OPTIONS 預檢共用每個直接來源 IP 每滑動一秒 32 筆的額度，超額由邊緣回傳 429、`Retry-After: 1` 及 Problem JSON。跨來源用戶端可能只看到瀏覽器的 CORS 錯誤。後端另依 `config/caddy.toml.example` 限制每 IP 每秒補充 16 筆、突發 32 筆。邊緣與後端分開計數。
+
+Caddy 自行產生的 5xx 回應保留原狀態，使用 `http.upstream_failed`、Problem JSON 與安全標頭。後端回傳的 Problem JSON 維持原樣。資料庫短暫斷線期間拒絕受保護操作，服務恢復並通過就緒探針後才重新接收代理流量。
+
+使用 Docker Compose 且後端服務名為 `server` 時，可在原有 Compose 檔案後疊加 `-f deploy/compose.restart.yaml`，由容器引擎在異常退出時退避重啟，最多 5 次。超過上限須由維運人員確認依賴及交易結果。執行 `sh deploy/test-restart.sh` 可用本機 `ferrumcore-caddy:local` 映像的隔離測試程序驗證重啟政策。
+
+每個 Caddy 實例獨立計數，外掛每 5 秒清理閒置項目，活躍 IP 數量會影響記憶體需求。共用 NAT 或前置 CDN 的用戶會共用額度。此設定假定 Caddy 直接面對用戶，忽略用戶提供的轉送來源。跨容器部署時，請將 `FERRUM_UPSTREAM` 設為私有網路內可達的服務位址，後端只信任實際反代對端，避免公開後端連接埠。
+
 ### 監控與生命週期
 
 | 項目 | 操作 |
@@ -228,6 +277,22 @@ cargo build --locked --release -p ferrumcore-migrator
 | 熱重載 | 修改受支援的 TOML 欄位時，服務先驗證新設定，再切換並排空舊快照。無效設定會被拒絕，現有快照繼續服務。變更環境變數或監聽位址時，請安排重啟。 |
 | 優雅停機 | 傳送 `SIGTERM`（Unix）或在本機按 Ctrl+C。服務停止接收新流量並依設定期限排空。 |
 | 連線容量 | 調整連線池大小時，以副本數乘上每副本的連線上限估算服務總額，另外保留 PostgreSQL 管理與遷移所需的連線。 |
+
+## 第二階段選配功能
+
+伺服器與 standard 可單獨或合併編入下列 Feature。編入後仍須在設定檔明確開啟，所有開關預設關閉。minimal 維持無外部服務。編譯範例為 `cargo build --locked -p ferrumcore-server --features redis,jwt,http2`。
+
+| Feature | 執行期設定 | 必要條件與操作 |
+|---|---|---|
+| redis | modules.redis.enabled | [TLS 與 ACL](crates/redis/README.md)，另選 source_limit 或 login_limit。後者要求 auth。保留本機限制與 PostgreSQL Session。 |
+| jwt | modules.jwt.enabled、generation | [本機公鑰及即時撤銷](crates/jwt/README.md)，兩個身分查詢端點使用 JWT 時均要求 identity.read。共存端點另開 modules.identity、auth 與 Cookie。 |
+| http2 | modules.http2.enabled | [受控內網及容量](crates/http/README.md)，明確指定可信代理，啟用與停用需重啟。 |
+
+在部署設定中將 FERRUM_UPSTREAM_PROTOCOL 設為 h2c，對應上游必須專用於此協定。預設 1.1。Caddy 對外 TLS 與 HTTP/2、HTTP/3 設定不隨之變動。切換時先在新埠準備服務並驗證健康，再切換代理，保留舊埠至排空。不要把明文埠公開。若環境改寫 SETTINGS，請維持 HTTP/1.1，直到能確認代理至上游的交握與預算。
+
+整合測試需 Docker、Node.js 及 OpenSSL。Redis 測試使用固定摘要映像，檢查 TLS、ACL、故障復原與 Release 延遲。執行 `cargo xtask redis`、`cargo xtask jwt`、`cargo xtask http2` 檢查真實服務、認證與本機傳輸。另以 `cargo fetch --locked` 備齊原始碼後執行 `cargo xtask http2-linux`，需要 Linux 容器、tar、Node.js 與 Docker。測試在隔離網路內以鎖定版本離線建置，驗證協定、真實 Caddy TLS、跨連線容量及停機。建置測試映像需可取得固定版本的工具與 Caddy 外掛。
+
+以 `cargo xtask stack` 驗證兩個服務副本同時開啟 PostgreSQL、Redis、JWT 及內網 HTTP/2，經 Caddy 進行跨模組回歸。操作前請詳閱各模組的停用與復原前置條件。
 
 ---
 

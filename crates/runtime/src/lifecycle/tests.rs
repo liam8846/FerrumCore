@@ -87,6 +87,33 @@ fn full() -> Selection {
 }
 
 #[tokio::test(start_paused = true)]
+async fn earlier_parent_prevents_publication_and_does_not_shorten_future_budgets()
+-> Result<(), RuntimeError> {
+    let mut rt = runtime(Driver::default());
+    let early = Instant::now().into_std();
+    let limit = budget()
+        .prepare_before(early)
+        .prepare_before(early + Duration::from_secs(3));
+    let result = rt.apply(rev(1), &full(), 1, limit).await;
+    assert!(matches!(
+        result,
+        Err(RuntimeError::Timeout(Phase::Prepare, _))
+    ));
+    assert!(rt.driver.events().is_empty());
+    assert!(rt.reader().acquire().is_err());
+    let first = rt.apply(rev(2), &full(), 2, budget()).await?;
+    assert!(first.published);
+    assert!(matches!(
+        rt.apply(rev(3), &full(), 2, limit).await,
+        Err(RuntimeError::Timeout(Phase::Prepare, _))
+    ));
+    assert_eq!(rt.reader().acquire()?.generation(), first.generation);
+    let next = budget().prepare_before(early + Duration::from_millis(40));
+    assert!(!rt.apply(rev(3), &full(), 2, next).await?.published);
+    rt.shutdown().await
+}
+
+#[tokio::test(start_paused = true)]
 async fn adding_consumers_reuses_the_existing_provider() -> Result<(), RuntimeError> {
     let mut rt = runtime(Driver::default());
     let _initial = rt.apply(rev(1), &enabled(&["user"]), 1, budget()).await?;
@@ -414,5 +441,74 @@ async fn apply_with_exposes_instances_and_rebuilds_on_config_change() -> Result<
             "-user"
         ]
     );
+    rt.shutdown().await
+}
+
+#[tokio::test(start_paused = true)]
+async fn parent_deadline_drops_expired_candidate_before_rolling_back_its_instances()
+-> Result<(), RuntimeError> {
+    let mut rt: Runtime<Driver, Arc<ModuleId>> = Runtime::new(chain(), Driver::default(), budget());
+    let first = rt
+        .apply(rev(1), &enabled(&["user"]), Arc::new(id("user")), budget())
+        .await?;
+    let other = id("other");
+    let instance = Arc::new(other.clone());
+    rt.cleanup.resources.push((other.clone(), instance.clone()));
+    let next = Snapshot {
+        id: first.generation.next().expect("下一世代"),
+        published_at: Instant::now(),
+        data: instance,
+        plan: rt.registry.plan(&enabled(&["other"]))?,
+        cancellation: watch::Sender::new(false),
+    };
+    let end = budget().prepare_before(Instant::now().into_std());
+    let result = rt.finish_publish(next, BTreeSet::from([other]), end).await;
+    assert!(
+        matches!(result, Err(RuntimeError::Timeout(Phase::Prepare, None))),
+        "{result:?}"
+    );
+    assert_eq!(rt.driver.events(), ["+user@1", "-other"]);
+    assert!(rt.cleanup.resources.is_empty());
+    assert_eq!(rt.reader().acquire()?.generation(), first.generation);
+    rt.shutdown().await
+}
+
+#[tokio::test(start_paused = true)]
+async fn parent_deadline_closes_admission_and_cancels_leases_even_if_already_expired()
+-> Result<(), RuntimeError> {
+    let mut rt = runtime(Driver::default());
+    let _started = rt.apply(rev(1), &enabled(&["user"]), 1, budget()).await?;
+    let mut lease = rt.reader().acquire()?;
+    let start = Instant::now();
+    let result = rt.shutdown_until(start.into_std()).await;
+    assert!(matches!(
+        result,
+        Err(RuntimeError::Timeout(Phase::Drain, None))
+    ));
+    assert!(rt.reader().acquire().is_err());
+    tokio::time::timeout_at(start, lease.cancelled())
+        .await
+        .expect("逾時時已發出取消");
+    assert_eq!(Instant::now(), start);
+    drop(lease);
+    rt.shutdown().await?;
+    assert_eq!(rt.driver.events(), ["+user@1", "-user"]);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn parent_deadline_cannot_extend_a_shorter_generation_budget() -> Result<(), RuntimeError> {
+    let mut rt = runtime(Driver::default());
+    let _started = rt.apply(rev(1), &enabled(&["user"]), 1, budget()).await?;
+    let held = rt.reader().acquire()?;
+    let start = Instant::now();
+    let limit = start + Duration::from_secs(8);
+    let done = rt.shutdown_until(limit.into_std()).await;
+    assert!(matches!(
+        done,
+        Err(RuntimeError::Timeout(Phase::Drain, None))
+    ));
+    assert_eq!(Instant::now(), start + budget().drain);
+    drop(held);
     rt.shutdown().await
 }

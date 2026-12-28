@@ -11,6 +11,31 @@ port = 3000
 cookies_enabled = false
 cookie_same_site = "strict"
 allow_credentials = false
+# 省略每個 IP 的速率與容量時，分別取以下預設值與全域上限的較小值。
+# per_ip_rate_per_sec = 16
+# per_ip_burst = 32
+per_ip_capacity = 16384
+per_ip_idle_secs = 300
+preflight_rate_per_sec = 64
+preflight_burst = 128
 
 [modules.example]
 enabled = false
+
+[modules.auth]
+enabled = false
+
+[modules.http2]
+enabled = false
+
+[modules.jwt]
+enabled = false
+# generation = 1
+
+[modules.identity]
+enabled = false
+
+[modules.redis]
+enabled = false
+# source_limit = true
+# login_limit = true  # 須同時啟用 auth

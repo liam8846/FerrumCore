@@ -17,6 +17,18 @@ fn main() -> Result<(), ferrum_config::ConfigError> {
 }
 ```
 
+## HTTP 限流設定
+
+| `[http]` 欄位 | 預設值 | 合法範圍 |
+| --- | ---: | --- |
+| `rate_limit_per_sec`、`rate_limit_burst` | 128、256 | 各 1 至 100,000 |
+| `per_ip_rate_per_sec`、`per_ip_burst` | 16、32，分別受全域值限制 | 各 1 至對應全域值 |
+| `per_ip_capacity` | 16,384 | 1 至 1,048,576 |
+| `per_ip_idle_secs` | 300 | 1 至 86,400 秒 |
+| `preflight_rate_per_sec`、`preflight_burst` | 64、128 | 各 1 至 100,000 |
+
+環境變數沿用 `FERRUM__HTTP__` 加大寫欄位名稱，例如 `FERRUM__HTTP__PER_IP_BURST=20`。明確指定的來源上限若超過全域設定，合併後整批拒絕。只有 `per_ip_capacity` 需要重啟，其他限流設定可熱重載。舊桶沿用餘額，下一次扣款時套用新上限。
+
 ## 授權
 
 可選擇 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE)。

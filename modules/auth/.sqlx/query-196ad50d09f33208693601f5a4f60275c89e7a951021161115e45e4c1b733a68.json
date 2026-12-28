@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrum_auth.permissions(account_id,permission) SELECT $1,unnest($2::text[])",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "196ad50d09f33208693601f5a4f60275c89e7a951021161115e45e4c1b733a68"
+}

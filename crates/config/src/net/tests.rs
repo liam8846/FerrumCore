@@ -1,6 +1,57 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use super::*;
+use proptest::prelude::*;
+
+#[test]
+fn proxy_union_rejects_mapped_addresses_and_overlapping_global_sets() -> Result<(), ConfigError> {
+    for group in [
+        "",
+        "::/0",
+        "0.0.0.0/0",
+        "2001:db8::1/1 8000::/1",
+        "128.0.0.0/1 64.0.0.0/2 10.1.2.3/2 10.0.0.1/32",
+        "::ffff:0:0/96",
+        "::ffff:0:0/97 ::ffff:8000:0/97",
+        "::ffff:0:0/97 128.0.0.0/1",
+    ] {
+        let nets = group
+            .split_whitespace()
+            .map(str::parse)
+            .collect::<Result<Vec<IpNet>, _>>()?;
+        assert!(!IpNet::restricted_proxies(&nets), "{group}");
+    }
+    for group in [
+        "10.0.0.1/32 ::1/128 192.168.0.0/16",
+        "0.0.0.0/2 128.0.0.0/1",
+        "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/128",
+    ] {
+        let nets = group
+            .split_whitespace()
+            .map(str::parse)
+            .collect::<Result<Vec<IpNet>, _>>()?;
+        assert!(IpNet::restricted_proxies(&nets), "{group}");
+    }
+    Ok(())
+}
+
+proptest! {
+    #[test]
+    fn missing_one_block_is_detected_even_with_duplicate_neighbors(
+        prefix in 1u8..=7, omitted in 0usize..128, ip in any::<u32>()
+    ) {
+        let count = 1usize << prefix;
+        let mut blocks: Vec<_> = (0..count).map(|n| {
+            let host = ip & (u32::MAX >> prefix);
+            let addr = Ipv4Addr::from((n as u32) << (32 - prefix) | host);
+            format!("{addr}/{prefix}").parse::<IpNet>().expect("有效測試網段")
+        }).collect();
+        prop_assert!(!IpNet::restricted_proxies(&blocks));
+        blocks.swap_remove(omitted % count);
+        blocks.extend_from_within(..);
+        prop_assert!(IpNet::restricted_proxies(&blocks));
+    }
+}
 
 #[test]
 fn cidr_matching_handles_ipv4_ipv6_and_zero_prefix() -> Result<(), ConfigError> {
