@@ -7,7 +7,9 @@
 #![forbid(unsafe_code)]
 
 mod duration;
+mod garde_bridge;
 mod report;
 
 pub use duration::parse_timeout;
+pub use garde_bridge::validate_garde;
 pub use report::{FieldError, ValidationErrors};
