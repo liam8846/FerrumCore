@@ -12,35 +12,51 @@ use ferrum_migration::Plan;
 async fn main() -> ExitCode {
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
-        Err(code) => {
-            let _ = writeln!(io::stderr().lock(), "遷移工作未完成　{code}");
+        Err((code, summary)) => {
+            let _ = writeln!(io::stderr().lock(), "遷移工作未完成：{code}（{summary}）");
             ExitCode::FAILURE
         }
     }
 }
 
-async fn run() -> Result<(), ErrorCode> {
+fn failure(error: impl FerrumError) -> (ErrorCode, String) {
+    (error.metadata().code(), error.to_string())
+}
+
+async fn run() -> Result<(), (ErrorCode, String)> {
     let mut args = std::env::args_os().skip(1);
     let operation = args.next();
     let command = operation.as_ref().and_then(|arg| arg.to_str());
     if args.next().is_some() || !matches!(command, Some("--plan" | "--check" | "--apply")) {
-        return Err(error_code!("migrator.invalid_command"));
+        return Err((
+            error_code!("migrator.invalid_command"),
+            "請指定 --plan、--check 或 --apply 其中一項參數".to_owned(),
+        ));
     }
     let plan = Plan::merge([
         #[cfg(feature = "auth-storage")]
-        ferrum_module_auth::migrations().map_err(|e| e.metadata().code())?,
+        ferrum_module_auth::migrations().map_err(failure)?,
         #[cfg(feature = "example")]
-        ferrum_module_example::migrations().map_err(|e| e.metadata().code())?,
+        ferrum_module_example::migrations().map_err(failure)?,
     ])
-    .map_err(|e| e.metadata().code())?;
+    .map_err(failure)?;
     if command == Some("--plan") {
-        return describe(&plan).map_err(|_| error_code!("migrator.output_failed"));
+        return describe(&plan).map_err(|_| {
+            (
+                error_code!("migrator.output_failed"),
+                "輸出遷移計畫失敗".to_owned(),
+            )
+        });
     }
     let applied = execute(&plan, command == Some("--apply"))
         .await
-        .map_err(|e| e.metadata().code())?;
-    writeln!(io::stdout().lock(), "結構驗證通過　本次套用 {applied} 筆")
-        .map_err(|_| error_code!("migrator.output_failed"))
+        .map_err(failure)?;
+    writeln!(io::stdout().lock(), "結構驗證通過　本次套用 {applied} 筆").map_err(|_| {
+        (
+            error_code!("migrator.output_failed"),
+            "輸出驗證結果失敗".to_owned(),
+        )
+    })
 }
 
 async fn execute(plan: &Plan, apply: bool) -> Result<usize, PostgresError> {

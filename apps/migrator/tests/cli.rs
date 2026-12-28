@@ -13,17 +13,29 @@ fn command() -> Command {
 
 #[test]
 fn invalid_or_unconfigured_invocations_never_apply_changes() -> std::io::Result<()> {
-    for args in [
-        vec![],
-        vec!["--plan", "--apply"],
-        vec!["--unknown"],
-        vec!["--apply"],
-        vec!["--check"],
+    for (args, expected_code, expected_hint) in [
+        (vec![], "migrator.invalid_command", "請指定 --plan"),
+        (
+            vec!["--plan", "--apply"],
+            "migrator.invalid_command",
+            "請指定 --plan",
+        ),
+        (
+            vec!["--unknown"],
+            "migrator.invalid_command",
+            "請指定 --plan",
+        ),
+        (vec!["--apply"], "postgres.", "（"),
+        (vec!["--check"], "postgres.", "（"),
     ] {
         let output = command().args(args).output()?;
         assert!(!output.status.success());
         assert!(output.stdout.is_empty());
-        assert!(!String::from_utf8_lossy(&output.stderr).contains("never-echo-this-name"));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("遷移工作未完成："), "{stderr}");
+        assert!(stderr.contains(expected_code), "{stderr}");
+        assert!(stderr.contains(expected_hint), "{stderr}");
+        assert!(!stderr.contains("never-echo-this-name"));
     }
     Ok(())
 }

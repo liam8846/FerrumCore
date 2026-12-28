@@ -39,6 +39,20 @@ impl PathParams {
     pub fn len(&self) -> usize {
         self.0.len()
     }
+
+    /// 依名稱解析單一動態路徑參數為指定型別，缺鍵或格式錯誤皆回傳固定 `400` 而不外洩原始值。
+    ///
+    /// ```
+    /// use ferrum_http::PathParams;
+    /// let params = PathParams::default();
+    /// assert!(params.parse_as::<u64>("id").is_err());
+    /// ```
+    pub fn parse_as<T: FromStr>(&self, name: &str) -> Result<T, ApiError> {
+        let Some(raw) = self.get(name) else {
+            return Err(ApiError::bad_request());
+        };
+        raw.parse::<T>().map_err(|_| ApiError::bad_request())
+    }
 }
 
 /// 已解碼且受容量與字元限制的查詢參數唯讀映射。
@@ -418,6 +432,17 @@ impl RequestContext {
     /// 依名稱取得動態路徑參數字串。
     pub fn param(&self, name: &str) -> Option<&str> {
         self.params.get(name)
+    }
+
+    /// 依名稱解析單一動態路徑參數為指定型別，缺鍵或格式錯誤皆回傳固定 `400` 而不外洩原始值。
+    ///
+    /// ```
+    /// # fn handler(ctx: &ferrum_http::RequestContext) -> Result<u64, ferrum_http::ApiError> {
+    /// ctx.param_parse("id")
+    /// # }
+    /// ```
+    pub fn param_parse<T: FromStr>(&self, name: &str) -> Result<T, ApiError> {
+        self.params.parse_as(name)
     }
 
     /// 取得已解析與驗證之查詢參數映射。

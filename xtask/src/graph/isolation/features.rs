@@ -26,6 +26,8 @@ pub(super) fn differences(
     let mut invalid = Vec::new();
     let has = |group| expected.contains(&group);
     let (http, redis, jwt, h2) = (has(HTTP), has(REDIS), has(JWT), has(HTTP2));
+    let test_support = root == "ferrumcore-http"
+        && selected.is_some_and(|items| items.split(',').any(|name| name == "test-support"));
     let files = http || redis || jwt || has(POSTGRES) || has(FILES);
     let tls = redis || has(POSTGRES);
     if !graph.names.contains(root) || active(graph, root, "default") != selected.is_none() {
@@ -47,6 +49,7 @@ pub(super) fn differences(
         ("hyper", "server", http),
         ("ferrumcore-http", "jwt", http && jwt),
         ("ferrumcore-http", "redis", http && redis),
+        ("ferrumcore-http", "test-support", test_support),
         ("ferrumcore-jwt", "verify", jwt),
         ("ferrumcore-redis", "driver", redis),
         ("ferrumcore-runtime", "controlled-files", files),

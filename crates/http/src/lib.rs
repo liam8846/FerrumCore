@@ -27,6 +27,8 @@ mod routes;
 mod server;
 mod service;
 mod source;
+#[cfg(feature = "test-support")]
+mod testing;
 
 pub use admission::LoginLimit;
 pub use auth::SessionRoute;
@@ -48,3 +50,5 @@ pub use routes::{Application, ModuleBundle};
 pub use server::{
     ServerPlan, bootstrap, bootstrap_with_plan, run, run_on_ephemeral_port, run_until,
 };
+#[cfg(feature = "test-support")]
+pub use testing::{TestRequest, TestResponse, TestService};

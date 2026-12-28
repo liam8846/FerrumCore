@@ -130,3 +130,17 @@ fn query_params_support_typed_parsing_and_struct_deserialization() -> Result<(),
     assert!(bad_num.deserialize::<FilterQuery>().is_err());
     Ok(())
 }
+
+#[test]
+fn path_params_parse_as_rejects_missing_and_invalid_without_leaking() {
+    let mut map = BTreeMap::new();
+    map.insert("id".to_owned(), "42".to_owned());
+    map.insert("bad".to_owned(), "secret-not-a-number".to_owned());
+    let params = PathParams(map);
+    assert_eq!(params.parse_as::<u64>("id").ok(), Some(42));
+    for name in ["missing", "bad"] {
+        let err = params.parse_as::<u64>(name).expect_err("無效路徑參數");
+        assert_eq!(err.code().as_str(), "http.invalid_request");
+        assert!(!format!("{err:?}").contains("secret-not-a-number"));
+    }
+}

@@ -97,6 +97,7 @@ const HTTP_ONLY: &[Case] = &[
     (Some("redis,http2"), &[HTTP, REDIS, HTTP2]),
     (Some("jwt,http2"), &[HTTP, JWT, HTTP2]),
     (Some("redis,jwt,http2"), &[HTTP, REDIS, JWT, HTTP2]),
+    (Some("test-support"), &[HTTP]),
 ];
 const BASIC: &[Case] = &[
     (None, &[HTTP]),
