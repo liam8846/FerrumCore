@@ -41,21 +41,14 @@ fn assemble(deps: &RuntimeDeps) -> Result<Application, ServerError> {
         &mut catalog,
     )?;
     #[cfg(feature = "example")]
-    let application = {
-        #[cfg(feature = "postgres")]
-        let store = deps.database.clone();
-        #[cfg(not(feature = "postgres"))]
-        let store = ();
-        example::register(
-            application,
-            store,
-            #[cfg(feature = "openapi")]
-            &mut catalog,
-        )?
-    };
+    let application = example::register(
+        application,
+        #[cfg(feature = "openapi")]
+        &mut catalog,
+    )?;
     #[cfg(not(feature = "postgres"))]
     let _ = deps;
-    #[cfg(all(feature = "postgres", not(feature = "example")))]
+    #[cfg(all(feature = "postgres", not(feature = "auth")))]
     let _ = &deps.database;
     #[cfg(all(feature = "auth", feature = "openapi"))]
     let application = ferrum_module_auth::SessionHttp::attach_openapi_observed(

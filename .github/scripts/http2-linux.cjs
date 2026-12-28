@@ -20,10 +20,11 @@ function build(mode){
   require("./linux-sources.cjs").archive(root);
   const setup=toolchain+"tar -xf /inputs.tar; ";
   if(mode==="stack"){
-    container(rust,setup+"cargo build --offline --locked -j 6 --release -p ferrumcore-server --all-features",id=>{
+    container(rust,setup+"cargo build --offline --locked -j 6 --release -p ferrumcore-server --all-features --bin ferrumcore-server --example commit_unknown_fixture",id=>{
       docker("cp",file("inputs.tar"),id+":/inputs.tar");
       execute(id);
       docker("cp",id+":/work/target/release/ferrumcore-server",file("server"));
+      docker("cp",id+":/work/target/release/examples/commit_unknown_fixture",file("commit-unknown-fixture"));
     },"5g");
     return;
   }

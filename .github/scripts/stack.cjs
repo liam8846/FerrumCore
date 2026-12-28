@@ -1,4 +1,6 @@
 "use strict";
+const {spawn}=require("node:child_process");
+const {once}=require("node:events");
 const fs=require("node:fs");
 const readline=require("node:readline");
 const assert=require("node:assert/strict");
@@ -83,25 +85,43 @@ async function account(edge,second,password){
   return cookie;
 }
 
-async function exercise(edge,second,origins,pass,keys){
+async function commitUnknown(env){
+  stage="fixture-grant";
+  await confirm("fixture-grant");
+  stage="fixture-hold";
+  await confirm("fixture-hold");
+  const child=spawn("/commit-unknown-fixture",[],{
+    env:{...process.env,...env},stdio:["pipe","pipe","inherit"],windowsHide:true
+  });
+  const exited=once(child,"exit");
+  const output=readline.createInterface({input:child.stdout});
+  const rows=output[Symbol.asyncIterator]();
+  try{
+    child.stdin.on("error",()=>child.kill());
+    stage="fixture-wait";
+    await confirm("fixture-wait");
+    assert.equal((await rows.next()).value,"response");
+    stage="fixture-release";
+    await confirm("fixture-release");
+    child.stdin.end("released\n");
+    assert.equal((await rows.next()).value,"done");
+    assert.ok((await rows.next()).done);
+    assert.deepEqual(await exited,[0,null]);
+  }finally{
+    output.close();
+    if(child.exitCode===null&&child.signalCode===null){child.kill();await exited;}
+  }
+}
+
+async function exercise(edge,second,origins,pass,keys,env){
   stage="boundary";
   await edge(health,404);
-  stage="example-denied";
-  await edge(route,403,{},body);
-  await confirm("example-grant");
-  stage="example-insert";
+  stage="example-stateless";
   const greet=await edge(route,200,{},body);
   assert.ok(JSON.parse(greet.text).message.includes("sample"));
-  stage="commit-unknown";
-  await confirm("example-hold");
-  const began=performance.now();
-  const [unknown]=await Promise.all([edge(route,503,{},JSON.stringify({name:"pending"})),confirm("example-wait")]);
-  const elapsed=performance.now()-began;
-  assert.equal(JSON.parse(unknown.text).code,"db.commit_unknown");
-  assert.equal(unknown.headers["retry-after"],undefined);
-  assert.ok(elapsed<2000);
-  await confirm("example-release");
-  console.error("commit_unknown_ms",Math.round(elapsed));
+  await confirm("example-check");
+  await commitUnknown(env);
+  await confirm("example-check");
   const cookie=await account(edge,second,pass);
   const {authorization,revoke}=keys;
   stage="coexistence";
@@ -150,7 +170,7 @@ async function run(){
   try{
     s=await connect(caddy);
     await confirm("ready");
-    await exercise(sender(s,true),sender(b,false),[a,b],data.password,keys);
+    await exercise(sender(s,true),sender(b,false),[a,b],data.password,keys,env);
   }finally{
     s?.destroy();
     await close(caddy);

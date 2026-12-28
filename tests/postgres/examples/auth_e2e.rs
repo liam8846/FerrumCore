@@ -164,10 +164,11 @@ async fn monitor(
             break;
         }
         for op in [
-            "example-grant",
-            "example-hold",
-            "example-wait",
-            "example-release",
+            "example-check",
+            "fixture-grant",
+            "fixture-hold",
+            "fixture-wait",
+            "fixture-release",
             "publish",
             "baseline",
             "lost-login",
@@ -186,7 +187,7 @@ async fn monitor(
             if fs::try_exists(&path).await? {
                 match op {
                     event
-                        if event.starts_with("example-")
+                        if (event.starts_with("example-") || event.starts_with("fixture-"))
                             && std::env::args().nth(1).as_deref() == Some("--stack") =>
                     {
                         example::handle(admin, event).await?;

@@ -3,8 +3,6 @@ use ferrum_http::{
     RequestContext, ServerError,
 };
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "postgres")]
-use std::sync::Arc;
 
 #[derive(Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -26,17 +24,11 @@ struct ExampleSettings {
     greeting_prefix: Option<String>,
 }
 
-#[cfg(feature = "postgres")]
-pub(super) type Store = Option<Arc<ferrum_db_postgres::Database>>;
-#[cfg(not(feature = "postgres"))]
-pub(super) type Store = ();
-
 pub(super) fn register(
     application: Application,
-    store: Store,
     #[cfg(feature = "openapi")] catalog: &mut ferrum_openapi::Catalog,
 ) -> Result<Application, ServerError> {
-    let endpoint = endpoint(store)?;
+    let endpoint = endpoint()?;
     #[cfg(feature = "openapi")]
     catalog
         .describe::<Input, Greeting>(&endpoint)
@@ -67,57 +59,20 @@ fn load_config(
     })
 }
 
-fn endpoint(store: Store) -> Result<Endpoint, ServerError> {
+fn endpoint() -> Result<Endpoint, ServerError> {
     Ok(Endpoint::post(
         "example.greet",
         "/api/v1/greet",
         move |ctx: RequestContext, input: Input| {
-            #[cfg(feature = "postgres")]
-            let store = store.clone();
-            #[cfg(not(feature = "postgres"))]
-            let () = store;
             async move {
                 let prefix = ctx
                     .typed_config::<ferrum_module_example::ExampleConfig>()
                     .and_then(ferrum_module_example::ExampleConfig::greeting_prefix);
                 let message = ferrum_module_example::greet_with(prefix, &input.name)
                     .map_err(ApiError::from)?;
-                #[cfg(feature = "postgres")]
-                if let Some(database) = &store {
-                    persist_greeting(database, &ctx, &message)
-                        .await
-                        .map_err(|err| ApiError::from_error(&err))?;
-                }
                 Ok(Reply::ok(Greeting { message }))
             }
         },
     )?
     .public())
-}
-
-#[cfg(feature = "postgres")]
-async fn persist_greeting(
-    database: &ferrum_db_postgres::Database,
-    ctx: &RequestContext,
-    message: &str,
-) -> Result<(), ferrum_db_postgres::PostgresError> {
-    let operation_id = ctx.request_id();
-    let msg = message.to_owned();
-    database
-        .transaction(
-            ferrum_db_postgres::Isolation::ReadCommitted,
-            ctx.lifetime().deadline(),
-            async move |conn| {
-                ferrum_db_postgres::sqlx::query(
-                    "INSERT INTO ferrum_example.greetings (operation_id, message) VALUES ($1, $2)",
-                )
-                .bind(operation_id)
-                .bind(msg)
-                .execute(conn)
-                .await?;
-                ctx.mark_mutation(ferrum_error::error_code!("db.commit_unknown"));
-                Ok(())
-            },
-        )
-        .await
 }
