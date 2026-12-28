@@ -11,6 +11,7 @@ mod artifacts;
 mod caddy;
 mod dev_db;
 mod graph;
+mod matrix;
 mod quick;
 mod release;
 mod scaffold;
@@ -39,10 +40,7 @@ const CHECK: &[Step] = &[
     ("check", "cargo check --locked --workspace --all-targets"),
     ("core-dependencies", "core-dependencies"),
     ("dependency-graph", "dependency-graph"),
-    (
-        "features",
-        "cargo hack check --locked --workspace --feature-powerset --depth 2 --all-targets",
-    ),
+    matrix::WORKSPACE,
     (
         "all-features",
         "cargo check --locked --workspace --all-targets --all-features",
@@ -123,10 +121,7 @@ const TEMPLATES: &[Step] = &[
         "standard-example-lint",
         "cargo clippy --locked --release --manifest-path templates/standard/Cargo.toml -p ferrumcore-standard --all-targets --no-default-features --features example,openapi,metrics --target-dir target/templates/standard -- -D warnings",
     ),
-    (
-        "standard-combinations",
-        "cargo hack check --manifest-path templates/standard/Cargo.toml --locked --workspace --feature-powerset --all-targets --target-dir target/templates/standard",
-    ),
+    matrix::STANDARD,
     (
         "standard-default",
         "cargo test --locked --manifest-path templates/standard/Cargo.toml --workspace --target-dir target/templates/standard",
@@ -251,6 +246,8 @@ fn plan(task: &str) -> Option<Vec<Step<'static>>> {
         "doctor" => Some(DOCTOR.to_vec()),
         "check" => Some(CHECK.to_vec()),
         "features" => Some(FEATURES.to_vec()),
+        "workspace-matrix" => Some(vec![matrix::WORKSPACE]),
+        "standard-matrix" => Some(vec![matrix::STANDARD]),
         "facade-powerset" => Some(EXHAUSTIVE.to_vec()),
         "lint" => Some(LINT.to_vec()),
         "test" => Some(TEST.to_vec()),
@@ -308,6 +305,9 @@ fn workspace_root(start: &Path) -> io::Result<PathBuf> {
 
 fn execute(command: &str) -> io::Result<bool> {
     let root = workspace_root(&env::current_dir()?)?;
+    if let Some(matrix) = matrix::Matrix::parse(command) {
+        return matrix.check(&root);
+    }
     if command == "exports" {
         return forward(
             Command::new("node")
@@ -472,7 +472,7 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> io::Result<Exi
     else {
         writeln!(
             io::stderr(),
-            "用法 cargo xtask <doctor|check|features|facade-powerset|fmt|lint|test|docs|contracts|audit|templates|exports|template|new-module|dev-db|benchmark|pipeline|soak|coverage|http2|http2-linux|stack|jwt|redis|caddy|auth-e2e|auth-benchmark|auth-linux|postgres-build|postgres|postgres-linux|postgres-local|release-plan|verify>"
+            "用法 cargo xtask <doctor|quick|check|features|workspace-matrix|standard-matrix|facade-powerset|fmt|lint|test|docs|contracts|audit|templates|exports|template|new-module|dev-db|benchmark|pipeline|soak|coverage|http2|http2-linux|stack|jwt|redis|caddy|auth-e2e|auth-benchmark|auth-linux|postgres-build|postgres|postgres-linux|postgres-local|release-plan|verify>"
         )?;
         return Ok(ExitCode::from(2));
     };
