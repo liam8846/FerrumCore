@@ -140,39 +140,41 @@ async function start(){
   await until(async()=>{try{return (await request("/health/ready")).status===200;}catch(e){if(e.code!=="ECONNREFUSED")throw e;}});
 }
 async function coexist(){
-  const result=await request("/api/auth/login",null,null,JSON.stringify({username:"drill.user",password}));
+  const session=(route,authorization,cookie,body,ip="192.0.2.45")=>
+    request(route,authorization,cookie,body,true,ip);
+  const result=await session("/api/auth/login",null,null,JSON.stringify({username:"drill.user",password}));
   check(result,200);
   const cookie=result.headers["set-cookie"][0].split(";")[0];
-  check(await request(shared,null,cookie),200);
-  check(await request(shared,auth),200);
-  check(await request(jwt,null,cookie),401);
-  check(await request("/api/auth/me",auth),401);
+  check(await session(shared,null,cookie),200);
+  check(await session(shared,auth),200);
+  check(await session(jwt,null,cookie),401);
+  check(await session("/api/auth/me",auth),401);
   for(const [index,action] of ["login","renew","logout","logout-all"].entries()){
     for(const supplied of [null,cookie]){
-      const blocked=await request("/api/auth/"+action,auth,supplied,"{}",true,"192.0.2."+(21+index));
+      const blocked=await session("/api/auth/"+action,auth,supplied,"{}","192.0.2."+(21+index));
       check(blocked,401);
     }
-    check(await request(shared,null,cookie),200);
+    check(await session(shared,null,cookie),200);
   }
   console.log("PASS five session routes reject bearer, mixed credentials have no side effects");
-  check(await request(shared,"Bearer invalid"),401);
+  check(await session(shared,"Bearer invalid"),401);
   for(const value of [auth,"Bearer invalid"]){
-    check(await request(shared,value,cookie),401);
-    check(await request("/api/auth/me",value,cookie),401);
+    check(await session(shared,value,cookie),401);
+    check(await session("/api/auth/me",value,cookie),401);
   }
   grant([]);
-  check(await request(shared,auth),401);
-  check(await request(shared,auth,cookie),401);
-  check(await request(shared,null,cookie),200);
+  check(await session(shared,auth),401);
+  check(await session(shared,auth,cookie),401);
+  check(await session(shared,null,cookie),200);
   publish("active.json","{");
-  check(await request(shared,auth),503);
-  check(await request(shared,auth,cookie),401);
-  check(await request(shared,null,cookie),200);
+  check(await session(shared,auth),503);
+  check(await session(shared,auth,cookie),401);
+  check(await session(shared,null,cookie),200);
   grant([entry]);
-  check(await request("/api/auth/logout",null,cookie,"{}"),200);
-  check(await request(shared,null,cookie),401);
-  check(await request(shared,auth,cookie),401);
-  check(await request(shared,auth),200);
+  check(await session("/api/auth/logout",null,cookie,"{}"),200);
+  check(await session(shared,null,cookie),401);
+  check(await session(shared,auth,cookie),401);
+  check(await session(shared,auth),200);
   console.log("PASS mixed credentials rejected and session revoked");
 }
 async function scopes() {

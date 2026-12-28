@@ -11,15 +11,12 @@ async fn active_verifier() -> Result<Arc<Access>, Box<dyn std::error::Error>> {
         .join("jwt/examples");
     let path = directory.join("public.json");
     let end = Instant::now() + Duration::from_secs(3);
-    let jobs = Arc::new(Blocking::new(1)?);
-    let verifier = jobs
-        .run(end, move || Verifier::load_blocking(&path, end))
-        .await??;
+    let verifier = Verifier::load(&path, end).await?;
     Ok(Arc::new(Access {
         generation: NonZeroU64::MIN,
         verifier,
         directory,
-        jobs,
+        jobs: Arc::new(Blocking::new(1)?),
     }))
 }
 
