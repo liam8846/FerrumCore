@@ -9,12 +9,24 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name }}-${{
+      github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main' && github.ref) ||
+      github.run_id }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request' ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main') }}
+
 jobs:
-  verify:
+  verify-parts:
     strategy:
       fail-fast: false
       matrix:
-        include:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
+        part: [quality, tests, templates]
+        include: &platforms
           - os: ubuntu-24.04
             deny: x86_64-unknown-linux-musl
             deny_sha: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
@@ -39,7 +51,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: 還原套件下載快取
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: crates
+        with:
+          path: ~/.cargo/registry/cache
+          key: crates-v1-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
       - name: 準備固定版稽核工具
+        if: matrix.part != 'tests'
         working-directory: ${{ runner.temp }}
         run: |
           mkdir audit-bin
@@ -55,13 +74,20 @@ jobs:
           fi
           echo "$RUNNER_TEMP/audit-bin" >> "$GITHUB_PATH"
       - name: 安裝功能矩陣工具
-        run: cargo install cargo-hack --version '=0.6.48' --locked
+        if: matrix.part != 'tests'
+        run: bash .github/scripts/ci-tool.sh cargo-hack
       - name: 驗證工作區
         run: |
           mkdir -p target
-          cargo xtask verify 2> >(tee target/verify.log >&2) | tee target/verify.jsonl
+          cargo xtask ci-${{ matrix.part }} 2> >(tee target/verify.log >&2) | tee target/verify.jsonl
+      - name: 僅由主分支保存套件下載快取
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.part == 'templates' && steps.crates.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cargo/registry/cache
+          key: ${{ steps.crates.outputs.cache-primary-key }}
       - name: 真實 TCP 連續請求與回應順序
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'tests' }}
         run: |
           mkdir -p target
           cargo xtask pipeline 2> >(tee target/pipeline.log >&2) | tee target/pipeline.jsonl
@@ -95,7 +121,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: verify-${{ matrix.os }}-${{ github.sha }}
+          name: verify-${{ matrix.os }}-${{ matrix.part }}-${{ github.sha }}
           path: |
             target/verify.jsonl
             target/verify.log
@@ -105,6 +131,20 @@ jobs:
             target/evidence.txt
             target/contracts/*.json
           if-no-files-found: error
+
+  verify:
+    needs: [verify-parts, redis]
+    if: ${{ !cancelled() }}
+    strategy:
+      matrix:
+        include: *platforms
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: 確認所有平台與分組均成功
+        shell: bash
+        run: |
+          test "${{ needs.verify-parts.result }}" = success
+          test "${{ needs.redis.result }}" = success
 
   rc:
     strategy:
@@ -155,11 +195,13 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: 安裝覆蓋率工具
+        shell: bash
+        run: bash .github/scripts/ci-tool.sh cargo-llvm-cov
       - name: 量測工作區行覆蓋率
         shell: bash
         run: |
           rustup component add llvm-tools-preview
-          cargo install cargo-llvm-cov --version '=0.9.4' --locked
           mkdir -p target
           cargo xtask coverage 2> >(tee target/coverage.log >&2) | tee target/coverage.jsonl
           test -s target/coverage.lcov
@@ -297,7 +339,7 @@ jobs:
       - name: 獨立匯出並建置兩個模板
         run: cargo xtask exports 2>&1 | tee target/exports.log
       - name: 獨立 JWT 驗章、輪替及撤銷
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: |
           cargo test --locked -p ferrumcore-jwt --all-features
           cargo build --release --locked -p ferrumcore-jwt --features verify --example jwt_check

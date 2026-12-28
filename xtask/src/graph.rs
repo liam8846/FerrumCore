@@ -12,6 +12,15 @@ pub(super) fn exhaustive(root: &Path) -> io::Result<bool> {
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub(super) fn check_member(root: &Path) -> io::Result<()> {
+    let actual = tree(root, "Cargo.toml", Some("ferrumcore"), Some(""), "all")?;
+    let graph = validate(&actual, false)?;
+    assert!(graph.names.contains("ferrumcore"));
+    assert!(!graph.names.contains(DATABASE));
+    Ok(())
+}
+
 const TESTS: &str = "tests/postgres/Cargo.toml";
 const DATABASE: &str = "sqlx-postgres";
 

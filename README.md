@@ -201,7 +201,11 @@ cargo run --locked -p ferrumcore-server --features example,openapi -- --openapi
 | `cargo xtask test` | 執行工作區預設與全功能測試，以及全功能 doctest。 |
 | `cargo xtask postgres` | 啟動隔離的 TLS 容器，驗證 PostgreSQL、交易、權限與遷移。 |
 | `cargo xtask templates` | 驗證兩種模板的格式、Clippy、功能組合、測試與依賴稽核。standard 另驗證未編入 PostgreSQL 的 Release 範例。 |
-| `cargo xtask verify` | 執行共用的工作區驗證集合。 |
+| `cargo xtask quick -p ferrumcore-http` | 開發時指定一個工作區套件。檢查工作區格式與原始碼規範，執行該套件的全功能 Clippy、預設與全功能測試。 |
+| `cargo xtask quick --affected` | 依相對於 HEAD 的已暫存、未暫存及未追蹤原始碼，納入工作區內所有反向依賴。涉及基礎契約、xtask、非 src 檔案或無法限定範圍時執行完整 verify。 |
+| `cargo xtask verify` | 交付前執行完整工作區驗證。局部驗證不可取代此步驟。每一步的耗時寫入標準錯誤，標準輸出保留 JSONL。 |
+
+CI 將 `verify` 分成 `ci-quality`、`ci-tests`、`ci-templates` 三組，所有平台與分組均須成功。完整入口功能矩陣另由 `cargo xtask facade-powerset` 執行。依賴圖檢查只在同一工作區、套件及目標內合併本地功能遞迴展開後等價的輸入。Cargo 仍負責解析實際相依關係，每一組原始輸入都會分別驗證隔離規則。
 
 ## 資料庫變更規範
 

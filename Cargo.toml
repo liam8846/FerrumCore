@@ -25,6 +25,15 @@ members = [
 exclude = ["templates/minimal", "templates/standard", "tests/postgres"]
 resolver = "3"
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 [workspace.package]
 version = "0.1.0"
 edition = "2024"

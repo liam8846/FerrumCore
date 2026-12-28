@@ -2,6 +2,19 @@ use super::*;
 use proptest::prelude::*;
 
 #[test]
+fn exhaustive_partition_preserves_every_input_and_requirement() -> io::Result<()> {
+    let root = crate::workspace_root(&std::env::current_dir()?)?;
+    let items = singles(FACADE);
+    let sets = (0..(1usize << FACADE_WIDTH))
+        .map(|mask| subset(&items, mask))
+        .collect();
+    let groups = groups::partition(&root, "Cargo.toml", "ferrumcore", sets)?;
+    assert_eq!(groups.len(), 20_736);
+    assert_eq!(groups.iter().map(groups::Group::len).sum::<usize>(), 65_536);
+    Ok(())
+}
+
+#[test]
 fn metadata_rejects_an_unmodelled_feature_or_a_nonempty_default() {
     let known =
         serde_json::json!({"packages":[{"name":"app","features":{"default":[],"example":[]}}]});

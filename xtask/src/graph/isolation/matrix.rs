@@ -57,7 +57,7 @@ pub(super) fn combinations(cases: &[Case]) -> Vec<(String, Vec<Dependencies>)> {
     sets
 }
 
-fn declarations(root: &Path, manifest: &str) -> io::Result<Value> {
+pub(super) fn declarations(root: &Path, manifest: &str) -> io::Result<Value> {
     let result = Command::new("cargo")
         .current_dir(root)
         .args([
@@ -77,7 +77,7 @@ fn declarations(root: &Path, manifest: &str) -> io::Result<Value> {
     serde_json::from_slice(&result.stdout).map_err(io::Error::other)
 }
 
-fn declared<'a>(metadata: &'a Value, package: &str) -> io::Result<&'a Value> {
+pub(super) fn declared<'a>(metadata: &'a Value, package: &str) -> io::Result<&'a Value> {
     metadata
         .get("packages")
         .and_then(Value::as_array)
@@ -185,10 +185,12 @@ pub(in crate::graph) fn exhaustive(root: &Path) -> io::Result<bool> {
     }
     let total = 1usize << FACADE_WIDTH;
     let mut failed = 0;
-    for first in (0..total).step_by(1024) {
-        let end = (first + 1024).min(total);
-        let sets: Vec<_> = (first..end).map(|mask| subset(&items, mask)).collect();
-        failed += check_subsets(root, "Cargo.toml", "ferrumcore", &sets)?;
+    let sets = (0..total).map(|mask| subset(&items, mask)).collect();
+    let groups = groups::partition(root, "Cargo.toml", "ferrumcore", sets)?;
+    let mut end = 0;
+    for chunk in groups.chunks(256) {
+        failed += check_subsets(root, "Cargo.toml", "ferrumcore", chunk)?;
+        end += chunk.iter().map(groups::Group::len).sum::<usize>();
         writeln!(
             io::stderr(),
             "統一入口功能組合 {end}/{total}，累計失敗 {failed} 組"
@@ -197,7 +199,7 @@ pub(in crate::graph) fn exhaustive(root: &Path) -> io::Result<bool> {
             return Ok(false);
         }
     }
-    Ok(true)
+    Ok(end == total)
 }
 
 #[cfg(test)]

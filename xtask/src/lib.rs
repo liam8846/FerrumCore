@@ -11,6 +11,7 @@ mod artifacts;
 mod caddy;
 mod dev_db;
 mod graph;
+mod quick;
 mod release;
 mod scaffold;
 mod template;
@@ -18,7 +19,7 @@ mod template;
 #[cfg(test)]
 mod tests;
 
-type Step = (&'static str, &'static str);
+type Step<'a> = (&'a str, &'a str);
 
 const DOCTOR: &[Step] = &[
     ("rustc", "rustc --version --verbose"),
@@ -245,7 +246,7 @@ const POSTGRES_LOCAL: &[Step] = &[
     ),
 ];
 
-fn plan(task: &str) -> Option<Vec<Step>> {
+fn plan(task: &str) -> Option<Vec<Step<'static>>> {
     match task {
         "doctor" => Some(DOCTOR.to_vec()),
         "check" => Some(CHECK.to_vec()),
@@ -276,6 +277,9 @@ fn plan(task: &str) -> Option<Vec<Step>> {
         "auth-linux" => Some(AUTH_LINUX.to_vec()),
         "postgres-build" => Some(POSTGRES_BUILD.to_vec()),
         "fmt" => Some(vec![("format-write", "cargo fmt --all")]),
+        "ci-quality" => Some([DOCTOR, CHECK, LINT, AUDIT].concat()),
+        "ci-tests" => Some([TEST, DOCS, CONTRACTS].concat()),
+        "ci-templates" => Some([TEMPLATES, POSTGRES_BUILD].concat()),
         "verify" => Some(
             [
                 DOCTOR,
@@ -371,6 +375,7 @@ fn verify(
 ) -> io::Result<bool> {
     let mut passed = true;
     for (name, command) in steps {
+        let started = std::time::Instant::now();
         let status = match run(command) {
             Ok(true) => "PASS",
             Ok(false) => "FAIL",
@@ -380,6 +385,11 @@ fn verify(
             }
         };
         passed &= status == "PASS";
+        writeln!(
+            io::stderr(),
+            "耗時 {name} {} ms",
+            started.elapsed().as_millis()
+        )?;
         writeln!(report, "{{\"step\":\"{name}\",\"status\":\"{status}\"}}")?;
     }
     Ok(passed)
@@ -401,6 +411,9 @@ fn verify(
 pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> io::Result<ExitCode> {
     let mut args = args.into_iter();
     let task = args.next();
+    if task.as_deref() == Some(std::ffi::OsStr::new("quick")) {
+        return quick::run(args.collect());
+    }
     if task.as_deref() == Some(std::ffi::OsStr::new("template")) {
         let name = args.next();
         let destination = args.next();
@@ -470,7 +483,7 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> io::Result<Exi
     run_steps(&steps, measured)
 }
 
-fn run_steps(steps: &[Step], measured: bool) -> io::Result<ExitCode> {
+fn run_steps(steps: &[Step<'_>], measured: bool) -> io::Result<ExitCode> {
     let source = if measured {
         let root = workspace_root(&env::current_dir()?)?;
         let revision = artifacts::fingerprint(&root)?;

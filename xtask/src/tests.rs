@@ -95,8 +95,23 @@ fn standalone_commands_match_the_verified_steps() {
 #[test]
 fn workspace_boundaries_are_checked_from_a_member() -> io::Result<()> {
     assert!(execute("core-dependencies")?);
-    assert!(execute("dependency-graph")?);
+    let root = workspace_root(&env::current_dir()?)?;
+    assert_eq!(plan("features").as_deref(), Some(FEATURES));
+    assert!(CHECK.contains(&("dependency-graph", "dependency-graph")));
+    graph::check_member(&root)?;
     Ok(())
+}
+
+#[test]
+fn ci_partitions_cover_every_local_verification_step_once() {
+    let mut expected = plan("verify").expect("完整驗證計畫");
+    let mut actual = ["ci-quality", "ci-tests", "ci-templates"]
+        .into_iter()
+        .flat_map(|part| plan(part).expect("分組計畫"))
+        .collect::<Vec<_>>();
+    expected.sort_unstable();
+    actual.sort_unstable();
+    assert_eq!(expected, actual);
 }
 
 #[test]

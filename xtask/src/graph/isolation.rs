@@ -5,6 +5,7 @@ use std::path::Path;
 use super::{DATABASE, tree, validate};
 
 mod features;
+mod groups;
 mod matrix;
 
 #[cfg(test)]
@@ -219,7 +220,8 @@ pub(super) fn check(root: &Path) -> io::Result<bool> {
     ] {
         let sets = combinations(cases);
         checked += sets.len();
-        failed += check_subsets(root, manifest, name, &sets)?;
+        let groups = groups::partition(root, manifest, name, sets)?;
+        failed += check_subsets(root, manifest, name, &groups)?;
     }
     writeln!(
         io::stderr(),
@@ -232,7 +234,7 @@ fn check_subsets(
     root: &Path,
     manifest: &str,
     name: &str,
-    sets: &[(String, Vec<Dependencies>)],
+    sets: &[groups::Group],
 ) -> io::Result<usize> {
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
     std::thread::scope(|scope| {
@@ -240,10 +242,8 @@ fn check_subsets(
         for group in sets.chunks(sets.len().div_ceil(workers).max(1)) {
             let job = std::thread::Builder::new().spawn_scoped(scope, move || {
                 let mut failed = 0;
-                for (features, expected) in group {
-                    if !check_case(root, manifest, name, (Some(features), expected))? {
-                        failed += 1;
-                    }
+                for cases in group {
+                    failed += cases.check(root, manifest, name)?;
                 }
                 Ok::<usize, io::Error>(failed)
             })?;
@@ -268,11 +268,19 @@ fn check_case(
     name: &str,
     case: (Option<&str>, &[Dependencies]),
 ) -> io::Result<bool> {
-    let (features, expected) = case;
-    let graph = tree(root, manifest, Some(name), features, "all")?;
+    let graph = tree(root, manifest, Some(name), case.0, "all")?;
     let packages = validate(&graph, false)?;
+    check_rules(&packages, name, case)
+}
+
+fn check_rules(
+    packages: &super::Graph<'_>,
+    name: &str,
+    case: (Option<&str>, &[Dependencies]),
+) -> io::Result<bool> {
+    let (features, expected) = case;
     let differences = mismatches(&packages.names, expected);
-    let invalid = features::differences(&packages, name, features, expected);
+    let invalid = features::differences(packages, name, features, expected);
     let (code, label) = match features {
         None => ("FC-DEP-003", "預設"),
         Some("") => ("FC-DEP-005", "無預設功能"),

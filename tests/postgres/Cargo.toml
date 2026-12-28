@@ -8,6 +8,15 @@ license = "MIT OR Apache-2.0"
 [workspace]
 resolver = "3"
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 [features]
 default = ["containers"]
 containers = ["dep:testcontainers"]
