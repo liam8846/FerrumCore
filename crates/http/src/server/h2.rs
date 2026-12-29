@@ -3,7 +3,8 @@ use ferrum_config::Settings;
 use ferrum_kernel::{ModuleDescriptor, ModuleId, Version};
 use hyper::server::conn::http2;
 use std::collections::BTreeMap;
-use std::sync::{Mutex, Weak};
+use std::pin::Pin;
+use tokio::sync::mpsc;
 
 mod frames;
 mod outbound;
@@ -74,75 +75,42 @@ pub(crate) fn check(
     Ok(())
 }
 
+type StreamTask = Pin<Box<dyn Future<Output = ()> + Send>>;
+
 #[derive(Clone)]
-struct Executor(Weak<Mutex<JoinSet<()>>>);
+struct Executor(mpsc::Sender<StreamTask>);
 
 impl<F> hyper::rt::Executor<F> for Executor
 where
     F: Future<Output = ()> + Send + 'static,
 {
     fn execute(&self, work: F) {
-        let Some(owner) = self.0.upgrade() else {
-            event("http.stream_refused", Some(error_code!("http.transport")));
-            return;
-        };
-        let Ok(mut tasks) = owner.lock() else {
-            event("http.stream_failed", Some(error_code!("http.transport")));
-            return;
-        };
-        while let Some(done) = tasks.try_join_next() {
-            if done.is_err() {
-                event("http.stream_failed", Some(error_code!("http.transport")));
-            }
-        }
-        if tasks.len() < STREAMS as usize {
-            tasks.spawn(outbound::drive(work));
-        } else {
+        if self.0.try_send(Box::pin(work)).is_err() {
             event("http.stream_refused", Some(error_code!("http.capacity")));
         }
     }
 }
 
-async fn reap(tasks: &Mutex<JoinSet<()>>) {
-    use std::task::Poll;
+async fn dispatch(mut incoming: mpsc::Receiver<StreamTask>, tasks: &mut JoinSet<()>) {
     loop {
-        let completed = std::future::poll_fn(|cx| {
-            let Ok(mut active) = tasks.lock() else {
-                return Poll::Ready(false);
-            };
-            match active.poll_join_next(cx) {
-                Poll::Ready(Some(done)) => Poll::Ready(done.is_ok()),
-                Poll::Ready(None) | Poll::Pending => Poll::Pending,
+        tokio::select! {
+            biased;
+            done = tasks.join_next(), if !tasks.is_empty() => {
+                if let Some(Err(_)) = done {
+                    event("http.stream_failed", Some(error_code!("http.transport")));
+                    return;
+                }
             }
-        })
-        .await;
-        if !completed {
-            event("http.stream_failed", Some(error_code!("http.transport")));
-            return;
+            next = incoming.recv(), if tasks.len() < STREAMS as usize => {
+                let Some(work) = next else { return };
+                tasks.spawn(outbound::drive(work));
+            }
         }
     }
 }
 
-async fn close(tasks: &Mutex<JoinSet<()>>) {
-    let mut pending = match tasks.lock() {
-        Ok(mut owned) => std::mem::take(&mut *owned),
-        Err(_) => {
-            event("http.stream_failed", Some(error_code!("http.transport")));
-            return;
-        }
-    };
-    pending.abort_all();
-    while let Some(done) = pending.join_next().await {
-        if let Err(error) = done
-            && !error.is_cancelled()
-        {
-            event("http.stream_failed", Some(error_code!("http.transport")));
-        }
-    }
-}
-
-fn builder(tasks: &Arc<Mutex<JoinSet<()>>>) -> http2::Builder<Executor> {
-    let mut builder = http2::Builder::new(Executor(Arc::downgrade(tasks)));
+fn builder(sender: mpsc::Sender<StreamTask>) -> http2::Builder<Executor> {
+    let mut builder = http2::Builder::new(Executor(sender));
     builder
         .timer(TokioTimer::new())
         .adaptive_window(false)
@@ -169,7 +137,8 @@ pub(super) async fn serve(
     if !internal(peer) {
         return;
     }
-    let tasks = Arc::new(Mutex::new(JoinSet::new()));
+    let (sender, incoming) = mpsc::channel(STREAMS as usize);
+    let mut tasks = JoinSet::new();
     let handler = service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
         let gate = gate.clone();
         async move {
@@ -182,34 +151,36 @@ pub(super) async fn serve(
         }
     });
     let io = TokioIo::new(frames::Limited::new(stream));
-    let mut connection = std::pin::pin!(builder(&tasks).serve_connection(io, handler));
+    let mut connection = std::pin::pin!(builder(sender).serve_connection(io, handler));
     let lifetime = Instant::now() + Duration::from_secs(300);
     let mut draining = false;
     let expiry = tokio::time::sleep_until(lifetime);
     tokio::pin!(expiry);
-    let reaper = reap(&tasks);
-    tokio::pin!(reaper);
-    loop {
-        tokio::select! {
-            biased;
-            _=stop.changed(), if !draining=>{},
-            ()=&mut expiry=>{
-                if draining {
-                    event("http.transport_failed",Some(error_code!("http.timeout")));
+    {
+        let reaper = dispatch(incoming, &mut tasks);
+        tokio::pin!(reaper);
+        loop {
+            tokio::select! {
+                biased;
+                _=stop.changed(), if !draining=>{},
+                ()=&mut expiry=>{
+                    if draining {
+                        event("http.transport_failed",Some(error_code!("http.timeout")));
+                        break;
+                    }
+                }
+                done=&mut connection=>{
+                    if done.is_err() {
+                        event("http.transport_failed",Some(error_code!("http.transport")));
+                    }
                     break;
                 }
+                ()=&mut reaper=>break,
             }
-            done=&mut connection=>{
-                if done.is_err() {
-                    event("http.transport_failed",Some(error_code!("http.transport")));
-                }
-                break;
-            }
-            ()=&mut reaper=>break,
+            connection.as_mut().graceful_shutdown();
+            draining = true;
+            expiry.as_mut().reset(lifetime + Duration::from_secs(10));
         }
-        connection.as_mut().graceful_shutdown();
-        draining = true;
-        expiry.as_mut().reset(lifetime + Duration::from_secs(10));
     }
-    close(&tasks).await;
+    tasks.shutdown().await;
 }

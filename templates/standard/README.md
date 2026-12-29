@@ -82,7 +82,7 @@ Cookie 路由的非安全方法，包括首次登入，須攜帶核准的 `Origi
 
 伺服器使用 `--features auth` 及 `FERRUM_POSTGRES=required`。請先用遷移工具的 `--no-default-features --features auth-storage -- --plan` 核對計畫。若已部署 example，兩端的 Feature 都須一併包含 `example`。使用分離的遷移角色完成遷移，再以服務角色執行 `--check`。沒有預設帳號或公開註冊端點。
 
-在既有 `[http]` 啟用 `cookies_enabled`、設定可信反代與正確主機，保留 `cookie_same_site = "strict"`。在 `[modules.auth]` 設定 `enabled = true`、`concurrency = 2`，並以 `blocked_sha256` 字串陣列提供非空的本機弱密碼清單，每項為 64 字元小寫十六進位 SHA-256 摘要。整份 TOML 限 64 KiB。啟停與變更認證設定須重啟。未編入或依賴不完整時拒絕啟動。
+在既有 `[http]` 啟用 `cookies_enabled`、設定可信反代與正確主機，保留 `cookie_same_site = "strict"`。在 `[modules.auth]` 設定 `enabled = true`、`concurrency = 2`，並以 `blocked_sha256` 字串陣列提供非空的本機弱密碼清單，每項為 64 字元小寫十六進位 SHA-256 摘要。所有來源與帳號共用有界 Argon2 工作許可，無空位時拒絕。整份 TOML 限 64 KiB。啟停與變更認證設定須重啟。未編入或依賴不完整時拒絕啟動。
 
 所有端點都要求可信 HTTPS。POST 請用 `application/json` 並傳送符合政策的 `Origin` 及 `X-CSRF-Protection: 1`。登入由每個程序按來源 IP 再限流，每秒補一枚、突發五次，最多記錄 16,384 個來源。
 
@@ -94,7 +94,7 @@ Cookie 路由的非安全方法，包括首次登入，須攜帶核准的 `Origi
 | `POST /api/auth/logout` | 傳送 `{}`。撤銷當前工作階段並清除 Cookie，已失效或缺少 Cookie 也可清除。 |
 | `POST /api/auth/logout-all` | 傳送 `{}`。驗證後撤銷該帳號所有工作階段並清除 Cookie。 |
 
-Cookie 使用 32 位元組安全亂數的小寫十六進位編碼，設定 `Path=/; Secure; HttpOnly` 且無 Domain。主庫只保存傳輸值的 SHA-256 摘要。工作階段閒置 30 分鐘或累計 12 小時失效。回應不包含憑證本文。錯誤帳密與冷卻均回覆 401，來源超額回覆 429，儲存或密碼工作容量不足回覆 503。
+Cookie 使用 32 位元組安全亂數的小寫十六進位編碼，設定 `Path=/; Secure; HttpOnly` 且無 Domain。主庫只保存傳輸值的 SHA-256 摘要。工作階段閒置 30 分鐘或累計 12 小時失效。回應不包含憑證本文。冷卻中的錯誤帳密仍回覆 401 且不延長期限，正確帳密原子清除冷卻並建立工作階段；來源超額回覆 429，儲存或密碼工作容量不足回覆 503。失敗視窗不是密碼猜測限流器；若要加入帳號級跨來源限制，須先提供不受匿名限制控制的獨立 step-up 或復原憑證。
 
 在 [modules.redis] 下分別以 source_limit=true 啟用來源額度、login_limit=true 啟用登入額度，兩者預設關閉，均須 enabled=true。登入額度另需啟用 auth 並登錄固定 POST /api/auth/login。以可信代理解析後的 IP 計算。本機來源保護先執行，健康探針豁免，其他請求包含預檢適用來源額度。登入嘗試在本文及認證前計入，因此無效本文仍消耗額度。兩個桶獨立扣取，後續失敗不退款。本機登入保護、CSRF、Session、授權及資料庫撤銷檢查保留。超額回 429 及 Retry-After，容量不足、取消或 Redis 故障回 503，禁止轉用單機配額放行。調整任一開關須重啟。回退先於邊緣封鎖依賴配額的流量，再停用設定與 Feature。
 

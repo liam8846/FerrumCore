@@ -41,7 +41,7 @@ function snapshot(child){
     const command="$ErrorActionPreference='Stop'; $PSModuleAutoLoadingPreference='None'; "+
       "$p=[Diagnostics.Process]::GetProcessById("+child.pid+"); $p.UserProcessorTime.Ticks; $p.PrivilegedProcessorTime.Ticks; $p.PeakWorkingSet64";
     const text=execFileSync(shell,["-NoLogo","-NoProfile","-NonInteractive","-Command",command],{
-      env:{SystemRoot:root,windir:root,Path:system},encoding:"utf8",windowsHide:true,timeout:5000,maxBuffer:512});
+      env:{SystemRoot:root,windir:root,Path:system},encoding:"utf8",windowsHide:true,timeout:15000,maxBuffer:512});
     return windows(text);
   }
   assert.equal(process.platform,"linux");

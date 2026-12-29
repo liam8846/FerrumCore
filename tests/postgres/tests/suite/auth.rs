@@ -112,7 +112,7 @@ async fn exercise(
     activity::parallel_cleanup(fixture, first, second).await?;
     let owner = account(first, &name).await?;
     assert!(id == owner.account);
-    throttle(fixture, first, second, owner, &name).await?;
+    failure_window(fixture, first, second, owner, &name).await?;
     rotate(first, second, owner).await?;
     expiry(fixture, first, owner).await?;
     activity::timestamps(fixture, first, owner).await?;
@@ -146,13 +146,7 @@ async fn account(store: &PostgresStore<'_>, name: &LoginName) -> Result<AccountV
         .version)
 }
 
-async fn throttle(
-    fixture: &Fixture<'_>,
-    a: &PostgresStore<'_>,
-    b: &PostgresStore<'_>,
-    owner: AccountVersion,
-    name: &LoginName,
-) -> Result {
+async fn reject_five(a: &PostgresStore<'_>, b: &PostgresStore<'_>, owner: AccountVersion) {
     let reject = async |store: &PostgresStore<'_>| {
         assert!(matches!(
             store.finish(owner, LoginDecision::Reject, until()).await,
@@ -160,19 +154,82 @@ async fn throttle(
         ));
     };
     tokio::join!(reject(a), reject(b), reject(a), reject(b), reject(a));
-    assert!(b.credentials(name, until()).await?.is_none());
+}
+
+async fn failure_window(
+    fixture: &Fixture<'_>,
+    a: &PostgresStore<'_>,
+    b: &PostgresStore<'_>,
+    owner: AccountVersion,
+    name: &LoginName,
+) -> Result {
+    a.finish(owner, LoginDecision::Issue(digest(0)), until())
+        .await?;
+    reject_five(a, b, owner).await;
+    assert!(b.credentials(name, until()).await?.is_some());
+    let mut admin = fixture.admin().await?;
+    check_cooling(&mut admin, a, owner, name).await?;
+    let session = a
+        .finish(owner, LoginDecision::Issue(digest(4)), until())
+        .await?;
+    assert!(session.owner == owner);
+    assert_eq!(read_window(&mut admin, name).await?, (0, None));
+    failure_race(a, b, owner).await?;
+    let raced = read_window(&mut admin, name).await?;
+    assert!(raced.0 <= 1);
+    assert!(raced.1.is_none());
+    a.revoke_all(&digest(5), until()).await?;
+    assert_eq!(a.cleanup(until()).await?, 3);
+    Ok(())
+}
+
+async fn read_window(
+    conn: &mut sqlx::PgConnection,
+    name: &LoginName,
+) -> Result<(i32, Option<i64>)> {
+    Ok(
+        sqlx::query_as("SELECT failures,blocked_until FROM ferrum_auth.accounts WHERE login=$1")
+            .bind(name.as_str())
+            .fetch_one(conn)
+            .await?,
+    )
+}
+
+async fn check_cooling(
+    admin: &mut sqlx::PgConnection,
+    a: &PostgresStore<'_>,
+    owner: AccountVersion,
+    name: &LoginName,
+) -> Result {
+    let cooling = read_window(admin, name).await?;
+    assert_eq!(cooling.0, 5);
+    assert!(cooling.1.is_some());
     assert!(matches!(
-        a.finish(owner, LoginDecision::Issue(digest(1)), until())
-            .await,
+        a.finish(owner, LoginDecision::Reject, until()).await,
         Err(AuthError::Denied)
     ));
-    let mut admin = fixture.admin().await?;
-    let count = sqlx::query_scalar::<_, i32>(
-        "UPDATE ferrum_auth.accounts SET blocked_until=0 RETURNING failures",
-    )
-    .fetch_one(&mut admin)
-    .await?;
-    assert_eq!(count, 5);
+    assert_eq!(read_window(admin, name).await?, cooling);
+    assert!(matches!(
+        a.finish(owner, LoginDecision::Issue(digest(0)), until())
+            .await,
+        Err(AuthError::Conflict)
+    ));
+    assert_eq!(read_window(admin, name).await?, cooling);
+    Ok(())
+}
+
+async fn failure_race(
+    a: &PostgresStore<'_>,
+    b: &PostgresStore<'_>,
+    owner: AccountVersion,
+) -> Result {
+    reject_five(a, b, owner).await;
+    let (issued, rejected) = tokio::join!(
+        a.finish(owner, LoginDecision::Issue(digest(5)), until()),
+        b.finish(owner, LoginDecision::Reject, until())
+    );
+    assert!(issued?.owner == owner);
+    assert!(matches!(rejected, Err(AuthError::Denied)));
     Ok(())
 }
 

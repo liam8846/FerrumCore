@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id,revision,phc FROM ferrum_auth.accounts\n                WHERE login=$1 AND NOT disabled AND (blocked_until IS NULL OR\n                blocked_until <= (extract(epoch FROM clock_timestamp())*1000000)::bigint)",
+  "query": "SELECT id,revision,phc FROM ferrum_auth.accounts\n                WHERE login=$1 AND NOT disabled",
   "describe": {
     "columns": [
       {
@@ -48,5 +48,5 @@
       false
     ]
   },
-  "hash": "27bfc80f9a82358b03b750047e54a2b2e2b826c2db54bc219882a279d81df931"
+  "hash": "87eb164470fe8bffe915e1198ffb514e7c7953dbb34d9f3f7796ca024b08135e"
 }

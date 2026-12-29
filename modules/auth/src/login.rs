@@ -32,7 +32,7 @@ pub enum AccountChange {
 
 /// 密碼比對結果，儲存層仍須以最新帳號狀態決定是否接受。
 pub enum LoginDecision {
-    /// 原子記錄一次失敗，不建立工作階段。
+    /// 非冷卻期間原子記錄一次失敗，不建立工作階段。
     Reject,
     /// 僅於允許登入時保存摘要，清除失敗計數並執行工作階段上限。
     Issue(SessionDigest),
@@ -56,14 +56,14 @@ pub trait AccountStore: Send + Sync {
         deadline: Instant,
     ) -> impl Future<Output = Result<(), AuthError>> + Send;
 
-    /// 只讀取可嘗試登入的帳號快照。不存在、停用或冷卻時回傳 None。
+    /// 只讀取可驗證登入的帳號快照。不存在或停用時回傳 None；冷卻期間仍回傳紀錄供等成本驗證。
     fn credentials(
         &self,
         name: &LoginName,
         deadline: Instant,
     ) -> impl Future<Output = Result<Option<Credentials>, AuthError>> + Send;
 
-    /// 原子複核版本、停用和冷卻狀態。失敗計數必須在回傳 Denied 前提交。
+    /// 原子複核版本與停用狀態。錯誤密碼僅在非冷卻期間推進視窗；正確密碼清除視窗並建立工作階段。
     fn finish(
         &self,
         expected: AccountVersion,
@@ -80,7 +80,7 @@ pub(crate) fn check(deadline: Instant) -> Result<(), AuthError> {
 }
 
 /// 查詢帳號、離線比對密碼，再於交易內複核並簽發工作階段。呼叫端產生新憑證並只傳入摘要。
-/// 不存在、停用、冷卻及錯誤密碼均回傳 Denied。逾時後不開始新的寫入。
+/// 不存在、停用及錯誤密碼均回傳 Denied。冷卻期間仍以有界服務驗證密碼並原子恢復正確登入。逾時後不開始新的寫入。
 ///
 /// ```
 /// # use ferrum_module_auth::{AccountStore, PasswordService, Password, SessionDigest, login};
