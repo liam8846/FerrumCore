@@ -308,10 +308,9 @@ async function race(live) {
 }
 
 async function throttle(live) {
-  const login = burst(4, 7, true);
+  const { codes: login, response: limit } = burst(4, 7, { login: true });
   console.log("login forged XFF", login.join(","));
   verify(login.join(",") === "401,401,401,401,401,429,429", "login quota");
-  const limit = await curl("login", "", { ip: 4, bad: true });
   console.log(
     "login follow-up",
     limit.status,
@@ -322,7 +321,8 @@ async function throttle(live) {
   );
   verify(problem(limit, 429) === "http.rate_limited" && /retry-after: 1/i.test(limit.head), "login 429");
   await request("me", live, 200, { ip: 4 });
-  const series = burst(5, 36);
+  console.log("PASS login quota 401x5 429x3, authenticated route 200");
+  const { codes: series, response: limited } = burst(5, 36, { key: live });
   console.log(
     "edge A 401 count",
     series.filter((c) => c === 401).length,
@@ -333,7 +333,6 @@ async function throttle(live) {
     series.slice(0, 32).every((c) => c === 401) && series.slice(32).every((c) => c === 429),
     "edge quota",
   );
-  const limited = await curl("me", live, { ip: 5 });
   console.log(
     "edge follow-up",
     limited.status,
@@ -377,13 +376,13 @@ async function reload(live, stale) {
   await request("me", live, 200);
   console.log("PASS insufficient /me budget rejected");
   await swap(config(2));
-  const series = burst(7, 6);
+  const series = burst(7, 6).codes;
   console.log("application 2/s burst=2", series.join(","));
   verify(series.join(",") === "401,401,429,429,429,429", "app quota");
   await request("me", live, 200, { ip: 8 });
   await swap(config(2).replace("per_ip_burst=2", "per_ip_burst=0"), "config.invalid_value");
   await request("me", live, 200, { ip: 9 });
-  verify(burst(10, 3).join(",") === "401,401,429", "failed swap changed policy");
+  verify(burst(10, 3).codes.join(",") === "401,401,429", "failed swap changed policy");
   await swap(config(2, false), "server.restart_required");
   await request("me", live, 200, { ip: 11 });
   await swap(config());

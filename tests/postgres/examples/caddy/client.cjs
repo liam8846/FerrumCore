@@ -54,13 +54,8 @@ module.exports = function client({ name, ca, user, pass, secrets, verify, docker
       proc.stdin.end(input);
       proc.on("close", (code) => {
         if (code !== 0) return reject(new Error("TLS curl code=" + code));
-        const [st, proto, time] = raw.trim().split("\n").pop().split(" ");
-        const [head, resp = ""] = raw.split("\r\n\r\n");
-        const cookie = head.match(/^set-cookie: ([^\r\n]+)/im)?.[1];
-        const response = { action, method, status: Number(st), proto, ms: Math.round(Number(time) * 1000), head, resp, cookie };
         try {
-          if (response.status >= 400) problem(response, response.status);
-          resolve(response);
+          resolve(parseResponse(action, method, raw));
         } catch (error) {
           reject(error);
         }
@@ -95,28 +90,50 @@ module.exports = function client({ name, ca, user, pass, secrets, verify, docker
     return expect(await curl(action, key, options), status, action);
   }
 
-  const base = "curl -sS --max-time 6 --cacert " + ca + ' --resolve localhost:443:127.0.0.1 --noproxy "*" ';
-  function burst(ip, n, login = false) {
+  function parseResponse(action, method, raw) {
+    const [st, proto, time] = raw.trim().split("\n").pop().split(" ");
+    const [head, resp = ""] = raw.split("\r\n\r\n");
+    const cookie = head.match(/^set-cookie: ([^\r\n]+)/im)?.[1];
+    const response = { action, method, status: Number(st), proto, ms: Math.round(Number(time) * 1000), head, resp, cookie };
+    if (response.status >= 400) problem(response, response.status);
+    return response;
+  }
+
+  function burst(ip, n, followUp) {
+    const login = followUp?.login === true;
     const action = login ? "login" : "me";
-    const args = login
-      ? '-H "Origin: https://localhost" -H "X-CSRF-Protection: 1" -H "Content-Type: application/json" -d \'{"username":"!","password":"synthetic"}\''
-      : "";
-    const cmd =
-      "set -eu\nfor i in $(seq 1 " +
-      n +
-      "); do " +
-      base +
-      " --interface 127.0.0." +
-      ip +
-      ' -H "X-Forwarded-For: 192.0.2.$i" ' +
-      args +
-      ' -o /dev/null -w "%{http_code} " https://localhost/api/auth/' +
-      action +
-      "; done\n";
-    const raw = docker(["exec", "-i", name, "sh", "-s"], cmd);
-    const codes = raw.trim().split(/\s+/).map(Number);
+    const transfers = [];
+    const count = followUp ? n + 1 : n;
+    for (let i = 1; i <= count; i++) {
+      const final = i > n;
+      const options = [
+        "silent", "show-error", "max-time = 6", 'noproxy = "*"',
+        "cacert = " + JSON.stringify(ca), 'resolve = "localhost:443:127.0.0.1"',
+        "interface = 127.0.0." + ip, "url = https://localhost/api/auth/" + action,
+        'header = "X-Forwarded-For: 192.0.2.' + i + '"',
+      ];
+      if (login || final) options.push('header = "Origin: https://localhost"', 'header = "X-CSRF-Protection: 1"',
+        'header = "Content-Type: application/json"');
+      if (login) {
+        const data = final ? { username: user, password: "bad" } : { username: "!", password: "synthetic" };
+        options.push("data = " + JSON.stringify(JSON.stringify(data)));
+      }
+      if (final) {
+        options.push('header = "X-Forwarded-Proto: http"');
+        if (followUp.key) options.push("header = " + JSON.stringify("Cookie: " + followUp.key));
+        options.push('dump-header = "-"', 'write-out = "\\n%{http_code} %{http_version} %{time_total}"');
+      } else {
+        options.push("output = /dev/null", 'write-out = "%{http_code}\\n"');
+      }
+      transfers.push(options.join("\n"));
+    }
+    const raw = docker(["exec", "-i", name, "curl", "--fail-early", "-K", "-"], transfers.join("\nnext\n") + "\n");
+    const lines = raw.split("\n");
+    const codes = lines.splice(0, n).map(Number);
     verify(codes.length === n && codes.every((c) => [401, 429].includes(c)), "unexpected burst response");
-    return codes;
+    verify(followUp ? lines[0]?.startsWith("HTTP/") : lines.join("") === "", "unexpected burst output");
+    const response = followUp ? parseResponse(action, login ? "POST" : "GET", lines.join("\n")) : undefined;
+    return { codes, response };
   }
 
   function checkProblem(r, data) {

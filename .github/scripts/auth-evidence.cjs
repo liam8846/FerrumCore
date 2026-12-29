@@ -10,6 +10,8 @@ const milestones = [
   "PASS Caddy discarded TLS replies login renew logout logout-all, one commit each",
   "PASS 422 validation fields and bounds",
   "PASS renew/logout race invalidated both credentials",
+  "PASS login quota 401x5 429x3, authenticated route 200",
+  "PASS edge other source and recovery 200, login isolated from normal API",
   "PASS reload server.invalid_route",
   "PASS reload applied",
   "PASS reload config.invalid_value",
