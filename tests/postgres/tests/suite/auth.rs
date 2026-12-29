@@ -178,6 +178,8 @@ async fn failure_window(
     let raced = read_window(&mut admin, name).await?;
     assert!(raced.0 <= 1);
     assert!(raced.1.is_none());
+    a.revoke_all(&digest(5), until()).await?;
+    assert_eq!(a.cleanup(until()).await?, 3);
     Ok(())
 }
 
