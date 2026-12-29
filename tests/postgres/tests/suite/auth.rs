@@ -168,37 +168,51 @@ async fn failure_window(
     reject_five(a, b, owner).await;
     assert!(b.credentials(name, until()).await?.is_some());
     let mut admin = fixture.admin().await?;
-    let read = async |conn: &mut sqlx::PgConnection| {
-        sqlx::query_as::<_, (i32, Option<i64>)>(
-            "SELECT failures,blocked_until FROM ferrum_auth.accounts WHERE login=$1",
-        )
-        .bind(name.as_str())
-        .fetch_one(conn)
-        .await
-    };
-    let cooling = read(&mut admin).await?;
+    check_cooling(&mut admin, a, owner, name).await?;
+    let session = a
+        .finish(owner, LoginDecision::Issue(digest(4)), until())
+        .await?;
+    assert!(session.owner == owner);
+    assert_eq!(read_window(&mut admin, name).await?, (0, None));
+    failure_race(a, b, owner).await?;
+    let raced = read_window(&mut admin, name).await?;
+    assert!(raced.0 <= 1);
+    assert!(raced.1.is_none());
+    Ok(())
+}
+
+async fn read_window(
+    conn: &mut sqlx::PgConnection,
+    name: &LoginName,
+) -> Result<(i32, Option<i64>)> {
+    Ok(
+        sqlx::query_as("SELECT failures,blocked_until FROM ferrum_auth.accounts WHERE login=$1")
+            .bind(name.as_str())
+            .fetch_one(conn)
+            .await?,
+    )
+}
+
+async fn check_cooling(
+    admin: &mut sqlx::PgConnection,
+    a: &PostgresStore<'_>,
+    owner: AccountVersion,
+    name: &LoginName,
+) -> Result {
+    let cooling = read_window(admin, name).await?;
     assert_eq!(cooling.0, 5);
     assert!(cooling.1.is_some());
     assert!(matches!(
         a.finish(owner, LoginDecision::Reject, until()).await,
         Err(AuthError::Denied)
     ));
-    assert_eq!(read(&mut admin).await?, cooling);
+    assert_eq!(read_window(admin, name).await?, cooling);
     assert!(matches!(
         a.finish(owner, LoginDecision::Issue(digest(0)), until())
             .await,
         Err(AuthError::Conflict)
     ));
-    assert_eq!(read(&mut admin).await?, cooling);
-    let session = a
-        .finish(owner, LoginDecision::Issue(digest(4)), until())
-        .await?;
-    assert!(session.owner == owner);
-    assert_eq!(read(&mut admin).await?, (0, None));
-    failure_race(a, b, owner).await?;
-    let raced = read(&mut admin).await?;
-    assert!(raced.0 <= 1);
-    assert!(raced.1.is_none());
+    assert_eq!(read_window(admin, name).await?, cooling);
     Ok(())
 }
 
