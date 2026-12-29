@@ -146,6 +146,16 @@ async fn account(store: &PostgresStore<'_>, name: &LoginName) -> Result<AccountV
         .version)
 }
 
+async fn reject_five(a: &PostgresStore<'_>, b: &PostgresStore<'_>, owner: AccountVersion) {
+    let reject = async |store: &PostgresStore<'_>| {
+        assert!(matches!(
+            store.finish(owner, LoginDecision::Reject, until()).await,
+            Err(AuthError::Denied)
+        ));
+    };
+    tokio::join!(reject(a), reject(b), reject(a), reject(b), reject(a));
+}
+
 async fn failure_window(
     fixture: &Fixture<'_>,
     a: &PostgresStore<'_>,
@@ -155,13 +165,7 @@ async fn failure_window(
 ) -> Result {
     a.finish(owner, LoginDecision::Issue(digest(0)), until())
         .await?;
-    let reject = async |store: &PostgresStore<'_>| {
-        assert!(matches!(
-            store.finish(owner, LoginDecision::Reject, until()).await,
-            Err(AuthError::Denied)
-        ));
-    };
-    tokio::join!(reject(a), reject(b), reject(a), reject(b), reject(a));
+    reject_five(a, b, owner).await;
     assert!(b.credentials(name, until()).await?.is_some());
     let mut admin = fixture.admin().await?;
     let read = async |conn: &mut sqlx::PgConnection| {
@@ -187,20 +191,29 @@ async fn failure_window(
     ));
     assert_eq!(read(&mut admin).await?, cooling);
     let session = a
-        .finish(owner, LoginDecision::Issue(digest(1)), until())
+        .finish(owner, LoginDecision::Issue(digest(4)), until())
         .await?;
     assert!(session.owner == owner);
     assert_eq!(read(&mut admin).await?, (0, None));
-    tokio::join!(reject(a), reject(b), reject(a), reject(b), reject(a));
+    failure_race(a, b, owner).await?;
+    let raced = read(&mut admin).await?;
+    assert!(raced.0 <= 1);
+    assert!(raced.1.is_none());
+    Ok(())
+}
+
+async fn failure_race(
+    a: &PostgresStore<'_>,
+    b: &PostgresStore<'_>,
+    owner: AccountVersion,
+) -> Result {
+    reject_five(a, b, owner).await;
     let (issued, rejected) = tokio::join!(
-        a.finish(owner, LoginDecision::Issue(digest(2)), until()),
+        a.finish(owner, LoginDecision::Issue(digest(5)), until()),
         b.finish(owner, LoginDecision::Reject, until())
     );
     assert!(issued?.owner == owner);
     assert!(matches!(rejected, Err(AuthError::Denied)));
-    let raced = read(&mut admin).await?;
-    assert!(raced.0 <= 1);
-    assert!(raced.1.is_none());
     Ok(())
 }
 

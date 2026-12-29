@@ -178,17 +178,15 @@ impl AccountStore for Memory {
         decision: LoginDecision,
         deadline: Instant,
     ) -> Result<Session, AuthError> {
-        self.transaction(deadline, |state, now| {
-            match decision {
-                LoginDecision::Reject => {
-                    state.account(expected)?.failures.failed(now)?;
-                    Err(AuthError::Denied)
-                }
-                LoginDecision::Issue(digest) => {
-                    let session = state.issue(expected, digest, now)?;
-                    state.account(expected)?.failures = FailureWindow::default();
-                    Ok(session)
-                }
+        self.transaction(deadline, |state, now| match decision {
+            LoginDecision::Reject => {
+                state.account(expected)?.failures.failed(now)?;
+                Err(AuthError::Denied)
+            }
+            LoginDecision::Issue(digest) => {
+                let session = state.issue(expected, digest, now)?;
+                state.account(expected)?.failures = FailureWindow::default();
+                Ok(session)
             }
         })
     }
