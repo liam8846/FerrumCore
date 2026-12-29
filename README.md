@@ -1,8 +1,13 @@
 # FerrumCore
 
+[![主分支 CI](https://github.com/liam8846/FerrumCore/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/liam8846/FerrumCore/actions/workflows/ci.yml)
+[![Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-CE422B?logo=rust)](rust-toolchain.toml)
+[![PostgreSQL 16–18](https://img.shields.io/badge/PostgreSQL-16%E2%80%9318-4169E1?logo=postgresql&logoColor=white)](crates/db-postgres/README.md)
+[![授權 MIT 或 Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-287745)](#授權)
+
 **安全優先的 Rust 模組化後端模板**
 
-從本機 JSON API 起步，按需加入 PostgreSQL、OpenAPI、Prometheus 與 Caddy。[第二階段選配功能](#第二階段選配功能)提供 Redis 分散式限流、JWT 驗證和內網 HTTP/2。預設只監聽本機，啟動與開發第一個端點都不需要外部服務。
+預設只監聽 `127.0.0.1:3000`，開發第一個 JSON API 無須外部服務。需要身分驗證時，可選用 PostgreSQL 工作階段、JWT，或讓同一端點接受其中一種憑證。部署多個副本時，可用 Redis 共用限流額度，並由 Caddy 終止公開 HTTPS。
 
 [架構](#系統架構與技術棧) · [目錄](#目錄結構) · [前置需求](#前置需求) · [環境變數](#環境變數設定) · [資料庫初始化](#啟動相依服務與資料庫初始化) · [啟動](#啟動應用程式) · [API 與測試](#api-文件與測試) · [遷移](#資料庫變更規範) · [部署](#部署與維運)
 
@@ -11,18 +16,24 @@
 ```mermaid
 flowchart LR
     Client["API 用戶端"] -->|HTTPS| Caddy["Caddy · 選配"]
-    Caddy -->|"內網 HTTP/1.1"| Server["FerrumCore Server"]
+    Caddy -->|"預設 HTTP/1.1 或選配 h2c"| Server["FerrumCore 服務副本"]
     Local["本機開發"] -->|"127.0.0.1:3000"| Server
-    Server --> Modules["業務模組"]
-    Server -->|"SQLx · 選配"| Postgres[("PostgreSQL")]
+    Server -->|"跨副本限流"| Redis[("Redis · TLS")]
+    Server -->|"JWT 驗章與授權"| Policy["本機公鑰與有效權杖清單"]
+    Server --> Modules["業務模組 · example / auth"]
+    Modules -->|"SQLx · 業務資料與工作階段"| Postgres[("PostgreSQL")]
     Migrator["獨立遷移程序"] -->|"遷移角色"| Postgres
     Prometheus["Prometheus"] -->|"內網 /metrics · 選配"| Server
 ```
 
+本機開發可直接連到服務。圖中的 Caddy、Redis、JWT 政策檔、PostgreSQL 與 Prometheus 都是選配，遷移程序只在管理資料庫結構時執行。
+
 | 層級 | 技術與職責 |
 | --- | --- |
 | 核心契約 | Rust 2024、`ferrumcore-kernel` 與 `ferrumcore-error` 定義模組與錯誤契約。統一入口套件為 `ferrumcore`，匯入名稱為 `ferrum`。 |
-| HTTP 與執行環境 | Tokio、Axum、Hyper、Tower 處理 HTTP/1.1、請求資源限制、RFC 9457 錯誤回應與服務生命週期。 |
+| HTTP 與執行環境 | Tokio、Axum、Hyper、Tower 處理請求、併發限制與 RFC 9457 錯誤回應。受控內網可選用 [HTTP/2](crates/http/README.md)。 |
+| 限流 | Caddy 與後端各自計數。[Redis](crates/redis/README.md) 可讓副本共用來源與登入額度。啟用的共用額度在 Redis 故障時回傳 503。 |
+| 身分驗證 | [auth](modules/auth/README.md) 透過 PostgreSQL 管理 Cookie Session。[JWT](crates/jwt/README.md) 使用本機公鑰驗章，並逐次查核有效權杖與權限。 |
 | 業務模組 | `modules/` 下的獨立 crate 封裝業務邏輯。Cargo Feature 決定是否編入，`[modules.<name>]` 決定是否啟用。 |
 | 資料與維運 | 選配 SQLx／PostgreSQL 16–18、Utoipa／OpenAPI 3.1、Prometheus、Caddy。結構化日誌採用 `tracing`。 |
 
@@ -30,7 +41,7 @@ flowchart LR
 | --- | --- |
 | **直接使用本倉庫** | 使用 `apps/server` 開發，並取得完整的 `cargo xtask` 工具，包括 `new-module` 與 `dev-db`。 |
 | **匯出 Minimal** | 輕量 JSON API、純記憶體服務。詳見 [Minimal 模板](templates/minimal/README.md)。 |
-| **匯出 Standard** | 需要 PostgreSQL、遷移、OpenAPI、Prometheus 或 Caddy 的獨立服務。詳見 [Standard 模板](templates/standard/README.md)。 |
+| **匯出 Standard** | 可選用 PostgreSQL、遷移、auth、OpenAPI、Prometheus、Caddy，以及 [Redis、JWT 與內網 HTTP/2](#第二階段選配功能)。詳見 [Standard 模板](templates/standard/README.md)。 |
 
 ## 目錄結構
 
@@ -41,6 +52,7 @@ FerrumCore/
 │   └── migrator/        PostgreSQL 遷移命令
 ├── crates/              核心契約、HTTP、設定、執行環境與選配基礎設施
 ├── modules/
+│   ├── auth/            本機帳密、工作階段與遷移檔
 │   └── example/         問候範例、領域驗證與遷移檔
 ├── config/              預設設定與 Caddy 搭配範例
 ├── deploy/              Caddyfile 與容器映像建置定義
@@ -77,6 +89,8 @@ FerrumCore/
 | `FERRUM_DB_MAX_CONNECTIONS`、`FERRUM_DB_MAX_WAITERS`、`FERRUM_DB_INSTANCES` | 每個副本的連線池與等待上限，以及計算資料庫總連線預算所用的副本數。 |
 | `FERRUM_DB_ACQUIRE_TIMEOUT_MS`、`FERRUM_DB_OPERATION_TIMEOUT_MS`、`FERRUM_DB_STATEMENT_CACHE` | 取用連線與操作期限（毫秒），以及陳述式快取容量。 |
 | `FERRUM_METRICS`、`FERRUM_METRICS_BIND` | 模式為 `off`（預設）、`http` 或 `stdout`。啟用時需編入 `metrics`，HTTP 模式預設監聽 `127.0.0.1:9090`。 |
+| `FERRUM_JWT_DIRECTORY` | 啟用 JWT 時指定受控絕對目錄，內含對應世代的公鑰政策檔與 `active.json`。 |
+| `FERRUM_REDIS_HOST`、`FERRUM_REDIS_PORT`、`FERRUM_REDIS_USER`、`FERRUM_REDIS_CA_FILE`、`FERRUM_REDIS_PASSWORD_FILE` | 啟用 Redis 時提供 TLS 連線與 ACL 身分。共用配額另需 `FERRUM_REDIS_RUN_ID` 與 `FERRUM_REDIS_EPOCH`，詳見 [Redis 設定](crates/redis/README.md)。 |
 
 反向代理使用的 `allowed_hosts`、`trusted_proxies` 與 CORS 來源白名單可在 TOML 設定。設定範例見 [config/caddy.toml.example](config/caddy.toml.example)。
 
@@ -211,6 +225,8 @@ cargo xtask template standard ../my-standard-service
 | `GET /health/live` | 確認執行中的程序仍然存活。 |
 | `GET /health/ready` | 確認可以接收流量。啟用 PostgreSQL 時，此探針也檢查遷移歷史相容性。 |
 | `POST /api/v1/greet` | 啟用 `example` 後接收 JSON `{"name":"小明"}`，回傳 `{"message":"你好，小明！"}`。 |
+| `GET /api/v1/jwt/me` | 啟用 `jwt` 後，以具備 `identity.read` 權限的 Bearer JWT 查詢身分。 |
+| `GET /api/v1/identity/me` | 啟用 `jwt`、`auth`、Cookie 與 `modules.identity` 後，可使用 Session 或具備 `identity.read` 的 JWT。同時傳送 Authorization 與 Cookie 會遭拒絕。 |
 
 服務啟動後，可從第二個 PowerShell 終端機送出請求。
 
@@ -278,6 +294,7 @@ cargo build --locked --release -p ferrumcore-migrator
 | --- | --- |
 | `FERRUM_DOMAIN` | 對外服務網域，須列於後端的 `http.allowed_hosts`。 |
 | `FERRUM_UPSTREAM` | Caddy 能連到的後端位址，預設為 `127.0.0.1:3000`。 |
+| `FERRUM_UPSTREAM_PROTOCOL` | 預設為 `1.1`。僅在後端啟用內網 HTTP/2 且使用專用監聽埠時設為 `h2c`。 |
 | `FERRUM_HEALTH_HOST` | Caddy 內部檢查 `/health/ready` 時使用的 Host，須列於後端的 `http.allowed_hosts`。 |
 
 設定 `http.trusted_proxies` 時，只納入實際 Caddy 對端的 IP 網段。正式環境開始接流量前，先執行設定檢查與內網就緒探針。
@@ -320,12 +337,12 @@ Caddy 自行產生的 5xx 回應保留原狀態，使用 `http.upstream_failed`�
 | jwt | modules.jwt.enabled、generation | [本機公鑰及即時撤銷](crates/jwt/README.md)，兩個身分查詢端點使用 JWT 時均要求 identity.read。共存端點另開 modules.identity、auth 與 Cookie。 |
 | http2 | modules.http2.enabled | [受控內網及容量](crates/http/README.md)，明確指定可信代理，啟用與停用需重啟。 |
 
-在部署設定中將 FERRUM_UPSTREAM_PROTOCOL 設為 h2c，對應上游必須專用於此協定。預設 1.1。Caddy 對外 TLS 與 HTTP/2、HTTP/3 設定不隨之變動。切換時先在新埠準備服務並驗證健康，再切換代理，保留舊埠至排空。不要把明文埠公開。若環境改寫 SETTINGS，請維持 HTTP/1.1，直到能確認代理至上游的交握與預算。
+切換至 `h2c` 時，先在新埠準備服務並驗證健康，再調整 [Caddy 上游設定](#建置與反向代理)，保留舊埠至排空。明文埠僅限受控內網。Caddy 對外 TLS 與 HTTP/2、HTTP/3 設定不隨之變動。若環境改寫 SETTINGS，請維持 HTTP/1.1，直到能確認代理至上游的交握與預算。
 
 整合測試需 Docker、Node.js 及 OpenSSL。Redis 測試使用固定摘要映像，檢查 TLS、ACL、故障復原與 Release 延遲。執行 `cargo xtask redis`、`cargo xtask jwt`、`cargo xtask http2` 檢查真實服務、認證與本機傳輸。另以 `cargo fetch --locked` 備齊原始碼後執行 `cargo xtask http2-linux`，需要 Linux 容器、tar、Node.js 與 Docker。測試在隔離網路內以鎖定版本離線建置，驗證協定、真實 Caddy TLS、跨連線容量及停機。建置測試映像需可取得固定版本的工具與 Caddy 外掛。
 
 以 `cargo xtask stack` 驗證兩個服務副本同時開啟 PostgreSQL、Redis、JWT 及內網 HTTP/2，經 Caddy 進行跨模組回歸。操作前請詳閱各模組的停用與復原前置條件。
 
----
+## 授權
 
 依 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 授權。完整工程規範見 [AGENTS.md](AGENTS.md)。
