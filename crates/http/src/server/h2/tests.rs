@@ -3,6 +3,47 @@ use crate::fixtures::settings;
 
 mod flow;
 
+#[tokio::test]
+async fn accepted_stream_waits_for_previous_task_to_finish() {
+    use hyper::rt::Executor as _;
+    use tokio::sync::oneshot;
+
+    let (sender, incoming) = mpsc::channel(STREAMS as usize);
+    let executor = Executor(sender);
+    let mut tasks = JoinSet::new();
+    let (release, wait) = oneshot::channel();
+    tasks.spawn(async move {
+        let _ = wait.await;
+    });
+    for _ in 1..STREAMS {
+        tasks.spawn(std::future::pending());
+    }
+    let (started, mut observed) = oneshot::channel();
+    executor.execute(async move {
+        let _ = started.send(());
+    });
+    {
+        let pump = dispatch(incoming, &mut tasks);
+        tokio::pin!(pump);
+        std::future::poll_fn(|cx| {
+            assert!(pump.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        assert_eq!(
+            observed.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        );
+        release.send(()).expect("釋放上一批的最後一個工作");
+        let delivered = tokio::select! {
+            () = &mut pump => false,
+            result = timeout(Duration::from_secs(1), observed) => matches!(result, Ok(Ok(()))),
+        };
+        assert!(delivered, "已接收的串流不得遺失");
+    }
+    tasks.shutdown().await;
+}
+
 #[test]
 fn peers_and_settings_must_be_explicit_and_private() {
     let on = settings("[modules.http2]\nenabled=true");
@@ -78,13 +119,13 @@ fn authority_is_required_and_conflicting_host_is_denied() {
 #[tokio::test]
 async fn handshake_advertises_the_exact_resource_limits() {
     use tokio::io::AsyncWriteExt;
-    let tasks = Arc::new(Mutex::new(JoinSet::new()));
+    let (sender, _incoming) = mpsc::channel(STREAMS as usize);
     let (mut client, server) = tokio::io::duplex(4096);
     let handler = service_fn(|_: hyper::Request<hyper::body::Incoming>| async {
         Ok::<_, io::Error>(hyper::Response::new(Body::empty()))
     });
     let connection =
-        builder(&tasks).serve_connection(TokioIo::new(frames::Limited::new(server)), handler);
+        builder(sender).serve_connection(TokioIo::new(frames::Limited::new(server)), handler);
     let mut owner = JoinSet::new();
     owner.spawn(connection);
     client
