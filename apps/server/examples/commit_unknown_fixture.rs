@@ -14,8 +14,7 @@ use tokio::time::{Instant, timeout};
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const ROUTE: &str = "/api/v1/test/commit-unknown";
-const SETTINGS: &str =
-    "[runtime]\nrequest_timeout='150ms'\n[modules.example]\nenabled=true\n";
+const SETTINGS: &str = "[runtime]\nrequest_timeout='150ms'\n[modules.example]\nenabled=true\n";
 
 fn application(database: Arc<Database>) -> std::result::Result<Application, ServerError> {
     let endpoint = Endpoint::post(

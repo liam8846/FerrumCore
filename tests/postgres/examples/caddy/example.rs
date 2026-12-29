@@ -71,10 +71,9 @@ async fn release(admin: &mut PgConnection) -> Result {
     }
     timeout(Duration::from_secs(3), async {
         loop {
-            let count: i64 =
-                sqlx::query_scalar("SELECT count(*) FROM ferrum_example.greetings")
-                    .fetch_one(&mut *admin)
-                    .await?;
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM ferrum_example.greetings")
+                .fetch_one(&mut *admin)
+                .await?;
             if count == 1 {
                 return Ok::<_, sqlx::Error>(());
             }

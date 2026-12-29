@@ -87,7 +87,7 @@ async function main(){
   try{
     redis.provision("first-deployment");
     const command="umask 077; mkdir -p target/release; cp /server target/release/ferrumcore-server; "+
-      "cp /caddy.input /caddy; chmod 700 target/release/ferrumcore-server /commit-unknown-fixture /caddy; exec node /stack.cjs";
+      "cp /commit-unknown-fixture.input /commit-unknown-fixture; cp /caddy.input /caddy; chmod 700 target/release/ferrumcore-server /commit-unknown-fixture /caddy; exec node /stack.cjs";
     const id=run("docker",["create","-i","--network","container:"+pg,"--cpus","2","--memory","768m",
       "--memory-swap","768m","--tmpfs","/tmp:rw,noexec,nosuid,nodev,size=32m,mode=0700",
       "--cap-drop","ALL","--cap-add","NET_BIND_SERVICE","--security-opt","no-new-privileges:true",
@@ -95,7 +95,7 @@ async function main(){
     assert.match(id,/^[a-f0-9]{64}$/);
     try{
       docker("cp",path.join(assets,"server"),id+":/server");
-      docker("cp",path.join(assets,"commit-unknown-fixture"),id+":/commit-unknown-fixture");
+      docker("cp",path.join(assets,"commit-unknown-fixture"),id+":/commit-unknown-fixture.input");
       docker("cp",path.join(assets,"caddy"),id+":/caddy.input");
       for(const name of ["http2-evidence","http2-caddy","stack"])docker("cp",".github/scripts/"+name+".cjs",id+":/"+name+".cjs");
       docker("cp","deploy/Caddyfile",id+":/Caddyfile");

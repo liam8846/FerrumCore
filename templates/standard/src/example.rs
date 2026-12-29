@@ -63,15 +63,13 @@ fn endpoint() -> Result<Endpoint, ServerError> {
     Ok(Endpoint::post(
         "example.greet",
         "/api/v1/greet",
-        move |ctx: RequestContext, input: Input| {
-            async move {
-                let prefix = ctx
-                    .typed_config::<ferrum_module_example::ExampleConfig>()
-                    .and_then(ferrum_module_example::ExampleConfig::greeting_prefix);
-                let message = ferrum_module_example::greet_with(prefix, &input.name)
-                    .map_err(ApiError::from)?;
-                Ok(Reply::ok(Greeting { message }))
-            }
+        move |ctx: RequestContext, input: Input| async move {
+            let prefix = ctx
+                .typed_config::<ferrum_module_example::ExampleConfig>()
+                .and_then(ferrum_module_example::ExampleConfig::greeting_prefix);
+            let message =
+                ferrum_module_example::greet_with(prefix, &input.name).map_err(ApiError::from)?;
+            Ok(Reply::ok(Greeting { message }))
         },
     )?
     .public())
