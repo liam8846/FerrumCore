@@ -51,11 +51,7 @@ fn logging(mode: &str) -> Result<Option<ferrum_observability::LogGuard>> {
 async fn serve(mode: &str) -> Result {
     let logs = logging(mode)?;
     let mut catalog = ferrum_openapi::Catalog::default();
-    let app = example::register(
-        Application::default(),
-        example::Store::default(),
-        &mut catalog,
-    )?;
+    let app = example::register(Application::default(), &mut catalog)?;
     let mut app = catalog.attach(app)?;
     let mut report = None;
     if logs.is_some() {

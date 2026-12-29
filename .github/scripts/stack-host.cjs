@@ -37,7 +37,7 @@ async function exercise(id,redis){
   const exit=once(child,"exit");
   const deadline=setTimeout(()=>child.kill(),90000);
   let paused=false;
-  const expected=["ready","example-grant","example-hold","example-wait","example-release","pause","resume","done"];
+  const expected=["ready","example-check","fixture-grant","fixture-hold","fixture-wait","fixture-release","example-check","pause","resume","done"];
   try{
     child.stdin.on("error",()=>child.kill());
     const lines=readline.createInterface({input:child.stdout});
@@ -46,7 +46,7 @@ async function exercise(id,redis){
     for await(const line of lines){
       if(line!==expected.shift())throw new Error("未知的整合驗證狀態");
       if(line==="ready")console.log("PASS PostgreSQL 18 with auth 15 + example 2 migrations, two active all-feature replicas, TLS to h2c");
-      if(line.startsWith("example-")){
+      if(line.startsWith("example-")||line.startsWith("fixture-")){
         const grant=path.join(process.env.DRILL_WORK,line);
         fs.writeFileSync(grant,"",{flag:"wx",mode:0o600});
         const end=performance.now()+5000;
@@ -87,7 +87,7 @@ async function main(){
   try{
     redis.provision("first-deployment");
     const command="umask 077; mkdir -p target/release; cp /server target/release/ferrumcore-server; "+
-      "cp /caddy.input /caddy; chmod 700 target/release/ferrumcore-server /caddy; exec node /stack.cjs";
+      "cp /commit-unknown-fixture.input /commit-unknown-fixture; cp /caddy.input /caddy; chmod 700 target/release/ferrumcore-server /commit-unknown-fixture /caddy; exec node /stack.cjs";
     const id=run("docker",["create","-i","--network","container:"+pg,"--cpus","2","--memory","768m",
       "--memory-swap","768m","--tmpfs","/tmp:rw,noexec,nosuid,nodev,size=32m,mode=0700",
       "--cap-drop","ALL","--cap-add","NET_BIND_SERVICE","--security-opt","no-new-privileges:true",
@@ -95,6 +95,7 @@ async function main(){
     assert.match(id,/^[a-f0-9]{64}$/);
     try{
       docker("cp",path.join(assets,"server"),id+":/server");
+      docker("cp",path.join(assets,"commit-unknown-fixture"),id+":/commit-unknown-fixture.input");
       docker("cp",path.join(assets,"caddy"),id+":/caddy.input");
       for(const name of ["http2-evidence","http2-caddy","stack"])docker("cp",".github/scripts/"+name+".cjs",id+":/"+name+".cjs");
       docker("cp","deploy/Caddyfile",id+":/Caddyfile");

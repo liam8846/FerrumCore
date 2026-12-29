@@ -108,7 +108,7 @@ Cookie 路由的非安全方法須帶有 `X-CSRF-Protection: 1` 和來自瀏覽�
 
 ## 啟動相依服務與資料庫初始化
 
-預設只需啟動應用程式。要讓問候範例寫入 PostgreSQL，請從倉庫根目錄建立本機開發資料庫。
+預設只需啟動應用程式。要驗證問候範例與 PostgreSQL 可同時啟用，請從倉庫根目錄建立本機開發資料庫。
 
 ```text
 cargo xtask dev-db up
@@ -124,12 +124,44 @@ cargo run --locked -p ferrumcore-migrator -- --apply
 cargo run --locked -p ferrumcore-migrator -- --check
 ```
 
-範例遷移建立 schema 與資料表。若要以服務角色寫入問候資料，請以 `ferrum_migrator` 連上 `ferrum_dev`，套用下列物件權限。資料庫連線須使用 TLS `verify-full` 與開發環境產生的 CA。
+範例遷移會建立 schema 與資料表以示範結構版本管理。公開問候端點維持無狀態，不會寫入 PostgreSQL，也不應授予 `ferrum_service` 問候資料表權限。資料庫連線須使用 TLS `verify-full` 與開發環境產生的 CA。
+
+曾依舊版說明授權的既有部署，應先確認沒有其他合法工作負載共用 `ferrum_service` 寫入此表，並以遞迴查詢檢查服務角色繼承的角色；不要為了移除問候權限而直接撤銷仍由其他功能使用的角色成員資格。
 
 ```sql
-GRANT USAGE ON SCHEMA ferrum_example TO ferrum_service;
-GRANT INSERT ON ferrum_example.greetings TO ferrum_service;
+WITH RECURSIVE inherited_roles(oid) AS (
+    SELECT oid FROM pg_roles WHERE rolname = 'ferrum_service'
+    UNION
+    SELECT membership.roleid
+    FROM pg_auth_members AS membership
+    JOIN inherited_roles ON inherited_roles.oid = membership.member
+)
+SELECT roles.rolname
+FROM inherited_roles
+JOIN pg_roles AS roles USING (oid)
+ORDER BY roles.rolname;
+
+SELECT
+    has_schema_privilege('ferrum_service', 'ferrum_example', 'USAGE') AS schema_usage,
+    has_table_privilege(
+        'ferrum_service',
+        'ferrum_example.greetings',
+        'INSERT'
+    ) AS greetings_insert;
 ```
+
+確認相依性後，由物件擁有者或具相應權限的管理角色執行下列可重複套用的最小撤銷。這只移除直接授予 `ferrum_service` 的舊權限，不會刪除資料或改寫既有遷移校驗碼。
+
+```sql
+REVOKE INSERT ON TABLE ferrum_example.greetings FROM ferrum_service;
+REVOKE USAGE ON SCHEMA ferrum_example FROM ferrum_service;
+```
+
+再次執行 `has_*_privilege` 查詢時兩欄都必須為 `false`。若仍為 `true`，權限可能來自繼承角色、`PUBLIC` 或物件所有權；應找出實際授權來源並完成相依性審查，不可盲目撤銷共用角色權限。
+
+撤銷權限不會處理既有問候資料。管理者應依業務、法規、備份與還原需求決定保留期限，先用 `count(*)`、`min(created_at)`、`max(created_at)` 與 `pg_total_relation_size('ferrum_example.greetings')` 評估資料量，再於維護時段以有界批次清理核准的歷史資料。一般 `VACUUM` 只讓空間可由 PostgreSQL 重用；需要將空間歸還作業系統時，應另行評估會鎖表、重寫資料且需要額外磁碟空間的 `VACUUM FULL`。升級流程不會自動刪除歷史資料或執行儲存回收。
+
+問候功能與交易失敗契約刻意分離：`cargo xtask stack` 只在可丟棄的測試資料庫啟動不監聽網路的 `commit_unknown_fixture`，暫時授予寫入權限以驗證 `db.commit_unknown` 後立即撤銷並移除該 fixture 建立的資料。這條測試限定路徑不會註冊到正式 server 或匯出的 standard template。
 
 > `dev-db up` 會重建同名開發容器。`cargo xtask dev-db down` 會移除容器及本機產生的開發憑證與密碼檔。此環境適用於可重建的本機資料。
 

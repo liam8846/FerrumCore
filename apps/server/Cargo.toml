@@ -38,8 +38,14 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
 utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
+ferrumcore-http = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 tracing-subscriber.workspace = true
+
+[[example]]
+name = "commit_unknown_fixture"
+path = "examples/commit_unknown_fixture.rs"
+required-features = ["example", "postgres"]
 
 [[example]]
 name = "measurement"

@@ -15,7 +15,8 @@ fn sample_output(program: &mut std::process::Command) -> Result<String> {
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    let end = Instant::now() + Duration::from_secs(5);
+    let timeout_secs = if cfg!(windows) { 15 } else { 5 };
+    let end = Instant::now() + Duration::from_secs(timeout_secs);
     let mut child = program
         .stdin(Stdio::null())
         .stderr(Stdio::null())
