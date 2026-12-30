@@ -35,7 +35,7 @@ assert.equal(api.openapi, '3.1.0')
 assert.ok(api.paths['/api/v1/greet'].post)
 const migrations = read('migrations.txt').trim().split(/\r?\n/)
 const expected = []
-for (const [name, count] of [['auth', 15], ['example', 2]]) {
+for (const [name, count] of [['auth', 18], ['example', 2]]) {
   const dir = 'modules/' + name + '/migrations'
   const files = fs.readdirSync(dir).filter(file => file.endsWith('.sql')).sort()
   assert.equal(files.length, count)

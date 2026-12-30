@@ -45,7 +45,7 @@ async function exercise(id,redis){
     child.stdin.write(data,()=>data.fill(0));
     for await(const line of lines){
       if(line!==expected.shift())throw new Error("未知的整合驗證狀態");
-      if(line==="ready")console.log("PASS PostgreSQL 18 with auth 15 + example 2 migrations, two active all-feature replicas, TLS to h2c");
+      if(line==="ready")console.log("PASS PostgreSQL 18 with auth 18 + example 2 migrations, two active all-feature replicas, TLS to h2c");
       if(line.startsWith("example-")||line.startsWith("fixture-")){
         const grant=path.join(process.env.DRILL_WORK,line);
         fs.writeFileSync(grant,"",{flag:"wx",mode:0o600});

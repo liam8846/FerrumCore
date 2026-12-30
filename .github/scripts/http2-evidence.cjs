@@ -103,10 +103,14 @@ function check(response,expected){
     assert.ok(JSON.parse(response.text).trace_id);
   }
 }
+// Reuse clients within the /24 creation budget. Each sends at most 15 requests per run.
+function sampleClient(index){
+  return "198.51.100."+(1+index%16);
+}
 async function bench(one,two){
   const times=[[],[]];
   for(let i=0;i<210;i++){
-    const ip="198.51.100."+(i+1);
+    const ip=sampleClient(i);
     for(const mode of i%2?[0,1]:[1,0]){
       const start=performance.now();
       const result=await (mode?request(two,ip):h1(one,ip));
@@ -133,7 +137,7 @@ async function concurrent(){
     for(const mode of batch%2?[1,0]:[0,1]){
       const start=performance.now();
       const responses=await Promise.all(Array.from({length:8},async(_,i)=>{
-        const ip="198.51.100."+(1+8*batch+i);
+        const ip=sampleClient(8*batch+i);
         const sent=performance.now();
         const result=await (mode?request(two,ip):h1(one,ip));
         if(batch>=5)samples[mode].push(performance.now()-sent);
@@ -380,4 +384,4 @@ async function measured(name,http2) {
   }
   return {send,child,stop};
 }
-module.exports={launch,start,session,request,check,cleanup,route,body,work,measured,binary};
+module.exports={sampleClient,launch,start,session,request,check,cleanup,route,body,work,measured,binary};
