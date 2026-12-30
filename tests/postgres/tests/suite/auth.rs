@@ -34,7 +34,7 @@ async fn prepare(fixture: &Fixture<'_>) -> Result<Plan> {
     let example = ferrum_module_example::migrations()?;
     writer.migrate(&example).await?;
     let plan = Plan::merge([example, ferrum_module_auth::migrations()?])?;
-    assert_eq!(writer.migrate(&plan).await?, 15);
+    assert_eq!(writer.migrate(&plan).await?, 18);
     assert_eq!(writer.migrate(&plan).await?, 0);
     let name: LoginName = "Demo.User".parse()?;
     assert!(matches!(
@@ -55,6 +55,7 @@ pub(super) async fn contracts(fixture: &Fixture<'_>) -> Result {
     roles(&a, &plan, fixture.cluster.version).await?;
     let first = PostgresStore::new(&a);
     let second = PostgresStore::new(&b);
+    decoy_rejections(&first, &b).await?;
     first.run_cleanup(std::future::ready(())).await?;
     assert_eq!(
         first.cleanup(Instant::now()).await,
@@ -66,6 +67,29 @@ pub(super) async fn contracts(fixture: &Fixture<'_>) -> Result {
     a.close_until(end).await?;
     a.close().await?;
     b.close().await?;
+    Ok(())
+}
+
+async fn decoy_rejections(store: &PostgresStore<'_>, db: &ferrum_db_postgres::Database) -> Result {
+    let name: LoginName = "missing.user".parse()?;
+    assert!(store.credentials(&name, until()).await?.is_none());
+    for decision in [LoginDecision::Reject, LoginDecision::Issue(digest(91))] {
+        let target = ferrum_module_auth::LoginTarget::Decoy(name.clone());
+        assert!(matches!(
+            store.finish_attempt(target, decision, until()).await,
+            Err(AuthError::Denied)
+        ));
+    }
+    let counts = db
+        .query(deadline(), async |conn| {
+            sqlx::query_as::<_, (i64, i64, i32)>(
+                "SELECT count(*), sum(failures), max(failures) FROM ferrum_auth.login_decoys",
+            )
+            .fetch_one(conn)
+            .await
+        })
+        .await?;
+    assert_eq!(counts, (16, 2, 2));
     Ok(())
 }
 
@@ -82,6 +106,7 @@ async fn roles(a: &ferrum_db_postgres::Database, plan: &Plan, version: i32) -> R
     assert_eq!(a.migrate(plan).await, Err(Failure::Denied.into()));
     for sql in [
         "DELETE FROM ferrum_auth.accounts",
+        "DELETE FROM ferrum_auth.login_decoys",
         "UPDATE ferrum_auth.sessions SET created=1",
         "CREATE TABLE ferrum_auth.denied (id int)",
     ] {

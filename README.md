@@ -309,7 +309,7 @@ docker run --rm --network none ferrumcore-caddy:local caddy list-modules --versi
 Get-Content -Raw -Encoding utf8 deploy/test-caddy.sh | docker run -i --rm --network none --entrypoint sh ferrumcore-caddy:local -c 'tr -d "\r" | sh -e'
 ```
 
-測試容器使用臨時本機 CA、兩個回環來源與模擬後端，無須發布連接埠。一般 API 與 OPTIONS 預檢共用每個直接來源 IP 每滑動一秒 32 筆的額度，超額由邊緣回傳 429、`Retry-After: 1` 及 Problem JSON。跨來源用戶端可能只看到瀏覽器的 CORS 錯誤。後端另依 `config/caddy.toml.example` 限制每 IP 每秒補充 16 筆、突發 32 筆。邊緣與後端分開計數。
+測試容器使用臨時本機 CA、兩個回環來源與模擬後端，無須發布連接埠。一般 API 與 OPTIONS 預檢共用每個直接來源 IP 每滑動一秒 32 筆的額度，超額由邊緣回傳 429、`Retry-After: 1` 及 Problem JSON。跨來源用戶端可能只看到瀏覽器的 CORS 錯誤。後端另依 `config/caddy.toml.example` 限制每個來源身分每秒補充 16 筆、突發 32 筆。IPv4-mapped 位址先正規化為 IPv4，原生 IPv6 聚合至 `/64`；建立公平性再以 IPv4 `/24` 或 IPv6 `/48` 分組。Caddy 的直接來源鍵只作為獨立邊緣突發限制，仍轉送實體來源；後端會在建立任何持久來源桶前再次正規化，並為全域及每個來源群組保留可取消的建立額度。後續 admission 拒絕、無效查詢與失敗的預檢會釋放保留額度；通過這些先決條件的請求會在路由處理前提交來源用量，路由失敗或取消不會退還，因此完整 `/128` 邊緣鍵仍無法放大後端來源表或耗盡其他群組的建立額度。容量壓力會優先替換持有多個身分的群組；所有群組都只剩單一身分時改為替換最早可回收且沒有進行中請求的來源，因此閒置單例不保證持續保留。邊緣與後端分開計數。
 
 Caddy 自行產生的 5xx 回應保留原狀態，使用 `http.upstream_failed`、Problem JSON 與安全標頭。後端回傳的 Problem JSON 維持原樣。資料庫短暫斷線期間拒絕受保護操作，服務恢復並通過就緒探針後才重新接收代理流量。
 

@@ -1,3 +1,4 @@
+use std::collections::hash_map::RandomState;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -24,6 +25,7 @@ struct Options {
 
 struct State {
     database: Option<Arc<Database>>,
+    decoys: RandomState,
     passwords: Argon2id,
     stats: Arc<SessionStats>,
     name: CookieName,
@@ -165,6 +167,7 @@ fn install(
     }
     let state = Arc::new(State {
         database,
+        decoys: RandomState::new(),
         passwords,
         stats,
         name: CookieName::new("__Host-session").map_err(|_| {
@@ -193,7 +196,7 @@ impl State {
     fn store(&self) -> Result<PostgresStore<'_>, ApiError> {
         self.database
             .as_deref()
-            .map(PostgresStore::new)
+            .map(|database| PostgresStore::with_decoys(database, self.decoys.clone()))
             .ok_or_else(|| failure(AuthError::Unavailable))
     }
 

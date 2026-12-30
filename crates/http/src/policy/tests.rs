@@ -3,6 +3,34 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use super::*;
 
 #[test]
+fn source_identity_aggregates_ipv6_prefixes_and_preserves_ipv4_sources() {
+    let first: IpAddr = "2001:db8:1:2::1".parse().expect("第一個 IPv6 來源");
+    let second: IpAddr = "2001:db8:1:2:ffff::2".parse().expect("第二個 IPv6 來源");
+    let other: IpAddr = "2001:db8:1:3::1".parse().expect("其他 IPv6 前綴");
+    assert_eq!(source_identity(first), source_identity(second));
+    assert_ne!(source_identity(first), source_identity(other));
+    let ipv4 = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+    let mapped: IpAddr = "::ffff:192.0.2.1".parse().expect("IPv4 映射來源");
+    assert_eq!(source_identity(ipv4), ipv4);
+    assert_eq!(source_identity(mapped), ipv4);
+}
+
+#[test]
+fn source_group_aggregates_allocations_without_changing_source_identity() {
+    let first: IpAddr = "2001:db8:1:2::1".parse().expect("第一個 IPv6 來源");
+    let second: IpAddr = "2001:db8:1:3::1".parse().expect("第二個 IPv6 來源");
+    let other: IpAddr = "2001:db8:2:2::1".parse().expect("其他 IPv6 群組");
+    assert_ne!(source_identity(first), source_identity(second));
+    assert_eq!(source_group(first), source_group(second));
+    assert_ne!(source_group(first), source_group(other));
+    let ipv4 = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+    let peer = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 254));
+    let other = IpAddr::V4(Ipv4Addr::new(192, 0, 3, 1));
+    assert_eq!(source_group(ipv4), source_group(peer));
+    assert_ne!(source_group(ipv4), source_group(other));
+}
+
+#[test]
 fn trusted_proxy_extracts_rightmost_untrusted_client_and_ignores_spoofed_headers() {
     let proxy = IpAddr::V4(Ipv4Addr::LOCALHOST);
     let untrusted = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 10));

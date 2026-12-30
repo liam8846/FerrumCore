@@ -1,4 +1,4 @@
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use axum::{
     body::Body,
@@ -74,6 +74,23 @@ pub(crate) fn resolve_client(
         proxy_fallback: forwarded.is_none(),
         https,
         trusted_proxy: true,
+    }
+}
+
+pub(crate) fn source_identity(ip: IpAddr) -> IpAddr {
+    ferrum_kernel::SourceIdentity::new(ip).address()
+}
+
+pub(crate) fn source_group(ip: IpAddr) -> IpAddr {
+    match source_identity(ip) {
+        IpAddr::V4(ipv4) => {
+            let [a, b, c, _] = ipv4.octets();
+            IpAddr::V4(Ipv4Addr::new(a, b, c, 0))
+        }
+        IpAddr::V6(ipv6) => {
+            let [a, b, c, _, _, _, _, _] = ipv6.segments();
+            IpAddr::V6(Ipv6Addr::new(a, b, c, 0, 0, 0, 0, 0))
+        }
     }
 }
 

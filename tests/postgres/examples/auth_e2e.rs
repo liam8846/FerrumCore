@@ -42,10 +42,10 @@ async fn exercise(f: &Fixture<'_>) -> Result {
     let (plan, expected) = if std::env::args().nth(1).as_deref() == Some("--stack") {
         (
             ferrum_migration::Plan::merge([auth, ferrum_module_example::migrations()?])?,
-            17,
+            20,
         )
     } else {
-        (auth, 15)
+        (auth, 18)
     };
     let writer = f.connect(Role::Migrator).await?;
     assert_eq!(writer.migrate(&plan).await?, expected);

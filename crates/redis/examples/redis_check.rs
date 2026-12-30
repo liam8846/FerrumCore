@@ -167,6 +167,15 @@ struct Samples {
     elapsed: Duration,
 }
 
+async fn exhaust(client: &Redis, quota: Quota, ip: Ipv4Addr, until: Instant) -> Result {
+    for _ in 0..64 {
+        if !client.admit(quota, ip.into(), until).await? {
+            return Ok(());
+        }
+    }
+    Err("既有來源未進入超額狀態".into())
+}
+
 async fn joint_capacity(client: &Redis) -> Result {
     let peer = Redis::connect(end()).await?;
     let until = Instant::now() + Duration::from_secs(60);
@@ -178,12 +187,25 @@ async fn joint_capacity(client: &Redis) -> Result {
         )?;
         assert!(source && login);
     }
+    let victim = Ipv4Addr::UNSPECIFIED;
+    exhaust(&peer, Quota::Login, victim, until).await?;
+    for host in 1..=16 {
+        let newcomer = Ipv4Addr::new(127, 0, 0, host);
+        assert_eq!(
+            peer.admit(Quota::Login, newcomer.into(), until).await,
+            Err(RedisError::Capacity)
+        );
+    }
+    assert!(!peer.admit(Quota::Login, victim.into(), until).await?);
     for (driver, quota) in [(client, Quota::Login), (&peer, Quota::Source)] {
         assert_eq!(
             driver.admit(quota, Ipv4Addr::LOCALHOST.into(), until).await,
             Err(RedisError::Capacity)
         );
-        driver.check_quota(quota, until).await?;
+        assert_eq!(
+            driver.check_quota(quota, until).await,
+            Err(RedisError::Capacity)
+        );
         assert_eq!(driver.connections(), 1);
         assert_eq!(driver.failures(), 0);
         driver.close(until).await?;

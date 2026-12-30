@@ -101,7 +101,8 @@ async function measure(local,remote,cookie) {
     if(i===10)window=process.hrtime.bigint();
     for(const index of i%2?[1,0]:[0,1]) {
       const port=index?remote:local;
-      const ip="198.51.100."+(i+1);
+      // Reuse a bounded client pool so the latency sample stays within the /24 creation budget.
+      const ip="198.51.100."+(i%12+1);
       const start=process.hrtime.bigint();
       const result=await request(port,me,ip,null,cookie);
       const elapsed=Number(process.hrtime.bigint()-start);
@@ -129,6 +130,14 @@ async function main(){
   const start=performance.now();
   for (let i=0;i<6;i++) check(await request(i%2?a:b,login,"192.0.2.11","{}"),i===5?429:422);
   assert.ok(performance.now()-start<1000);
+  const ipv6Start=performance.now();
+  for (let i=0;i<6;i++) {
+    const ip="2001:db8:42:7::"+(i+1);
+    check(await request(i%2?a:b,login,ip,"{}"),i===5?429:422);
+  }
+  assert.ok(performance.now()-ipv6Start<1000);
+  check(await request(a,login,"2001:db8:42:8::1","{}"),422);
+  console.log("PASS shared IPv6 /64 login quota and separate adjacent prefix");
   let limited=0;
   for (let i=0;i<60;i++){
     const result=await request(i%2?a:b,me,"192.0.2.12");

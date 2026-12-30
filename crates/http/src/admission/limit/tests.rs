@@ -2,6 +2,18 @@ use super::*;
 use crate::fixtures::{local, settings};
 use proptest::prelude::*;
 
+fn admit_source(
+    limits: &Limits,
+    ip: IpAddr,
+    settings: &Settings,
+    generation: GenerationId,
+    published: Instant,
+) -> Result<(), StatusCode> {
+    limits
+        .source(ip, settings, generation, published)
+        .and_then(SourcePermit::commit)
+}
+
 #[tokio::test(start_paused = true)]
 async fn stale_generation_cannot_restore_previous_limits() {
     let original = settings("");
@@ -11,19 +23,11 @@ async fn stale_generation_cannot_restore_previous_limits() {
     let limits = Limits::new(&original, Arc::default());
     let old = GenerationId::FIRST;
     let next = old.next().expect("下一世代");
-    assert!(
-        limits
-            .source(local(), &original, old, Instant::now())
-            .is_ok()
-    );
-    assert!(
-        limits
-            .source(local(), &reduced, next, Instant::now())
-            .is_ok()
-    );
+    assert!(admit_source(&limits, local(), &original, old, Instant::now()).is_ok());
+    assert!(admit_source(&limits, local(), &reduced, next, Instant::now()).is_ok());
     tokio::time::advance(Duration::from_millis(100)).await;
     assert_eq!(
-        limits.source(local(), &original, old, Instant::now()),
+        admit_source(&limits, local(), &original, old, Instant::now()),
         Err(StatusCode::TOO_MANY_REQUESTS)
     );
     for preflight in [true, false] {
@@ -77,7 +81,10 @@ proptest! {
         let mut shard = Shard {
             quota: Quota {generation: GenerationId::FIRST, rate: 1, burst: 3},
             idle: Duration::from_secs(1), capacity: 8,
-            buckets: HashMap::new(), reclaim: BTreeSet::new(),
+            buckets: HashMap::new(),
+            staged: HashMap::new(),
+            groups: HashMap::new(),
+            reclaim: BTreeSet::new(),
         };
         let mut now = Instant::now();
         for (id, delay) in inputs {
@@ -98,43 +105,69 @@ proptest! {
 }
 
 #[tokio::test(start_paused = true)]
-async fn younger_full_source_is_reclaimed_before_older_indebted_source() {
-    let config = |idle, rate| {
-        settings(&format!(
-            "[http]\nper_ip_capacity=2\nper_ip_idle_secs={idle}\nper_ip_rate_per_sec={rate}\nper_ip_burst=8"
-        ))
-    };
-    let old = config(10, 1);
-    let limits = Limits::new(&old, Arc::default());
-    let first = GenerationId::FIRST;
-    let start = Instant::now();
-    for _ in 0..8 {
-        assert!(limits.source(local(), &old, first, start).is_ok());
+async fn capacity_pressure_evicts_an_overrepresented_group_and_preserves_a_singleton() {
+    let config = settings(
+        "[http]\nper_ip_capacity=8\nper_ip_idle_secs=8\nper_ip_rate_per_sec=1\nper_ip_burst=2",
+    );
+    let limits = Limits::new(&config, Arc::default());
+    let generation = GenerationId::FIRST;
+    let published = Instant::now();
+    assert!(admit_source(&limits, local(), &config, generation, published).is_ok());
+    for group in 1..=3 {
+        for subnet in 1..=2 {
+            let source = format!("2001:db8:{group}:{subnet}::1")
+                .parse()
+                .expect("同群組來源");
+            assert!(admit_source(&limits, source, &config, generation, published).is_ok());
+        }
     }
-    tokio::time::advance(Duration::from_millis(100)).await;
-    assert!(
-        limits
-            .source(IpAddr::from([192, 0, 2, 1]), &old, first, start)
-            .is_ok()
+    let singleton = "2001:db8:4:1::1".parse().expect("單一來源群組");
+    assert!(admit_source(&limits, singleton, &config, generation, published).is_ok());
+    assert_eq!(limits.stats.sources(), 8);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let unrelated = "2001:db8:5:1::1".parse().expect("無關來源群組");
+    assert!(admit_source(&limits, unrelated, &config, generation, published).is_ok());
+    assert!(admit_source(&limits, local(), &config, generation, published).is_ok());
+    assert_eq!((limits.stats.sources(), limits.stats.capacity()), (8, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn capacity_pressure_replaces_a_singleton_when_every_group_is_unique() {
+    let config = settings(
+        "[http]\nper_ip_capacity=4\nper_ip_idle_secs=4\nper_ip_rate_per_sec=1\nper_ip_burst=2",
     );
-    let next = first.next().expect("下一世代");
-    let shorter = config(1, 1);
-    let at = Instant::now();
-    limits.publish(&shorter, next, at);
-    let new = IpAddr::from([192, 0, 2, 2]);
-    tokio::time::advance(Duration::from_millis(999)).await;
-    assert_eq!(
-        limits.source(new, &shorter, next, at),
-        Err(StatusCode::SERVICE_UNAVAILABLE)
+    let limits = Limits::new(&config, Arc::default());
+    let generation = GenerationId::FIRST;
+    let published = Instant::now();
+    for source in [
+        IpAddr::from([10, 0, 0, 1]),
+        IpAddr::from([192, 0, 2, 1]),
+        IpAddr::from([198, 51, 100, 1]),
+        IpAddr::from([203, 0, 113, 1]),
+    ] {
+        assert!(admit_source(&limits, source, &config, generation, published).is_ok());
+    }
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let newcomer = IpAddr::from([172, 16, 0, 1]);
+    assert!(admit_source(&limits, newcomer, &config, generation, published).is_ok());
+    assert_eq!((limits.stats.sources(), limits.stats.capacity()), (4, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn capacity_pressure_preserves_debt_until_full_refill() {
+    let config = settings(
+        "[http]\nper_ip_capacity=1\nper_ip_idle_secs=1\nper_ip_rate_per_sec=1\nper_ip_burst=2",
     );
-    tokio::time::advance(Duration::from_millis(1)).await;
-    assert!(limits.source(new, &shorter, next, at).is_ok());
-    assert!(limits.source(local(), &shorter, next, at).is_ok());
-    assert_eq!(
-        limits.source(local(), &shorter, next, at),
-        Err(StatusCode::TOO_MANY_REQUESTS)
-    );
-    assert_eq!(limits.stats.sources(), 2);
+    let limits = Limits::new(&config, Arc::default());
+    let published = Instant::now();
+    let admit = |ip| admit_source(&limits, ip, &config, GenerationId::FIRST, published);
+    let newcomer = IpAddr::from([192, 0, 2, 1]);
+    assert!(admit(local()).is_ok());
+    assert!(admit(local()).is_ok());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(admit(newcomer), Err(StatusCode::SERVICE_UNAVAILABLE));
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(admit(newcomer).is_ok());
 }
 
 #[test]
@@ -150,6 +183,8 @@ fn full_shards_rebuild_one_reclaim_entry_per_source_on_reload() {
             },
             idle: Duration::from_secs(300),
             buckets: HashMap::new(),
+            staged: HashMap::new(),
+            groups: HashMap::new(),
             reclaim: BTreeSet::new(),
         };
         let now = Instant::now();
@@ -263,24 +298,29 @@ async fn shard_switch_settles_idle_sources_without_resetting_activity() {
     let first = GenerationId::FIRST;
     let next = first.next().expect("新世代");
     let other = IpAddr::from([192, 0, 2, 1]);
-    assert!(limits.source(local(), &old, first, Instant::now()).is_ok());
-    assert!(limits.source(other, &old, first, Instant::now()).is_ok());
+    assert!(admit_source(&limits, local(), &old, first, Instant::now()).is_ok());
+    assert!(admit_source(&limits, other, &old, first, Instant::now()).is_ok());
     tokio::time::advance(Duration::from_millis(500)).await;
     assert_eq!(
-        limits.source(local(), &new, next, Instant::now()),
+        admit_source(&limits, local(), &new, next, Instant::now()),
         Err(StatusCode::TOO_MANY_REQUESTS)
     );
     tokio::time::advance(Duration::from_millis(49)).await;
     assert_eq!(
-        limits.source(other, &old, first, Instant::now()),
+        admit_source(&limits, other, &old, first, Instant::now()),
         Err(StatusCode::TOO_MANY_REQUESTS)
     );
     tokio::time::advance(Duration::from_millis(1)).await;
-    assert!(limits.source(other, &new, next, Instant::now()).is_ok());
+    assert!(admit_source(&limits, other, &new, next, Instant::now()).is_ok());
     tokio::time::advance(old.per_ip_idle()).await;
     assert!(
-        limits
-            .source(IpAddr::from([192, 0, 2, 2]), &new, next, Instant::now())
-            .is_ok()
+        admit_source(
+            &limits,
+            IpAddr::from([192, 0, 2, 2]),
+            &new,
+            next,
+            Instant::now()
+        )
+        .is_ok()
     );
 }

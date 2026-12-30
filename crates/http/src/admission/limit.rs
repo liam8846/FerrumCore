@@ -1,6 +1,8 @@
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{BuildHasher, RandomState};
 use std::net::IpAddr;
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -11,9 +13,18 @@ use ferrum_kernel::GenerationId;
 use tokio::time::Instant;
 
 use crate::RateLimitStats;
+use crate::policy::{source_group, source_identity};
 
+mod creation;
+mod login;
+mod source;
 #[cfg(test)]
 mod tests;
+use creation::{CreationBudget, CreationQuota};
+pub use login::LoginLimit;
+use source::SourceGroup;
+
+const SOURCE_CREATION_BURST: u32 = 64;
 
 #[derive(Clone, Copy)]
 struct Quota {
@@ -27,6 +38,7 @@ struct Bucket {
     settled: Instant,
     last: Instant,
     reclaim_at: Instant,
+    pending: u32,
 }
 
 impl Bucket {
@@ -36,6 +48,7 @@ impl Bucket {
             settled: now,
             last: now,
             reclaim_at: now + idle,
+            pending: 0,
         };
         bucket.reclaim_at = bucket.compute_reclaim_at(quota, idle);
         bucket
@@ -94,6 +107,36 @@ impl Bucket {
         self.reclaim_at = self.compute_reclaim_at(quota, idle);
         admitted
     }
+
+    fn reserve(&mut self, now: Instant, quota: Quota) -> bool {
+        let reserved = Duration::from_secs(self.pending.into());
+        if self.balance(now, quota) < reserved.saturating_add(Duration::from_secs(1)) {
+            return false;
+        }
+        let Some(pending) = self.pending.checked_add(1) else {
+            return false;
+        };
+        self.pending = pending;
+        true
+    }
+
+    fn commit(&mut self, now: Instant, quota: Quota, idle: Duration) -> bool {
+        if self.pending == 0 {
+            return false;
+        }
+        self.pending -= 1;
+        self.credit = self
+            .balance(now, quota)
+            .saturating_sub(Duration::from_secs(1));
+        self.settled = now;
+        self.last = now;
+        self.reclaim_at = self.compute_reclaim_at(quota, idle);
+        true
+    }
+
+    fn cancel(&mut self) {
+        self.pending = self.pending.saturating_sub(1);
+    }
 }
 
 struct Shared {
@@ -128,6 +171,8 @@ struct Shard {
     quota: Quota,
     idle: Duration,
     buckets: HashMap<IpAddr, Bucket>,
+    staged: HashMap<IpAddr, Bucket>,
+    groups: HashMap<IpAddr, SourceGroup>,
     reclaim: BTreeSet<(Instant, IpAddr)>,
 }
 
@@ -151,23 +196,14 @@ impl Shard {
                     (bucket.reclaim_at, ip)
                 })
                 .collect();
+            if changed {
+                for bucket in self.staged.values_mut() {
+                    bucket.switch(now, self.quota, next, idle);
+                }
+            }
         }
         self.quota = next;
         self.idle = idle;
-    }
-
-    fn reap(&mut self, now: Instant, stats: &RateLimitStats) {
-        for _ in 0..4 {
-            let Some(&(ready, ip)) = self.reclaim.first() else {
-                break;
-            };
-            if now < ready {
-                break;
-            }
-            self.reclaim.pop_first();
-            self.buckets.remove(&ip);
-            stats.sources.fetch_sub(1, Relaxed);
-        }
     }
 
     fn take(&mut self, ip: IpAddr, now: Instant, stats: &RateLimitStats) -> Result<(), StatusCode> {
@@ -221,7 +257,35 @@ pub(super) struct Limits {
     shards: Vec<Mutex<Shard>>,
     global: Mutex<Shared>,
     preflight: Mutex<Shared>,
+    creation: Mutex<CreationBudget>,
     stats: Arc<RateLimitStats>,
+    #[cfg(test)]
+    reject_next_commit: AtomicBool,
+}
+
+pub(super) struct SourcePermit<'a> {
+    limits: &'a Limits,
+    index: usize,
+    ip: IpAddr,
+    active: bool,
+}
+
+impl SourcePermit<'_> {
+    pub(super) fn commit(mut self) -> Result<(), StatusCode> {
+        let result = self.limits.commit(self.index, self.ip);
+        if result.is_ok() {
+            self.active = false;
+        }
+        result
+    }
+}
+
+impl Drop for SourcePermit<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.limits.cancel(self.index, self.ip);
+        }
+    }
 }
 
 fn source_quota(settings: &Settings, generation: GenerationId) -> Quota {
@@ -248,6 +312,16 @@ fn shared_quota(settings: &Settings, generation: GenerationId, preflight: bool) 
     }
 }
 
+fn creation_quota(settings: &Settings, generation: GenerationId) -> CreationQuota {
+    let capacity = u32::try_from(settings.per_ip_capacity()).unwrap_or(u32::MAX);
+    CreationQuota {
+        generation,
+        capacity,
+        idle: settings.per_ip_idle(),
+        burst: capacity.min(SOURCE_CREATION_BURST),
+    }
+}
+
 impl Limits {
     #[cfg(feature = "redis")]
     pub(super) fn distributed(&self) -> Option<&crate::redis_support::Distributed> {
@@ -264,16 +338,25 @@ impl Limits {
                     quota: source_quota(settings, GenerationId::FIRST),
                     idle: settings.per_ip_idle(),
                     buckets: HashMap::new(),
+                    staged: HashMap::new(),
+                    groups: HashMap::new(),
                     reclaim: BTreeSet::new(),
                 })
             })
             .collect();
+        let now = Instant::now();
         Self {
             hash: RandomState::new(),
             shards,
             stats,
             global: Shared::new(shared_quota(settings, GenerationId::FIRST, false)),
             preflight: Shared::new(shared_quota(settings, GenerationId::FIRST, true)),
+            creation: Mutex::new(CreationBudget::new(
+                creation_quota(settings, GenerationId::FIRST),
+                now,
+            )),
+            #[cfg(test)]
+            reject_next_commit: AtomicBool::new(false),
         }
     }
 
@@ -302,9 +385,55 @@ impl Limits {
         settings: &Settings,
         generation: GenerationId,
         published: Instant,
-    ) -> Result<(), StatusCode> {
-        let ip = ip.to_canonical();
-        let index = (self.hash.hash_one(ip) as usize) & (self.shards.len() - 1);
+    ) -> Result<SourcePermit<'_>, StatusCode> {
+        let ip = source_identity(ip);
+        let index = (self.hash.hash_one(source_group(ip)) as usize) & (self.shards.len() - 1);
+        let now = Instant::now();
+        if let Some(result) = self.reserve(index, ip, settings, generation, published, now)? {
+            result?;
+            return Ok(self.permit(index, ip));
+        }
+        let mut creation = self
+            .creation
+            .lock()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let mut shard = self.lock_shard(index, settings, generation, published)?;
+        if let Some(result) = shard.reserve(ip, now, &self.stats) {
+            result?;
+            return Ok(self.permit(index, ip));
+        }
+        if !creation.reserve(creation_quota(settings, generation), published, now) {
+            self.stats.capacity.fetch_add(1, Relaxed);
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+        if let Err(status) = shard.stage(ip, published, now, &self.stats) {
+            creation.cancel();
+            return Err(status);
+        }
+        Ok(self.permit(index, ip))
+    }
+
+    fn reserve(
+        &self,
+        index: usize,
+        ip: IpAddr,
+        settings: &Settings,
+        generation: GenerationId,
+        published: Instant,
+        now: Instant,
+    ) -> Result<Option<Result<(), StatusCode>>, StatusCode> {
+        Ok(self
+            .lock_shard(index, settings, generation, published)?
+            .reserve(ip, now, &self.stats))
+    }
+
+    fn lock_shard(
+        &self,
+        index: usize,
+        settings: &Settings,
+        generation: GenerationId,
+        published: Instant,
+    ) -> Result<std::sync::MutexGuard<'_, Shard>, StatusCode> {
         let mut shard = self
             .shards
             .get(index)
@@ -316,7 +445,69 @@ impl Limits {
             source_quota(settings, generation),
             settings.per_ip_idle(),
         );
-        shard.take(ip, Instant::now(), &self.stats)
+        Ok(shard)
+    }
+
+    fn permit(&self, index: usize, ip: IpAddr) -> SourcePermit<'_> {
+        SourcePermit {
+            limits: self,
+            index,
+            ip,
+            active: true,
+        }
+    }
+
+    fn commit(&self, index: usize, ip: IpAddr) -> Result<(), StatusCode> {
+        #[cfg(test)]
+        if self.reject_next_commit.swap(false, Relaxed) {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        let lock = self
+            .shards
+            .get(index)
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        if let Some(result) = lock
+            .lock()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            .commit_active(ip, Instant::now())
+        {
+            return result;
+        }
+        let mut creation = self
+            .creation
+            .lock()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        lock.lock()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            .commit(ip, Instant::now(), &self.stats, &mut creation)
+    }
+
+    #[cfg(test)]
+    pub(super) fn reject_next_source_commit(&self) {
+        self.reject_next_commit.store(true, Relaxed);
+    }
+
+    fn cancel(&self, index: usize, ip: IpAddr) {
+        let Some(lock) = self.shards.get(index) else {
+            return;
+        };
+        if lock.lock().is_ok_and(|mut shard| shard.cancel_active(ip)) {
+            return;
+        }
+        if let Ok(mut creation) = self.creation.lock()
+            && let Ok(mut shard) = lock.lock()
+            && shard.cancel(ip)
+        {
+            creation.cancel();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn source_last(&self, ip: IpAddr) -> Option<Instant> {
+        let ip = source_identity(ip);
+        let index = (self.hash.hash_one(source_group(ip)) as usize) & (self.shards.len() - 1);
+        let shard = self.shards.get(index)?.lock().ok()?;
+        shard.buckets.get(&ip).map(|bucket| bucket.last)
     }
 
     pub(super) fn shared(
@@ -345,73 +536,5 @@ impl Limits {
 
     pub(super) fn proxy_fallback(&self) {
         self.stats.proxy_fallback.fetch_add(1, Relaxed);
-    }
-}
-
-/// 單一登入操作共用的來源桶。每秒補一枚，突發五次，首個半開的 60 秒區間最多 64 次。
-/// 容量 16,384 個來源，用盡時拒絕新來源，閒置滿 60 秒且額度已滿才可回收。
-pub struct LoginLimit {
-    shard: Mutex<Shard>,
-    stats: RateLimitStats,
-}
-
-impl Default for LoginLimit {
-    fn default() -> Self {
-        Self {
-            shard: Mutex::new(Shard {
-                capacity: 16384,
-                quota: Quota {
-                    generation: GenerationId::FIRST,
-                    rate: 1,
-                    burst: 5,
-                },
-                idle: Duration::from_secs(60),
-                buckets: HashMap::new(),
-                reclaim: BTreeSet::new(),
-            }),
-            stats: RateLimitStats::default(),
-        }
-    }
-}
-
-impl LoginLimit {
-    /// 讀取此登入限制器的固定統計，不含來源或帳號。
-    ///
-    /// ```
-    /// assert_eq!(ferrum_http::LoginLimit::default().stats().sources(), 0);
-    /// ```
-    pub fn stats(&self) -> &RateLimitStats {
-        &self.stats
-    }
-
-    /// 僅接受框架解析的可信來源。超額回傳 429，無法記帳時回傳 503。
-    ///
-    /// ```
-    /// # fn example(client:ferrum_http::ClientInfo) {
-    /// assert!(ferrum_http::LoginLimit::default().admit(client).is_ok());
-    /// # }
-    /// ```
-    pub fn admit(&self, client: crate::ClientInfo) -> Result<(), crate::ApiError> {
-        let unavailable = || {
-            crate::ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                ferrum_error::error_code!("http.unavailable"),
-            )
-        };
-        self.shard
-            .lock()
-            .map_err(|_| unavailable())?
-            .take(
-                client.client_ip().to_canonical(),
-                Instant::now(),
-                &self.stats,
-            )
-            .map_err(|status| {
-                if status == StatusCode::TOO_MANY_REQUESTS {
-                    crate::ApiError::new(status, ferrum_error::error_code!("http.rate_limited"))
-                } else {
-                    unavailable()
-                }
-            })
     }
 }

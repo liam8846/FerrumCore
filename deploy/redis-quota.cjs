@@ -4,7 +4,7 @@ const path = require("node:path");
 const {execFileSync} = require("node:child_process");
 const {createHash} = require("node:crypto");
 const {setTimeout: delay} = require("node:timers/promises");
-const prefix = "ferrum:quota:v2:";
+const prefix = "ferrum:quota:v3:";
 const authority = prefix + "authority";
 const quotas = ["source:a", "source:b", "login:a", "login:b"].map(s => prefix + s);
 const processId = /^[0-9a-f]{40}$/;
@@ -142,7 +142,8 @@ function acl(run,user) {
   const read = [authority,...quotas].map(k=>"%R~"+k).join(" ");
   const write = quotas.map(k=>"~"+k).join(" ");
   requireState(run("ACL","SETUSER",user,"reset","off","-@all","+ping","+acl|whoami","+time",
-    "(+eval "+writable+")", "(+hlen +hget "+read+")", "(+hsetex "+write+")") === "OK", "建立隔離角色失敗");
+    "(+eval "+writable+")", "(+hlen +hget +hpexpiretime "+read+")",
+    "(+hsetex "+write+")") === "OK", "建立隔離角色失敗");
   const allowed = (...args) => {
     const decision=run("ACL","DRYRUN",user,...args);
     if (decision==="OK") return true;
@@ -151,14 +152,16 @@ function acl(run,user) {
   };
   const debit = key=>["HSETEX",key,"PXAT","9999999999999","FIELDS","1","x","1"];
   for(const cmd of [["PING"],["ACL","WHOAMI"],["TIME"],["HGET",authority,"generation"],
-      ...quotas.flatMap(key=>[["HGET",key,"seed"],["HLEN",key],debit(key)]),
+      ...quotas.flatMap(key=>[["HGET",key,"seed"],["HLEN",key],["HPEXPIRETIME",key,"FIELDS","1","seed"],
+        debit(key)]),
       ["EVAL","return 1","3",authority,quotas[0],quotas[1]], ["EVAL","return 1","3",authority,quotas[2],quotas[3]]]) {
     requireState(allowed(...cmd),"角色缺少必要操作");
   }
   for(const cmd of [["INFO","server","all"],["INFO","server"],["CONFIG","GET","*"],
       ["CONFIG","SET","maxmemory-policy","noeviction"], ["ACL","USERS"],["ACL","SETUSER",user,"on"],
       ["ACL","DELUSER",user],["ACL","SAVE"],["DEL",authority],["HSET",authority,"generation","x"],
-      debit(authority),debit(prefix+"unknown"),["HGET","other","x"],["FLUSHDB"],["SCRIPT","FLUSH"]]) {
+      debit(authority),debit(prefix+"unknown"),["HDEL",quotas[0],"seed"],
+      ["HRANDFIELD",quotas[0],"1"],["HGET","other","x"],["FLUSHDB"],["SCRIPT","FLUSH"]]) {
     requireState(!allowed(...cmd),"角色可執行越權操作");
   }
 }

@@ -7,12 +7,14 @@
 ## 使用範例
 
 ```rust
-use ferrum_kernel::{CapabilityId, ModuleId};
+use ferrum_kernel::{CapabilityId, ModuleId, SourceIdentity};
 
 fn main() -> Result<(), ferrum_kernel::KernelError> {
     let owner: ModuleId = "user".parse()?;
     let lookup: CapabilityId = "user.account_lookup".parse()?;
     assert_ne!(owner.as_str(), lookup.as_str());
+    let source = SourceIdentity::new("2001:db8:1::1234".parse().expect("來源位址"));
+    assert_eq!(source.address(), "2001:db8:1::".parse().expect("來源前綴"));
     Ok(())
 }
 ```

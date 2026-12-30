@@ -16,10 +16,11 @@ workspace = true
 
 [features]
 default = []
-driver = ["dep:ferrumcore-runtime", "dep:redis", "dep:rustls", "dep:secrecy", "dep:tokio", "dep:sha2"]
+driver = ["dep:ferrumcore-kernel", "dep:ferrumcore-runtime", "dep:redis", "dep:rustls", "dep:secrecy", "dep:tokio", "dep:sha2"]
 
 [dependencies]
 ferrumcore-error.workspace = true
+ferrumcore-kernel = { workspace = true, optional = true }
 ferrumcore-runtime = { workspace = true, optional = true, features = ["controlled-files"] }
 thiserror.workspace = true
 sha2 = { workspace = true, optional = true }

@@ -38,6 +38,14 @@ pub enum LoginDecision {
     Issue(SessionDigest),
 }
 
+/// 密碼驗證後的最終化目標。未知或停用帳號只可進入誘餌拒絕路徑。
+pub enum LoginTarget {
+    /// 重新核對已讀取的有效帳號版本。
+    Account(AccountVersion),
+    /// 依正規化名稱分散至不可登入的誘餌狀態。
+    Decoy(LoginName),
+}
+
 /// 受信任的帳號儲存邊界。所有操作受父截止時間限制，結果未明時禁止重送。
 pub trait AccountStore: Send + Sync {
     /// 由已授權的管理操作建立帳號，正規化名稱重複時回傳 Conflict。
@@ -70,6 +78,21 @@ pub trait AccountStore: Send + Sync {
         decision: LoginDecision,
         deadline: Instant,
     ) -> impl Future<Output = Result<Session, AuthError>> + Send;
+
+    /// 最終化一次密碼驗證。正式儲存應讓誘餌拒絕與帳號拒絕執行相同形狀的工作。
+    fn finish_attempt(
+        &self,
+        target: LoginTarget,
+        decision: LoginDecision,
+        deadline: Instant,
+    ) -> impl Future<Output = Result<Session, AuthError>> + Send {
+        async move {
+            match target {
+                LoginTarget::Account(expected) => self.finish(expected, decision, deadline).await,
+                LoginTarget::Decoy(_) => Err(AuthError::Denied),
+            }
+        }
+    }
 }
 
 pub(crate) fn check(deadline: Instant) -> Result<(), AuthError> {
@@ -101,21 +124,24 @@ pub async fn login(
     check(deadline)?;
     let credentials = store.credentials(name, deadline).await?;
     check(deadline)?;
-    let (version, record) = match credentials {
-        Some(value) => (Some(value.version), Some(value.record)),
-        None => (None, None),
+    let (target, version, record) = match credentials {
+        Some(value) => (
+            LoginTarget::Account(value.version),
+            Some(value.version),
+            Some(value.record),
+        ),
+        None => (LoginTarget::Decoy(name.clone()), None, None),
     };
     let verified = service.verify(password, record, deadline).await?;
     check(deadline)?;
-    let version = version.ok_or(AuthError::Denied)?;
-    let decision = if verified {
+    let decision = if verified && version.is_some() {
         LoginDecision::Issue(digest)
     } else {
         LoginDecision::Reject
     };
-    let session = store.finish(version, decision, deadline).await?;
+    let session = store.finish_attempt(target, decision, deadline).await?;
     check(deadline)?;
-    if !verified || session.owner != version {
+    if !verified || version.is_none_or(|expected| session.owner != expected) {
         return Err(AuthError::Denied);
     }
     Ok(session)

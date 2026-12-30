@@ -27,7 +27,7 @@ fn main() -> Result<(), ferrum_config::ConfigError> {
 | `per_ip_idle_secs` | 300 | 1 至 86,400 秒 |
 | `preflight_rate_per_sec`、`preflight_burst` | 64、128 | 各 1 至 100,000 |
 
-環境變數沿用 `FERRUM__HTTP__` 加大寫欄位名稱，例如 `FERRUM__HTTP__PER_IP_BURST=20`。明確指定的來源上限若超過全域設定，合併後整批拒絕。只有 `per_ip_capacity` 需要重啟，其他限流設定可熱重載。舊桶沿用餘額，下一次扣款時套用新上限。
+環境變數沿用 `FERRUM__HTTP__` 加大寫欄位名稱，例如 `FERRUM__HTTP__PER_IP_BURST=20`。明確指定的來源上限若超過全域設定，合併後整批拒絕。`per_ip_capacity` 是每個程序保留的來源桶上限；新增來源會先回收同片閒置且補滿的桶，分片仍滿載時優先替換來源最多群組中額度已補滿且沒有待處理保留的桶，無合適候選時拒絕新桶。只有此欄位需要重啟，其他限流設定可熱重載。舊桶沿用餘額，下一次扣款時套用新上限。
 
 ## 授權
 

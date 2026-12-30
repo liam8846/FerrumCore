@@ -27,6 +27,7 @@ use crate::policy::{
 use crate::problem::finalize;
 use crate::routes::Routes;
 
+mod dispatch;
 mod limit;
 pub use limit::LoginLimit;
 pub(crate) mod route;
@@ -198,21 +199,21 @@ impl Gate {
         Ok(())
     }
 
-    fn check_source(
-        &self,
+    fn check_source<'a>(
+        &'a self,
         path: &str,
         client: ClientInfo,
         preflight: bool,
         lease: &ferrum_runtime::Lease<Routes>,
-    ) -> Result<(), StatusCode> {
+    ) -> Result<Option<limit::SourcePermit<'a>>, StatusCode> {
         if client.proxy_fallback {
             self.limits.proxy_fallback();
         }
         if is_probe(path) {
-            return Ok(());
+            return Ok(None);
         }
         let settings = &lease.data().settings;
-        self.limits.source(
+        let source = self.limits.source(
             client.client_ip(),
             settings,
             lease.generation(),
@@ -222,7 +223,7 @@ impl Gate {
             self.limits
                 .shared(settings, lease.generation(), true, lease.published_at())?;
         }
-        Ok(())
+        Ok(Some(source))
     }
 
     #[cfg(feature = "redis")]
@@ -255,95 +256,14 @@ impl Gate {
         }
     }
 
-    async fn dispatch(
-        &self,
-        request: Request<Body>,
-        ids: Identifiers,
-        start: Instant,
-        peer_ip: IpAddr,
-        body_pending: &mut bool,
-    ) -> Result<DispatchOutcome, (StatusCode, bool)> {
-        if let Err(status) = self.inspect_frame(&request) {
-            return Err((status, false));
-        }
-        let _admission = self
-            .waiting
-            .try_acquire()
-            .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, false))?;
-        let mut lease = self
-            .reader
-            .acquire()
-            .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, false))?;
-        let deadline = start + lease.data().settings.request_timeout();
-        let (client, origin_policy) = request_origin(&request, peer_ip, &lease.data().settings)?;
-        let https = client.is_https();
-        let allow_credentials = https && lease.data().settings.allow_credentials();
-        let cors = CorsResponse::for_origin(&origin_policy, allow_credentials);
-        let preflight = matches!(origin_policy, OriginPolicy::Preflight(_));
-        if let Err(status) = self.check_source(request.uri().path(), client, preflight, &lease) {
-            drain_on_reject(request, drain_until(start, deadline), body_pending).await;
-            return Ok(dispatch_outcome(rejection(status), cors, https));
-        }
-        #[cfg(feature = "redis")]
-        if let Some(response) = self
-            .distributed(
-                request.uri().path(),
-                request.method() == Method::POST,
-                client.client_ip(),
-                queue_until(start, deadline),
-                &mut lease,
-            )
-            .await
-        {
-            drain_on_reject(request, drain_until(start, deadline), body_pending).await;
-            return Ok(dispatch_outcome(response, cors, https));
-        }
-        if let OriginPolicy::Preflight(origin) = origin_policy {
-            let response =
-                preflight_response(&origin, &lease.data().router, request, allow_credentials).await;
-            return Ok(DispatchOutcome {
-                name: "http.preflight",
-                response,
-                https,
-                cors: None,
-            });
-        }
-        let response = match QueryParams::parse(request.uri().query()) {
-            Ok(query) => self
-                .dispatch_route(
-                    request,
-                    start,
-                    body_pending,
-                    &mut lease,
-                    DispatchContext {
-                        deadline,
-                        ids,
-                        client,
-                        query,
-                        origin: origin_policy,
-                        allow_credentials,
-                    },
-                )
-                .await
-                .unwrap_or_else(IntoResponse::into_response),
-            Err(status) => status.into_response(),
-        };
-        Ok(dispatch_outcome(response, cors, https))
-    }
-
     async fn dispatch_route(
         &self,
         mut request: Request<Body>,
         start: Instant,
-        body_pending: &mut bool,
         lease: &mut ferrum_runtime::Lease<Routes>,
         ctx: DispatchContext,
     ) -> Result<Response, StatusCode> {
         let routes = lease.data();
-        if let Err(status) = self.check_admission(lease, &request) {
-            drain_on_reject(request, drain_until(start, ctx.deadline), body_pending).await;
-            return Ok(rejection(status));
-        }
         let deadline = ctx.deadline;
         let queue_deadline = queue_until(start, deadline);
         let probe_request = is_probe(request.uri().path());

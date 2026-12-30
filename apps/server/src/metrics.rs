@@ -30,7 +30,7 @@ impl Report {
             "ferrum_http_rate_limit_per_ip_total", "單一來源超額拒絕次數" => l.per_ip() as u64,
             "ferrum_http_rate_limit_global_total", "全域超額拒絕次數" => l.global() as u64,
             "ferrum_http_rate_limit_preflight_total", "預檢超額拒絕次數" => l.preflight() as u64,
-            "ferrum_http_rate_limit_capacity_total", "來源桶容量不足次數" => l.capacity() as u64,
+            "ferrum_http_rate_limit_capacity_total", "來源桶建立或替換壓力次數" => l.capacity() as u64,
             "ferrum_http_proxy_fallback_total", "代理來源退回對端次數" => l.proxy_fallback() as u64,
         )
         .into_iter();
