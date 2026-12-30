@@ -82,7 +82,7 @@ async function examples() {
   try {
     node=await start(dir);
     node.provision("first-deployment");
-    const loginFields=key=>node.control("HLEN","ferrum:quota:v2:login:"+key);
+    const loginFields=key=>node.control("HLEN","ferrum:quota:v3:login:"+key);
     for(const replica of ["a","b"]) assert.equal(loginFields(replica),1);
     const execute=cases=>{
       const filter=cases.length===1?[cases[0][0]]:[];

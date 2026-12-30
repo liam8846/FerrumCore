@@ -784,6 +784,7 @@ name = "ferrumcore-redis"
 version = "0.1.0"
 dependencies = [
  "ferrumcore-error",
+ "ferrumcore-kernel",
  "ferrumcore-runtime",
  "redis",
  "rustls",

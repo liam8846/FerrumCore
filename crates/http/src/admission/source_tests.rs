@@ -1,5 +1,9 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use super::*;
-use crate::fixtures::{ENABLED, PATH, application, ids, json, local, post, probe, settings, start};
+use crate::fixtures::{
+    ENABLED, PATH, application, descriptor, ids, json, local, post, probe, settings, start,
+};
 use crate::service::Service;
 
 struct SmallPending;
@@ -60,6 +64,86 @@ fn other() -> IpAddr {
 }
 
 #[tokio::test(start_paused = true)]
+async fn source_commit_failure_rejects_before_the_handler_runs() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&calls);
+    let route = crate::Endpoint::post("demo.write", PATH, move |_, _: serde_json::Value| {
+        let observed = Arc::clone(&observed);
+        async move {
+            observed.fetch_add(1, Ordering::Relaxed);
+            Ok(crate::Reply::ok(true))
+        }
+    })
+    .expect("寫入路由")
+    .public();
+    let app = crate::Application::default()
+        .register(descriptor(), [route])
+        .expect("測試應用");
+    let service = Service::start(
+        app,
+        settings(&format!(
+            "[http]\nper_ip_burst=1\nrate_limit_burst=2\n{ENABLED}"
+        )),
+    )
+    .await
+    .expect("啟動服務");
+    service.gate.limits.reject_next_source_commit();
+    assert_eq!(
+        service.gate.respond(echo(), ids(), local()).await.status(),
+        503
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        service.gate.respond(echo(), ids(), local()).await.status(),
+        200
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
+
+fn failing_application(status: StatusCode) -> crate::Application {
+    let route = crate::Endpoint::post(
+        "demo.failure",
+        PATH,
+        move |_, _: serde_json::Value| async move {
+            Err::<crate::Reply<bool>, crate::ApiError>(crate::ApiError::new(
+                status,
+                ferrum_error::error_code!("demo.failure"),
+            ))
+        },
+    )
+    .expect("失敗路由")
+    .public();
+    crate::Application::default()
+        .register(descriptor(), [route])
+        .expect("測試應用")
+}
+
+#[tokio::test(start_paused = true)]
+async fn admitted_handler_errors_still_consume_source_quota() {
+    for status in [
+        StatusCode::UNPROCESSABLE_ENTITY,
+        StatusCode::INTERNAL_SERVER_ERROR,
+    ] {
+        let service = Service::start(
+            failing_application(status),
+            settings(&format!(
+                "[http]\nper_ip_burst=1\nrate_limit_burst=2\n{ENABLED}"
+            )),
+        )
+        .await
+        .expect("啟動服務");
+        assert_eq!(
+            service.gate.respond(echo(), ids(), local()).await.status(),
+            status
+        );
+        assert_eq!(
+            service.gate.respond(echo(), ids(), local()).await.status(),
+            429
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn default_burst_is_shared_across_mapped_addresses_and_preserves_global_tokens() {
     let app = application();
     let stats = app.rate_limit_stats();
@@ -98,50 +182,45 @@ async fn default_burst_is_shared_across_mapped_addresses_and_preserves_global_to
         }
     }
     assert_eq!(gate.respond(echo(), ids(), other()).await.status(), 429);
-    assert_eq!((stats.per_ip(), stats.global(), stats.sources()), (1, 1, 9));
+    assert_eq!((stats.per_ip(), stats.global(), stats.sources()), (1, 1, 8));
     tokio::time::advance(Duration::from_micros(62_500)).await;
     assert_eq!(gate.respond(echo(), ids(), local()).await.status(), 200);
     assert_eq!(gate.respond(echo(), ids(), local()).await.status(), 429);
 }
 
 #[tokio::test(start_paused = true)]
-async fn capacity_rejects_new_sources_until_idle_and_fully_refilled() {
+async fn sustained_capacity_pressure_preserves_established_and_unrelated_sources() {
+    let app = application();
+    let stats = app.rate_limit_stats();
     let config = format!(
-        "[http]\nper_ip_capacity=1\nper_ip_idle_secs=1\nper_ip_rate_per_sec=1\nper_ip_burst=3\n{ENABLED}"
+        "[http]\nper_ip_capacity=8\nper_ip_idle_secs=8\nper_ip_rate_per_sec=1\nper_ip_burst=1\nrate_limit_burst=32\n{ENABLED}"
     );
-    let mut service = start(&config).await;
-    for _ in 0..2 {
-        assert_eq!(
-            service.gate.respond(echo(), ids(), local()).await.status(),
-            200
-        );
+    let service = Service::start(app, settings(&config))
+        .await
+        .expect("啟動服務");
+    let gate = &service.gate;
+    assert_eq!(gate.respond(echo(), ids(), local()).await.status(), 200);
+    for group in 1..=3 {
+        for subnet in 1..=2 {
+            let source = format!("2001:db8:{group}:{subnet}::1")
+                .parse()
+                .expect("同群組來源");
+            assert_eq!(gate.respond(echo(), ids(), source).await.status(), 200);
+        }
     }
-    assert!(matches!(
-        service.reload(settings(ENABLED)).await,
-        Err(crate::ServerError::RestartRequired)
-    ));
+    let singleton = "2001:db8:4:1::1".parse().expect("單一來源群組");
+    assert_eq!(gate.respond(echo(), ids(), singleton).await.status(), 200);
+    assert_eq!(stats.sources(), 8);
     tokio::time::advance(Duration::from_secs(1)).await;
-    assert_eq!(
-        service.gate.respond(echo(), ids(), other()).await.status(),
-        503
-    );
-    assert_eq!(
-        service.gate.respond(probe(), ids(), other()).await.status(),
-        200
-    );
-    tokio::time::advance(Duration::from_secs(1)).await;
-    assert_eq!(
-        service.gate.respond(echo(), ids(), other()).await.status(),
-        200
-    );
-    assert_eq!(
-        service.gate.respond(echo(), ids(), local()).await.status(),
-        503
-    );
-    assert_eq!(
-        service.gate.respond(echo(), ids(), other()).await.status(),
-        200
-    );
+    let unrelated = "2001:db8:5:1::1".parse().expect("無關來源群組");
+    assert_eq!(gate.respond(echo(), ids(), unrelated).await.status(), 200);
+    assert_eq!(gate.respond(echo(), ids(), local()).await.status(), 200);
+    assert_eq!((stats.sources(), stats.capacity()), (8, 1));
+    for subnet in 3..=6 {
+        let source = format!("2001:db8:1:{subnet}::1").parse().expect("輪替來源");
+        assert_eq!(gate.respond(echo(), ids(), source).await.status(), 429);
+    }
+    assert_eq!(gate.respond(echo(), ids(), local()).await.status(), 429);
 }
 
 fn preflight() -> Request<Body> {
@@ -154,7 +233,7 @@ fn preflight() -> Request<Body> {
 }
 
 #[tokio::test(start_paused = true)]
-async fn preflight_uses_source_and_independent_shared_budget() {
+async fn rejected_preflight_does_not_commit_source_quota() {
     let app = application();
     let stats = app.rate_limit_stats();
     let config = format!(
@@ -173,17 +252,22 @@ async fn preflight_uses_source_and_independent_shared_budget() {
             .headers()
             .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
     );
+    assert_eq!(gate.respond(echo(), ids(), other()).await.status(), 200);
     assert_eq!(gate.respond(echo(), ids(), local()).await.status(), 429);
-    assert_eq!(gate.respond(echo(), ids(), other()).await.status(), 429);
     assert_eq!(
         gate.respond(echo(), ids(), IpAddr::from([192, 0, 2, 33]))
             .await
             .status(),
-        200
+        429
     );
     assert_eq!(
-        (stats.per_ip(), stats.preflight(), stats.global()),
-        (2, 1, 0)
+        (
+            stats.per_ip(),
+            stats.preflight(),
+            stats.global(),
+            stats.sources()
+        ),
+        (1, 1, 1, 2)
     );
 }
 
@@ -209,6 +293,113 @@ async fn trusted_proxy_resolves_sources_and_falls_back_on_malformed_forwarding()
         );
     }
     assert_eq!(stats.proxy_fallback(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn forwarded_ipv6_rotation_stays_within_one_backend_source_identity() {
+    let app = application();
+    let stats = app.rate_limit_stats();
+    let config = format!(
+        "[http]\ntrusted_proxies=['127.0.0.1/32']\nper_ip_capacity=2\nper_ip_burst=1\n{ENABLED}"
+    );
+    let service = Service::start(app, settings(&config)).await.expect("服務");
+    for suffix in 1..=32 {
+        let value = format!("2001:db8::{suffix}");
+        let mut request = echo();
+        request.headers_mut().insert(
+            "x-forwarded-for",
+            header::HeaderValue::from_str(&value).expect("IPv6 轉送來源"),
+        );
+        let expected = if suffix == 1 { 200 } else { 429 };
+        assert_eq!(
+            service.gate.respond(request, ids(), local()).await.status(),
+            expected
+        );
+    }
+    let mut other_prefix = echo();
+    other_prefix.headers_mut().insert(
+        "x-forwarded-for",
+        header::HeaderValue::from_static("2001:db8:1::1"),
+    );
+    assert_eq!(
+        service
+            .gate
+            .respond(other_prefix, ids(), local())
+            .await
+            .status(),
+        200
+    );
+    assert_eq!(stats.sources(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn rejected_rotating_prefixes_refund_creation_reservations() {
+    let app = application();
+    let stats = app.rate_limit_stats();
+    let config = format!(
+        "[http]\nper_ip_capacity=4\nper_ip_idle_secs=60\nper_ip_burst=1\nrate_limit_per_sec=1\nrate_limit_burst=1\n{ENABLED}"
+    );
+    let service = Service::start(app, settings(&config)).await.expect("服務");
+    let gate = &service.gate;
+    assert_eq!(gate.respond(echo(), ids(), local()).await.status(), 200);
+    for prefix in 1..=8 {
+        let source = format!("2001:db8:{prefix}:1::1").parse().expect("輪替前綴");
+        assert_eq!(gate.respond(echo(), ids(), source).await.status(), 429);
+    }
+    assert_eq!(
+        (stats.sources(), stats.global(), stats.capacity()),
+        (1, 8, 0)
+    );
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let unrelated = "2001:db8:ffff:1::1".parse().expect("無關來源");
+    assert_eq!(gate.respond(echo(), ids(), unrelated).await.status(), 200);
+    assert_eq!((stats.sources(), stats.capacity()), (2, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn global_rejection_does_not_extend_source_expiry() {
+    let app = application();
+    let stats = app.rate_limit_stats();
+    let config = settings(&format!(
+        "[http]\nper_ip_capacity=1\nper_ip_idle_secs=1\nper_ip_rate_per_sec=1\nper_ip_burst=1\nrate_limit_per_sec=10\nrate_limit_burst=1\n{ENABLED}"
+    ));
+    let service = Service::start(app, config.clone()).await.expect("服務");
+    assert_eq!(
+        service.gate.respond(echo(), ids(), local()).await.status(),
+        200
+    );
+    let last = service
+        .gate
+        .limits
+        .source_last(local())
+        .expect("已提交來源");
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(
+        service
+            .gate
+            .limits
+            .shared(
+                &config,
+                ferrum_kernel::GenerationId::FIRST,
+                false,
+                Instant::now(),
+            )
+            .is_ok()
+    );
+    assert_eq!(
+        service.gate.respond(echo(), ids(), local()).await.status(),
+        429
+    );
+    assert_eq!(service.gate.limits.source_last(local()), Some(last));
+    tokio::time::advance(Duration::from_millis(100)).await;
+    assert_eq!(
+        service.gate.respond(echo(), ids(), other()).await.status(),
+        200
+    );
+    assert_eq!(
+        (stats.sources(), stats.global(), stats.capacity()),
+        (1, 1, 0)
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -266,10 +457,15 @@ async fn idle_source_accrues_credit_across_every_published_rate() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn source_reload_preserves_debt_and_separates_native_ipv6_addresses() {
-    let mut service = start(&format!("[http]\nper_ip_burst=1\n{ENABLED}")).await;
+async fn source_reload_preserves_debt_and_aggregates_native_ipv6_prefixes() {
+    let app = application();
+    let stats = app.rate_limit_stats();
+    let mut service = Service::start(app, settings(&format!("[http]\nper_ip_burst=1\n{ENABLED}")))
+        .await
+        .expect("啟動服務");
     let first = "2001:db8::1".parse().expect("第一個來源");
-    let second = "2001:db8::2".parse().expect("第二個來源");
+    let same_prefix = "2001:db8::2".parse().expect("同前綴來源");
+    let other_prefix = "2001:db8:0:1::1".parse().expect("其他前綴來源");
     assert_eq!(
         service.gate.respond(echo(), ids(), first).await.status(),
         200
@@ -284,7 +480,19 @@ async fn source_reload_preserves_debt_and_separates_native_ipv6_addresses() {
         429
     );
     assert_eq!(
-        service.gate.respond(echo(), ids(), second).await.status(),
+        service
+            .gate
+            .respond(echo(), ids(), same_prefix)
+            .await
+            .status(),
+        429
+    );
+    assert_eq!(
+        service
+            .gate
+            .respond(echo(), ids(), other_prefix)
+            .await
+            .status(),
         200
     );
     tokio::time::advance(Duration::from_millis(1)).await;
@@ -296,10 +504,11 @@ async fn source_reload_preserves_debt_and_separates_native_ipv6_addresses() {
         service.gate.respond(echo(), ids(), first).await.status(),
         429
     );
+    assert_eq!(stats.sources(), 2);
 }
 
 #[tokio::test(start_paused = true)]
-async fn invalid_queries_consume_source_quota_but_disallowed_hosts_do_not() {
+async fn invalid_queries_and_disallowed_hosts_do_not_commit_source_quota() {
     let service = start(&format!("[http]\nper_ip_burst=1\n{ENABLED}")).await;
     let gate = &service.gate;
     let mut bad_host = echo();
@@ -311,5 +520,6 @@ async fn invalid_queries_consume_source_quota_but_disallowed_hosts_do_not() {
     let mut bad_query = echo();
     *bad_query.uri_mut() = "/api/v1/echo?bad=%GG".parse().expect("可傳送的 URI");
     assert_eq!(gate.respond(bad_query, ids(), local()).await.status(), 400);
+    assert_eq!(gate.respond(echo(), ids(), local()).await.status(), 200);
     assert_eq!(gate.respond(echo(), ids(), local()).await.status(), 429);
 }

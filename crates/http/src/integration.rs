@@ -68,7 +68,7 @@ impl RateLimitStats {
     pub fn preflight(&self) -> usize {
         self.preflight.load(Ordering::Relaxed)
     }
-    /// 來源分片滿載而拒絕的總次數。
+    /// 全域或群組建立額度不足、容量替換或分片暫時無公平替換來源的總次數。
     pub fn capacity(&self) -> usize {
         self.capacity.load(Ordering::Relaxed)
     }

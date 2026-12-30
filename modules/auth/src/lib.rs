@@ -23,7 +23,7 @@ pub use account::{
     AccountId, AccountVersion, Credentials, FailureWindow, LoginName, Password, PasswordRecord,
 };
 pub use error::AuthError;
-pub use login::{AccountChange, AccountStore, LoginDecision, PasswordService, login};
+pub use login::{AccountChange, AccountStore, LoginDecision, LoginTarget, PasswordService, login};
 #[cfg(feature = "password")]
 pub use password::Argon2id;
 pub use session::{Session, SessionDigest, SessionId, SessionStore};
@@ -52,7 +52,7 @@ pub use postgres::{CleanupStats, OperationId, Permission, PostgresStore};
 /// 建立依版本排序的認證遷移。任一修訂不合法時整份計畫失敗。
 ///
 /// ```
-/// assert!(ferrum_module_auth::migrations().is_ok_and(|p| p.ordered().len() == 15));
+/// assert!(ferrum_module_auth::migrations().is_ok_and(|p| p.ordered().len() == 18));
 /// ```
 #[cfg(feature = "migration")]
 pub fn migrations() -> Result<ferrum_migration::Plan, ferrum_migration::MigrationError> {
@@ -73,6 +73,9 @@ pub fn migrations() -> Result<ferrum_migration::Plan, ferrum_migration::Migratio
         include_str!("../migrations/013_operation_access.sql"),
         include_str!("../migrations/014_retired_tokens.sql"),
         include_str!("../migrations/015_retired_access.sql"),
+        include_str!("../migrations/016_login_decoys.sql"),
+        include_str!("../migrations/017_login_decoy_constraints.sql"),
+        include_str!("../migrations/018_login_decoy_access.sql"),
     ];
     let mut previous = None;
     let mut entries = Vec::new();

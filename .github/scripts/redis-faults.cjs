@@ -21,21 +21,24 @@ function confirmed(control,ip,keys,balance) {
   const [a,b]=pair(control,ip,keys);
   assert.deepEqual(a,b);
   const [time,credit] = String(a[0]).split(":").map(Number);
-  assert.equal(credit,balance);
+  if (typeof balance === "function") assert.ok(balance(credit));
+  else assert.equal(credit,balance);
   assert.equal(a[1],time+60000);
   return a;
 }
 function capacity(node) {
   const {control}=node;
-  for(const key of [sourceA,sourceB]) assert.equal(control("HLEN",key),16385);
+  const counts=[sourceA,sourceB].map(key=>control("HLEN",key));
+  assert.deepEqual(counts,[16385,16385]);
   const sizes = [sourceA,sourceB].map(key=>control("MEMORY","USAGE",key,"SAMPLES",0));
   assert.ok(sizes.every(n=>Number.isSafeInteger(n)&&n>0));
   const first=confirmed(control,[0,0,0,0],[sourceA,sourceB],31000);
   const last=confirmed(control,[0,0,63,255],[sourceA,sourceB],31000);
+  assert.deepEqual(pair(control,[127,0,0,1],[sourceA,sourceB]),[[null,-2],[null,-2]]);
   const memory=ops.readInfo(control,"memory");
   assert.equal(memory.maxmemory_policy,"noeviction");
   assert.ok(Number(memory.used_memory)<Number(memory.maxmemory));
-  console.log("REDIS MEMORY source=16384 first_bytes="+sizes[0]+" second_bytes="+sizes[1]+
+  console.log("REDIS MEMORY identities=16384 newcomer_rejected=1 first_bytes="+sizes[0]+" second_bytes="+sizes[1]+
     " both_bytes="+(sizes[0]+sizes[1])+" used_bytes="+memory.used_memory+" peak_bytes="+memory.used_memory_peak+
     " limit_bytes="+memory.maxmemory);
   return {first:first[1],last:last[1]};
@@ -52,8 +55,11 @@ async function jointCapacity(dir) {
     run(binary,["joint-capacity"],{env,timeout:65000});
     const sizes=ops.quotas.map(key=>control("MEMORY","USAGE",key,"SAMPLES",0));
     assert.ok(sizes.every(n=>Number.isSafeInteger(n)&&n>0));
-    for(const [keys,balance] of [[[sourceA,sourceB],31000],[[loginA,loginB],4000]]) {
-      for(const ip of [[0,0,0,0],[0,0,63,255]]) confirmed(control,ip,keys,balance);
+    confirmed(control,[0,0,0,0],[sourceA,sourceB],31000);
+    // Refills accrue in milliseconds between debits. A full token costs 1000 units.
+    confirmed(control,[0,0,0,0],[loginA,loginB],
+      credit => Number.isInteger(credit) && credit >= 0 && credit < 1000);
+    for(const keys of [[sourceA,sourceB],[loginA,loginB]]) {
       assert.deepEqual(pair(control,[127,0,0,1],keys),[[null,-2],[null,-2]]);
     }
     const stats=ops.readInfo(control,"stats");
@@ -64,8 +70,9 @@ async function jointCapacity(dir) {
     assert.equal(limit,33554432);
     const hashes=sizes.reduce((a,b)=>a+b,0);
     assert.ok(hashes<Number(mem.used_memory)&&Number(mem.used_memory)<=peak&&peak<limit);
-    for(const key of ops.quotas) assert.equal(control("HLEN",key),16385);
-    console.log("JOINT source=16384 login=16384 replicas=2 evictions=0 hash_bytes="+sizes.join(",")+
+    const counts=ops.quotas.map(key=>control("HLEN",key));
+    assert.deepEqual(counts,[16385,16385,16385,16385]);
+    console.log("JOINT identities=16384 source_newcomer_rejected=1 login_newcomers_rejected=16 replicas=2 evictions=0 hash_bytes="+sizes.join(",")+
       " sum="+hashes+" used_bytes="+mem.used_memory+" peak_bytes="+peak+" limit_bytes="+limit);
   } finally {
     node.dispose();
@@ -162,7 +169,8 @@ function permissions(node) {
   for(const command of [["INFO"],["INFO","server"],["INFO","server","all"],["CONFIG","GET","*"],
     ["CONFIG","SET","maxmemory-policy","noeviction"],["ACL","LIST"],["ACL","SETUSER","test","off"],
     ["HSETEX",ops.authority,"FIELDS","1","generation","invalid"],["HGET","unknown","field"],
-    ["HSETEX","ferrum:quota:v2:unused","FIELDS","1","field","invalid"]]){
+    ["HSETEX","ferrum:quota:v3:unused","FIELDS","1","field","invalid"],
+    ["HDEL",sourceA,"seed"],["HRANDFIELD",sourceA,"1"]]){
     assert.equal(service(...command),"DENIED");
   }
   const attempt="local v=redis.pcall('HSETEX',KEYS[1],'FIELDS',1,'generation','invalid') return type(v)=='table' and v.err and 1 or 0";
@@ -217,6 +225,18 @@ function corruptions(node) {
     assert.deepEqual(pair(control,ip),before);
   });
   intact();
+  fault(control,loginA,()=>{
+    const expiryFault=decode+"return redis.call('HSETEX',KEYS[1],'PXAT',ARGV[2],'FIELDS',1,field,ARGV[3])";
+    assert.equal(control("EVAL",expiryFault,1,loginA,hash(ip),baseline[1]+1,baseline[0]),1);
+    const [a,b]=pair(control,ip);
+    assert.equal(a[0],b[0]);
+    assert.notEqual(a[1],b[1]);
+  },()=>{
+    const before=pair(control,ip);
+    deny();
+    assert.deepEqual(pair(control,ip),before);
+  });
+  intact();
   assert.equal(control("CONFIG","SET","maxmemory","1"),"OK");
   try { deny(); } finally { assert.equal(control("CONFIG","SET","maxmemory","33554432"),"OK"); }
   intact();
@@ -227,7 +247,7 @@ function corruptions(node) {
   assert.equal(node.service("HGET",ops.authority,"generation"),"DENIED");
   unhealthy();
   assert.deepEqual(pair(control,ip),prior);
-  console.log("PASS marker missing/mismatch, both single-key and single-field losses, partial Lua write, noeviction OOM, revoked ACL");
+  console.log("PASS marker mismatch, copy loss, value/expiry divergence, partial write, noeviction OOM, revoked ACL");
 }
 
 async function activeFence(root,candidate) {

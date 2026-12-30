@@ -1,3 +1,4 @@
+use std::collections::hash_map::RandomState;
 use std::num::NonZeroU64;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -62,6 +63,7 @@ impl Permission {
 /// 借用服務角色連線池，不擁有背景工作。所有時間及狀態以主庫為準。
 pub struct PostgresStore<'a> {
     db: &'a Database,
+    decoys: RandomState,
     operation: Option<OperationId>,
 }
 
@@ -76,6 +78,16 @@ impl<'a> PostgresStore<'a> {
     pub fn new(db: &'a Database) -> Self {
         Self {
             db,
+            decoys: RandomState::new(),
+            operation: None,
+        }
+    }
+
+    #[cfg(feature = "http")]
+    pub(crate) fn with_decoys(db: &'a Database, decoys: RandomState) -> Self {
+        Self {
+            db,
+            decoys,
             operation: None,
         }
     }
@@ -90,6 +102,7 @@ impl<'a> PostgresStore<'a> {
     pub fn tracked(&self, id: OperationId) -> Self {
         Self {
             db: self.db,
+            decoys: self.decoys.clone(),
             operation: Some(id),
         }
     }

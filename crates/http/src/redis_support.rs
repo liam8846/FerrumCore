@@ -43,11 +43,12 @@ impl Distributed {
     ) -> Result<bool, ferrum_redis::RedisError> {
         use ferrum_redis::{Quota, RedisError};
         let client = self.client.upgrade().ok_or(RedisError::Unavailable)?;
-        if self.options.source_limit && !client.admit(Quota::Source, ip, end).await? {
+        let source = crate::policy::source_identity(ip);
+        if self.options.source_limit && !client.admit(Quota::Source, source, end).await? {
             return Ok(false);
         }
         if login && self.options.login_limit {
-            return client.admit(Quota::Login, ip, end).await;
+            return client.admit(Quota::Login, source, end).await;
         }
         Ok(true)
     }
