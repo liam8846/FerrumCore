@@ -1,3 +1,0 @@
-services:
-  server:
-    restart: "on-failure:5"

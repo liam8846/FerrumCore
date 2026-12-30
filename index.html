@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="下載 FerrumCore 的 minimal 或 standard Rust 後端模板，開始建立自己的服務。">
+<title>FerrumCore｜Rust 後端模板</title>
+<style>
+:root{color-scheme:dark;--bg:#101718;--panel:#182324;--ink:#edf4ee;--muted:#afc2b9;--accent:#baf493;--line:#354743}
+*{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--ink);font:1rem/1.65 system-ui,sans-serif} header,main,footer{max-width:66rem;margin:auto;padding-inline:clamp(1rem,5vw,3rem)}
+header{display:flex;justify-content:space-between;gap:1rem;padding-block:1.25rem;border-bottom:1px solid var(--line)} a{color:var(--accent)} a:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+h1,h2,h3,p{margin:0} h1{font-size:clamp(3rem,10vw,7rem);line-height:1.05;letter-spacing:-.065em} h2{font-size:1.6rem;margin-bottom:1rem} h3{font-size:1.35rem} p{color:var(--muted)} .hero{padding-block:clamp(3rem,9vw,6rem)} .hero p{margin-top:1.25rem;max-width:34rem;font-size:1.2rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr));gap:1rem} article,pre{background:var(--panel);border:1px solid var(--line);border-radius:.9rem;padding:1.25rem} article{display:flex;flex-direction:column;align-items:flex-start;gap:.85rem} article a{margin-top:auto} .start{margin-block:3rem} pre{overflow:auto} code{font: .95rem/1.7 ui-monospace,monospace} footer{padding-block:1rem 3rem;border-top:1px solid var(--line)}
+</style>
+</head>
+<body>
+<header><strong>FerrumCore</strong><a href="https://github.com/liam8846/FerrumCore">GitHub 原始碼</a></header>
+<main>
+  <section class="hero">
+    <h1>FerrumCore</h1>
+    <p>用一個能獨立啟動的 Rust 後端模板，開始建立自己的 API 與業務模組。</p>
+  </section>
+  <section aria-labelledby="templates">
+    <h2 id="templates">下載 v0.1.0</h2>
+    <div class="grid">
+      <article>
+        <h3>minimal</h3>
+        <p>適合輕量 JSON API。預設不需要資料庫或其他外部服務。</p>
+        <a href="https://github.com/liam8846/FerrumCore/releases/download/ferrumcore-v0.1.0/ferrumcore-minimal-v0.1.0.zip">下載 minimal ZIP</a>
+      </article>
+      <article>
+        <h3>standard</h3>
+        <p>以相同的本機流程啟動，需要時再選配 PostgreSQL、OpenAPI、Prometheus 與 Caddy。</p>
+        <a href="https://github.com/liam8846/FerrumCore/releases/download/ferrumcore-v0.1.0/ferrumcore-standard-v0.1.0.zip">下載 standard ZIP</a>
+      </article>
+    </div>
+  </section>
+  <section class="start" aria-labelledby="quickstart">
+    <h2 id="quickstart">快速入門</h2>
+    <p>安裝 Rustup，解壓縮後進入含有 Cargo.toml 的目錄。Rustup 會依專案設定選用 Rust 1.100.1。</p>
+    <pre><code>cargo run --locked -- --check
+cargo run --locked</code></pre>
+    <p>在另一個終端檢查服務是否回傳 HTTP 200。完成後按 Ctrl+C 停止服務。</p>
+    <pre><code>curl -i http://127.0.0.1:3000/health/ready</code></pre>
+  </section>
+</main>
+<footer><a href="https://github.com/liam8846/FerrumCore/releases/tag/ferrumcore-v0.1.0">查看 GitHub 發行說明</a></footer>
+</body>
+</html>
