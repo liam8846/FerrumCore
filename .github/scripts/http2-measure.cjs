@@ -51,7 +51,7 @@ async function pair(api,round,width) {
     for(const index of (batch+round)%2?[0,1]:[1,0]){
       const start=process.hrtime.bigint();
       const results=await Promise.all(Array.from({length:width},async(_,offset)=>{
-        const ip="198.51.100."+(1+batch*width+offset);
+        const ip=api.sampleClient(batch*width+offset);
         const sent=process.hrtime.bigint();
         const response=await peers[index].send(ip);
         return {response,elapsed:duration(sent)};

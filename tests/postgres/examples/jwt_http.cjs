@@ -282,7 +282,7 @@ async function main(){
   for(let i=0;i<210;i++){
     if(i===10)window=process.hrtime.bigint();
     const start=process.hrtime.bigint();
-    const answer=await request(jwt,rotated,null,null,true,"198.51.100."+(i+1));
+    const answer=await request(jwt,rotated,null,null,true,"198.51.100."+(i%12+1));
     const elapsed=Number(process.hrtime.bigint()-start);
     check(answer,200);
     if(i>=10)samples.push(elapsed);
